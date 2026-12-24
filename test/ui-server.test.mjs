@@ -1,0 +1,336 @@
+// `ardhan ui`: the local page server and its /proof/ route (AC3). The server runs on a random free port. The page itself
+// is tested in ui-page.test.mjs.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import net from 'node:net'
+import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '../src/store.js'
+import { createHash } from 'node:crypto'
+import { startUi } from '../src/ui-server.js'
+import { SCRIPT_SHA256 } from '../src/proof-report.js'
+import { main } from '../bin/ardhan.mjs'
+
+const PAGE = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8')
+const emptyStore = () => new Store(mkdtempSync(join(tmpdir(), 'ardhan-ui-')))
+
+/** One request with an explicit Host header (fetch cannot set it). */
+const get = (port, { path = '/', method = 'GET', host = `127.0.0.1:${port}` } = {}) => new Promise((resolve, reject) => {
+  const req = http.request({ host: '127.0.0.1', port, path, method, headers: { host } }, (res) => {
+    const chunks = []
+    res.on('data', (d) => chunks.push(d)).on('end', () => { const raw = Buffer.concat(chunks); resolve({ status: res.statusCode, headers: res.headers, raw, body: raw.toString('utf8') }) })
+  })
+  req.on('error', reject).end()
+})
+
+async function withServer(store, fn) {
+  const server = await startUi({ store, port: 0 })
+  try { await fn(server.address().port) } finally { server.close(); server.closeAllConnections() }
+}
+
+test('serves the page on / and the board JSON on /api/board', async () => {
+  await withHome(async () => await withServer(emptyStore(), async (port) => {
+    const page = await get(port)
+    assert.equal(page.status, 200)
+    assert.match(page.headers['content-type'], /^text\/html/)
+    assert.equal(page.body, PAGE)
+    assert.equal((await get(port, { path: '/?x=1', host: `localhost:${port}` })).status, 200)
+    const api = await get(port, { path: '/api/board' })
+    assert.equal(api.status, 200)
+    assert.match(api.headers['content-type'], /^application\/json/)
+    const b = JSON.parse(api.body)
+    assert.deepEqual({ ...b, at: 0 }, { at: 0, needsYou: [], running: [], recent: [], runs: [], plans: [{ name: 'Claude Max', provider: 'claude', new: 0, runs: 0, models: [] }, { name: 'ChatGPT Plus', provider: 'codex', new: 0, runs: 0, models: [] }] }) // no quota.json: no windows
+    assert.equal(typeof b.at, 'number')
+  }))
+})
+
+test('binds 127.0.0.1 only', async () => {
+  const server = await startUi({ store: emptyStore(), port: 0 })
+  try { assert.equal(server.address().address, '127.0.0.1') } finally { server.close() }
+})
+
+test('anything else is 404, a method other than GET is 405', async () => {
+  await withServer(emptyStore(), async (port) => {
+    for (const path of ['/index.html', '/api', '/api/board/', '/api/board/x', '/ui/index.html', '/../package.json']) {
+      assert.equal((await get(port, { path })).status, 404, path)
+    }
+    for (const method of ['POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS']) {
+      const r = await get(port, { method, path: '/api/board' })
+      assert.equal(r.status, 405, method)
+      assert.equal(r.headers.allow, 'GET')
+    }
+  })
+})
+
+test('a malformed request path is 400 and the server stays up', async () => {
+  await withServer(emptyStore(), async (port) => {
+    assert.equal((await get(port, { path: '//[' })).status, 400)
+    assert.equal((await get(port, { path: '/api/board' })).status, 200)
+  })
+})
+
+test('a Host header other than 127.0.0.1:<port> or localhost:<port> is 403 (DNS rebinding)', async () => {
+  await withServer(emptyStore(), async (port) => {
+    for (const host of ['evil.example', `evil.example:${port}`, '127.0.0.1', `127.0.0.1:${port + 1}`, `localhost.evil.example:${port}`, `[::1]:${port}`]) {
+      for (const path of ['/', '/api/board']) assert.equal((await get(port, { path, host })).status, 403, `${host} ${path}`)
+    }
+    assert.equal((await get(port, { host: `localhost:${port}` })).status, 200)
+  })
+})
+
+test('a taken port rejects with EADDRINUSE, and `ardhan ui` says so and exits 1', async () => {
+  const blocker = net.createServer()
+  await new Promise((r) => blocker.listen(0, '127.0.0.1', r))
+  const { port } = blocker.address()
+  try {
+    await assert.rejects(startUi({ store: emptyStore(), port }), { code: 'EADDRINUSE' })
+    const lines = []
+    process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-ui-home-'))
+    const code = await main(['ui', '--port', String(port)], (s) => lines.push(s))
+    assert.equal(code, 1)
+    assert.match(lines.join('\n'), new RegExp(`Port ${port} is taken`))
+  } finally { blocker.close() }
+})
+
+// ---- /proof/<run>/<file> ----
+
+const PNG = Buffer.from('89504e470d0a1a0a0000000d49484452', 'hex')
+const REVIEW_ID = 'A-r-review-64'
+
+/** A throwaway ARDHAN_HOME whose run A-x has shot.png, deep/b b.png, index.html, manifest.json and a few symlinks. */
+async function withHome(fn) {
+  const was = process.env.ARDHAN_HOME
+  const home = mkdtempSync(join(tmpdir(), 'ardhan-ui-home-'))
+  const outside = mkdtempSync(join(tmpdir(), 'ardhan-ui-outside-'))
+  const dir = join(home, 'proof', 'A-x')
+  mkdirSync(join(dir, 'deep'), { recursive: true })
+  writeFileSync(join(dir, 'shot.png'), PNG)
+  writeFileSync(join(dir, 'SHOUT.PNG'), PNG)
+  writeFileSync(join(dir, 'deep', 'b b.png'), PNG)
+  writeFileSync(join(dir, 'deep', 'index.html'), '<p>nested</p>')
+  writeFileSync(join(dir, 'index.html'), '<p>report</p>')
+  writeFileSync(join(dir, 'manifest.json'), '{"secret":1}')
+  writeFileSync(join(outside, 'out.png'), PNG)
+  writeFileSync(join(outside, 'index.html'), '<p>outside</p>')
+  symlinkSync(join(outside, 'out.png'), join(dir, 'link-out.png'))
+  symlinkSync(outside, join(dir, 'link-dir'))
+  symlinkSync(join(outside, 'index.html'), join(dir, 'deep', 'link.html'))
+  symlinkSync(join(dir, 'manifest.json'), join(dir, 'looks-like.png')) // inside the folder, but not an image
+  symlinkSync(join(dir, 'manifest.json'), join(dir, 'index-link.html'))
+  writeFileSync(join(outside, 'shot.png'), PNG)
+  symlinkSync(outside, join(home, 'proof', 'A-root-link')) // the run folder itself points out of ARDHAN_HOME
+  process.env.ARDHAN_HOME = home
+  try { await fn({ home, dir }) } finally { if (was === undefined) delete process.env.ARDHAN_HOME; else process.env.ARDHAN_HOME = was }
+}
+
+test('/proof/: a PNG is 200 image/png with nosniff, and the CSP adds img-src self only', async () => {
+  await withHome(async () => withServer(emptyStore(), async (port) => {
+    for (const path of ['/proof/A-x/shot.png', '/proof/A-x/deep/b%20b.png', '/proof/A-x/SHOUT.PNG']) {
+      const r = await get(port, { path })
+      assert.equal(r.status, 200, path)
+      assert.equal(r.headers['content-type'], 'image/png')
+      assert.equal(r.headers['x-content-type-options'], 'nosniff')
+      assert.deepEqual(r.raw, PNG, path)
+    }
+    const csp = (await get(port, { path: '/proof/A-x/shot.png' })).headers['content-security-policy']
+    assert.equal(csp, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'") // the board's own policy, img-src added
+    assert.equal((await get(port)).headers['content-security-policy'], csp)
+  }))
+})
+
+test('/proof/: the root index.html is served as html; a nested index.html is not', async () => {
+  await withHome(async () => withServer(emptyStore(), async (port) => {
+    const r = await get(port, { path: '/proof/A-x/index.html' })
+    assert.equal(r.status, 200)
+    assert.match(r.headers['content-type'], /^text\/html/)
+    assert.equal(r.body, '<p>report</p>')
+    assert.equal((await get(port, { path: '/proof/A-x/deep/index.html' })).status, 404)
+    // a proof page is a file the tester can write: it never gets the board's script policy, and runs in an opaque origin
+    const csp = r.headers['content-security-policy']
+    assert.notEqual(csp, (await get(port)).headers['content-security-policy'])
+    assert.match(csp, /(^|; )sandbox allow-scripts(;|$)/)
+    assert.doesNotMatch(csp, /allow-same-origin|unsafe-inline'?\s*;?\s*connect|script-src[^;]*unsafe-inline/)
+    assert.match(csp, new RegExp(`script-src 'sha256-${SCRIPT_SHA256.replace(/[+/]/g, '\\$&')}'`))
+    assert.match(csp, /connect-src 'none'/)
+    assert.match(csp, /default-src 'none'/)
+  }))
+})
+
+test('/proof/: traversal, encoded traversal, symlinks out, absolute paths, non-images and bad run ids are 404 with no path in the body', async () => {
+  await withHome(async ({ home }) => withServer(emptyStore(), async (port) => {
+    const paths = [
+      '/proof/A-x/../runs/x.json', '/proof/A-x/%2e%2e/runs/x.json', '/proof/A-x/..%2fshot.png', '/proof/A-x/%2e%2e%2fshot.png', '/proof/A-x/%2E%2E%5Cshot.png',
+      '/proof/A-x/deep%2Fb%20b.png', '/proof/A-x/..', '/proof/A-x/deep/%2e%2e%2f%2e%2e%2fshot.png',
+      '/proof/A-x//etc/passwd', '/proof/A-x/%2Fetc%2Fpasswd', '/proof/A-x/%2Fetc%2Fpasswd.png', '/proof/A-x/%00.png', '/proof/A-x/shot.png%00', '/proof/A-x/%zz.png',
+      '/proof/A-x/deep/%2e%2e/shot.png', '/proof/A-x/deep/../shot.png', '/proof/A-x/deep/%2E%2E/index.html', '/proof/A-x/./shot.png', '/proof/A-x/%2e/shot.png', '/proof/A-x/deep/.%2e/shot.png', '/proof/A-x/deep/%2e./SHOUT.PNG', // each would name an existing file once normalized
+      '/proof/A-root-link/shot.png', '/proof/A-root-link/out.png', '/proof/A-root-link/index.html', // the run folder is a symlink out
+      '/proof/A-x/link-out.png', '/proof/A-x/link-dir/out.png', '/proof/A-x/link-dir/index.html', '/proof/A-x/deep/link.html',
+      '/proof/A-x/manifest.json', '/proof/A-x/looks-like.png', '/proof/A-x/index-link.html', '/proof/A-x/deep', '/proof/A-x/missing.png', '/proof/A-x/', '/proof/A-x', '/proof/',
+      '/proof/bad%20id/shot.png', '/proof/x/shot.png', '/proof/A-/shot.png', '/proof/A-x%2Fshot.png', '/proof/..%2fA-x/shot.png', '/proof/A-nope/shot.png',
+    ]
+    for (const path of paths) {
+      const r = await get(port, { path })
+      assert.equal(r.status, 404, path)
+      assert.equal(r.body, 'Not found\n', path)
+      assert.ok(!r.body.includes(home) && !r.body.includes('A-x'), path)
+    }
+    assert.equal((await get(port, { path: '/proof/A-x/shot.png' })).status, 200) // still up
+  }))
+})
+
+test('/proof/: a proof folder that does not exist is 404', async () => {
+  const was = process.env.ARDHAN_HOME
+  process.env.ARDHAN_HOME = join(tmpdir(), 'ardhan-ui-no-such-home')
+  try { await withServer(emptyStore(), async (port) => assert.equal((await get(port, { path: '/proof/A-x/shot.png' })).status, 404)) } finally { if (was === undefined) delete process.env.ARDHAN_HOME; else process.env.ARDHAN_HOME = was }
+})
+
+test('/proof/: a method other than GET is 405 with Allow: GET, a foreign Host is 403', async () => {
+  await withHome(async () => withServer(emptyStore(), async (port) => {
+    for (const method of ['POST', 'PUT', 'DELETE', 'HEAD', 'OPTIONS']) {
+      const r = await get(port, { method, path: '/proof/A-x/shot.png' })
+      assert.equal(r.status, 405, method)
+      assert.equal(r.headers.allow, 'GET')
+    }
+    for (const host of ['evil.example', `evil.example:${port}`]) assert.equal((await get(port, { path: '/proof/A-x/shot.png', host })).status, 403, host)
+  }))
+})
+
+test('/api/board: readers map /uploads/ paths to served files and read the review draft; a broken map costs only the images', async () => {
+  await withHome(async ({ home, dir }) => {
+    const store = new Store(home)
+    store.save({ id: 'A-x', goal: 'g', repo: '/p/shop', stage: 'ready', createdAt: 1, steps: [], agents: [], notes: [], history: [], ready: { head: 'h'.repeat(40), at: 2 },
+      shipPreview: { head: 'h'.repeat(40), id: 'p'.repeat(32), title: 't', body: 'b', commits: '', stat: '', reviewer: 'sam', proof: '' }, shipPreparedAt: 3 })
+    store.save({ id: REVIEW_ID, kind: 'review', goal: 'Review !64', repo: '/p/shop', stage: 'ready', createdAt: 1, steps: [], agents: [], notes: [], history: [], ready: { head: 'h', at: 2 },
+      mr: { url: 'https://git.example.test/m/a/-/merge_requests/64', forge: 'gitlab', iid: 64 }, reviewOf: { iid: 64, ref: '!64', forge: 'gitlab' }, review: { verdict: 'approve', counts: {}, round: 1, sha256: createHash('sha256').update('# Review of !64').digest('hex') }, reviewPreparedAt: 3 })
+    writeFileSync(join(dir, 'uploads.json'), JSON.stringify({ 'deep/b b.png': '/uploads/aa/b%20b.png', 'gone.png': '/uploads/bb/gone.png', 'link-out.png': '/uploads/cc/link.png', 'manifest.json': '/uploads/dd/m.json' }))
+    mkdirSync(join(home, 'reviews'), { recursive: true })
+    writeFileSync(join(home, 'reviews', `${REVIEW_ID}.json`), '{}')
+    writeFileSync(join(home, 'reviews', `${REVIEW_ID}.md`), '# Review of !64')
+    await withServer(store, async (port) => {
+      const by = Object.fromEntries(JSON.parse((await get(port, { path: '/api/board' })).body).runs.map((r) => [r.id, r]))
+      // only files the route serves are mapped: not a missing file, a symlink out, or a non-image
+      assert.deepEqual(by['A-x'].images, { '/uploads/aa/b%20b.png': '/proof/A-x/deep/b%20b.png' })
+      assert.equal(by['A-x'].preview.proofPage, '/proof/A-x/index.html')
+      assert.equal(by[REVIEW_ID].draft.markdown, '# Review of !64')
+      assert.equal(by[REVIEW_ID].wait.message.startsWith('Ardhan, yes post the review of !64'), true) // readable, and the draft the run recorded
+      assert.equal((await get(port, { path: by['A-x'].images['/uploads/aa/b%20b.png'] })).status, 200) // a mapped path is served
+    })
+    writeFileSync(join(dir, 'uploads.json'), '{ not json')
+    await withServer(store, async (port) => {
+      const r = await get(port, { path: '/api/board' })
+      assert.equal(r.status, 200)
+      assert.ok(!('images' in JSON.parse(r.body).runs.find((x) => x.id === 'A-x')))
+    })
+  })
+})
+
+// ---- settle on /api/board (AC4): fire and forget ----
+
+async function withSettle(settle, fn) {
+  const server = await startUi({ store: emptyStore(), port: 0, settle })
+  try { await fn(server.address().port) } finally { server.close(); server.closeAllConnections() }
+}
+const tick = () => new Promise((r) => setTimeout(r, 20))
+
+test('/api/board: a settle that never resolves still gets a 200 at once, and a second request does not start another', async () => {
+  let started = 0
+  await withSettle(() => { started++; return new Promise(() => {}) }, async (port) => {
+    assert.equal((await get(port, { path: '/api/board' })).status, 200)
+    await tick() // it starts after the response, on a later turn
+    assert.equal(started, 1)
+    assert.equal((await get(port, { path: '/api/board' })).status, 200)
+    await tick()
+    assert.equal(started, 1)
+    assert.equal((await get(port, { path: '/' })).status, 200) // only /api/board settles
+  })
+})
+
+test('/api/board: the settle starts after the response is written, never inside the request', async () => {
+  let last
+  const seen = []
+  const server = await startUi({ store: emptyStore(), port: 0, settle: () => { seen.push(last.writableEnded); return new Promise(() => {}) } })
+  server.prependListener('request', (req, res) => { last = res })
+  try {
+    assert.equal((await get(server.address().port, { path: '/api/board' })).status, 200)
+    await tick()
+    assert.deepEqual(seen, [true]) // a settle that blocks at its start (locks, a scan) cannot hold the response
+  } finally { server.close(); server.closeAllConnections() }
+})
+
+test('/api/board: the next settle starts once the earlier one is over', async () => {
+  let started = 0
+  await withSettle(() => { started++; return Promise.resolve() }, async (port) => {
+    await get(port, { path: '/api/board' })
+    await tick()
+    await get(port, { path: '/api/board' })
+    assert.equal(started, 2)
+  })
+})
+
+test('/api/board: a rejecting or throwing settle still gets a 200, the server stays up and settles again', async () => {
+  const unhandled = []
+  const onUnhandled = (e) => unhandled.push(e)
+  process.on('unhandledRejection', onUnhandled)
+  try {
+    for (const settle of [() => Promise.reject(new Error('boom')), () => { throw new Error('sync boom') }]) {
+      let started = 0
+      await withSettle(() => { started++; return settle() }, async (port) => {
+        assert.equal((await get(port, { path: '/api/board' })).status, 200)
+        await tick()
+        assert.equal((await get(port, { path: '/api/board' })).status, 200)
+        assert.equal(started, 2) // the failure cleared the in-flight flag
+      })
+    }
+    await tick()
+    assert.deepEqual(unhandled, [])
+  } finally { process.off('unhandledRejection', onUnhandled) }
+})
+
+// ---- usage, Now rows and plans on /api/board ----
+
+const aRun = (id, over = {}) => ({ id, goal: 'g', repo: '/p/shop', stage: 'review', createdAt: Date.now() - 60_000, steps: [], agents: [], notes: [], history: [], usage: { input: 0, output: 0, cacheRead: 0, byModel: {} }, ...over })
+
+test('/api/board: a running reviewer\'s Now row reads "running curl"; the secret in its command is nowhere in the body', async () => {
+  await withHome(async ({ home }) => {
+    const store = new Store(home)
+    const t = Date.now()
+    store.save(aRun('A-live', {
+      steps: [{ key: 'review', label: 'Review', state: 'running', startedAt: t - 90_000 }, { key: 'tester', label: 'Real test', state: 'running', startedAt: t - 90_000 }, { key: 'implement', label: 'Implement', state: 'running', startedAt: t - 90_000 }],
+      agents: [
+        { id: 'reviewer-1', role: 'reviewer', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high', status: 'running', startedAt: t - 89_000, activity: 'Bash curl -H "Authorization: Bearer abc123" https://x', liveTokens: { input: 2000, output: 100, cacheRead: 500, cacheWrite: 0, at: t } },
+        { id: 'tester-1', role: 'tester', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'low', status: 'running', startedAt: t - 89_000, activity: 'Read src/a.js' },
+        { id: 'implementer-1', role: 'implementer', provider: 'claude', model: 'claude-sonnet-5-5', effort: 'high', status: 'running', startedAt: t - 89_000, activity: 'Bash echo hunter' }, // a plain-word argument
+      ],
+    }))
+    await withServer(store, async (port) => {
+      const res = await get(port, { path: '/api/board' })
+      assert.ok(!res.body.includes('abc123') && !res.body.includes('Authorization') && !res.body.includes('hunter'))
+      const run = JSON.parse(res.body).runs[0]
+      assert.deepEqual(run.now.map((x) => `${x.label}: ${x.verb} ${x.target}`), ['Review: running curl', 'Real test: reading src/a.js', 'Implement: running echo'])
+      assert.equal(run.usage.totals.new, 1600) // the live count: 2000 - 500 + 100
+    })
+  })
+})
+
+test('/api/board: plans carry the quota.json windows and their age, even when the file is older than 15 minutes; a missing or broken file costs only the windows', async () => {
+  await withHome(async ({ home }) => {
+    const store = new Store(home)
+    const at = Date.now() - 20 * 3600_000
+    writeFileSync(join(home, 'quota.json'), JSON.stringify({ claude: { windows: [{ name: 'five_hour', usedPercent: 17, resetsAt: at + 1000 }, { name: 'seven_day', usedPercent: 33 }, { name: { toString: null }, usedPercent: 50 }], at } })) // the last window is malformed: it is dropped, the board stays up
+    await withServer(store, async (port) => {
+      const [claude, codex] = JSON.parse((await get(port, { path: '/api/board' })).body).plans
+      assert.deepEqual([claude.name, claude.at, claude.windows.map((w) => [w.name, w.usedPercent])], ['Claude Max', at, [['five_hour', 17], ['seven_day', 33]]])
+      assert.deepEqual([codex.name, 'windows' in codex, 'at' in codex], ['ChatGPT Plus', false, false])
+    })
+    for (const text of ['{ not json', '[]', '"x"']) {
+      writeFileSync(join(home, 'quota.json'), text)
+      await withServer(store, async (port) => {
+        const res = await get(port, { path: '/api/board' })
+        assert.equal(res.status, 200, text)
+        assert.ok(JSON.parse(res.body).plans.every((p) => !('windows' in p)), text)
+      })
+    }
+  })
+})

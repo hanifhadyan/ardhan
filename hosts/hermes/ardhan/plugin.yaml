@@ -1,0 +1,7 @@
+name: ardhan
+version: 0.1.0
+description: "Ardhan inside Hermes: /ardhan (plan, go, status, stop, resume, ship) and the three Ardhan hooks (prompt record, approve/ship guard, automatic check). Ardhan's Telegram messages with buttons (notify.outbox). All logic stays in the ardhan CLI."
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call
+  - pre_verify

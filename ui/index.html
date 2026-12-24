@@ -1,0 +1,983 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ardhan board</title>
+<style>
+  /* The flow board's look: one neutral dark scale and one accent; colour only on dots, chips and the two waiting headings. */
+  :root { color-scheme: dark;
+    --bg: #0b0b0d; --s1: #131316; --s2: #18181c; --s3: #1f1f24; --b1: #232328; --b2: #2e2e35;
+    --tx: #ededef; --tx2: #a1a1aa; --tx3: #6b6b74; --mute: #8c8c96; /* --tx3 only where nothing is read; --mute for small text (AA on --bg and --s1) */
+    --ac: #8b5cf6; --ac2: #a78bfa; --you: #f5a524; --yes: #2dd4bf; --yes-tx: #5eead4; --ok: #22c55e; --bad: #ef4444; --bad-tx: #fca5a5;
+    --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace; --ease: cubic-bezier(.22, 1, .36, 1);
+    --m-opus: #a78bfa; --m-sonnet: #60a5fa; --m-haiku: #94a3b8; --m-gpt: #fb923c; } /* model colours; any other model uses --tx3 */
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg) radial-gradient(#ffffff0a 1px, transparent 1px) 0 0 / 22px 22px; color: var(--tx); font: 13px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+  button, input, select { font: inherit; color: inherit; }
+  button { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+  select, input { color: var(--tx); background: var(--s1); } /* the native controls keep the dark scheme */
+  option { background: var(--s2); color: var(--tx); }
+  a { color: var(--ac2); text-decoration: none; } a:hover { text-decoration: underline; }
+  :focus-visible { outline: 2px solid var(--ac2); outline-offset: 2px; border-radius: 4px; }
+  .muted { color: var(--tx2); }
+  .small { font-size: 11.5px; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; background: var(--tx3); }
+  .dot.run { background: var(--ac); box-shadow: 0 0 0 0 #8b5cf6aa; animation: ring 1.8s infinite; } /* the working pulse */
+  .dot.you { background: var(--you); } .dot.yes { background: var(--yes); } .dot.done { background: var(--ok); } .dot.fail { background: var(--bad); }
+  @keyframes ring { 70% { box-shadow: 0 0 0 6px #8b5cf600; } 100% { box-shadow: 0 0 0 0 #8b5cf600; } }
+  @keyframes enter { from { opacity: 0; transform: translateY(6px); } }
+
+  /* top bar */
+  .top { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 18px; padding: 14px 20px; border-bottom: 1px solid var(--b1); position: relative; z-index: 5; } /* over the board, so a plan popover covers the cards */
+  h1 { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
+  h1 i { width: 18px; height: 18px; border-radius: 5px; background: var(--tx); display: grid; place-items: center; color: var(--bg); font: 700 11px var(--mono); font-style: normal; }
+  #filters { display: flex; flex-wrap: wrap; gap: 2px; background: var(--s1); border: 1px solid var(--b1); border-radius: 8px; padding: 2px; }
+  .filter { padding: 4px 10px; border-radius: 6px; color: var(--tx2); display: flex; gap: 6px; align-items: center; transition: background .2s, color .2s; }
+  .filter:hover { color: var(--tx); }
+  .filter[aria-pressed="true"] { background: var(--s3); color: var(--tx); }
+  .filter b { font: 500 11px var(--mono); color: var(--mute); }
+  .tools { display: flex; gap: 8px; margin-left: auto; align-items: center; }
+  .tools select, .tools input { height: 30px; border: 1px solid var(--b1); border-radius: 8px; padding: 0 8px; background: var(--s1); color: var(--tx2); transition: border-color .2s; }
+  .tools select:hover, .tools input:hover, .tools input:focus { border-color: var(--b2); }
+  .tools input { width: 17rem; color: var(--tx); }
+  .tools input::placeholder { color: var(--mute); opacity: 1; }
+  #status { margin: 0; padding: .5rem 20px 0; font-weight: 600; color: var(--bad-tx); }
+  #status:empty { display: none; }
+
+  /* flow board */
+  .layout { display: flex; align-items: flex-start; gap: 16px; padding: 16px 20px 40px; }
+  main { flex: 1; min-width: 0; overflow-x: auto; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(14rem, 1fr); gap: 10px; align-items: start; }
+  main > p { margin: 0; color: var(--mute); }
+  .col { min-height: 24rem; padding: 0 2px; min-width: 0; }
+  .col h2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; padding: 0 4px 8px; border-bottom: 1px solid var(--b1); font: 500 10.5px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); }
+  .col h2 span { font-size: 11px; letter-spacing: 0; }
+  .col-answer h2 { color: var(--you); border-bottom-color: currentColor; }
+  .col-approve h2 { color: var(--yes-tx); border-bottom-color: currentColor; }
+  .col-answer h2 span, .col-approve h2 span { color: inherit; }
+  .col ul { list-style: none; margin: 0; padding: 0; }
+  .col li { margin: 0 0 8px; }
+  .card { display: block; width: 100%; text-align: left; border: 1px solid var(--b1); border-radius: 9px; background: var(--s1); padding: 10px 11px 9px; transition: border-color .15s, background .15s, box-shadow .3s; }
+  .card:hover { background: var(--s2); border-color: var(--b2); }
+  .card[aria-pressed="true"] { border-color: var(--tx2); background: var(--s2); }
+  .card.wait-answer { border-color: #f5a52466; box-shadow: inset 3px 0 0 var(--you); }
+  .card.wait-yes { border-color: #2dd4bf55; box-shadow: inset 3px 0 0 var(--yes); }
+  .card.working { border-color: #8b5cf655; box-shadow: 0 0 0 1px #8b5cf61f, 0 12px 32px -16px #8b5cf6aa; }
+  .card > span { display: block; margin-top: 6px; }
+  .card > span:first-child { margin-top: 0; display: flex; align-items: center; gap: 7px; }
+  .name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .card > .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; color: var(--tx); } /* not the wait colour a waiting card sets; the panel shows the whole title */
+  .ref, .tag { font: 10.5px var(--mono); color: var(--mute); white-space: nowrap; }
+  .tag { border: 1px solid var(--b2); border-radius: 4px; padding: 0 4px; }
+  .round, .card > .round { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--b1); font-size: 11.5px; }
+  .rn { font: 600 10.5px var(--mono); color: var(--mute); margin-right: 2px; }
+  /* icons: every icon on the page is a Lucide icon (inline SVG, stroke in currentColor). `.ico` sits in text at 1em; `.si` is a status
+     icon with a fixed box, coloured and animated by its state class (`s-<state>`), the same in chips, the criteria, tasks and the timeline */
+  .ico, .si { display: inline-grid; place-items: center; flex: none; }
+  .ico { width: 1em; height: 1em; vertical-align: -.15em; }
+  .ico svg, .si svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+  .si { width: 13px; height: 13px; color: var(--tx3); }
+  .si.s-running { color: var(--ac2); animation: spin .9s linear infinite; }
+  .si.s-pass, .si.s-done, .si.s-merged, .si.s-met { color: var(--ok); }
+  .si.s-fail, .si.s-failed, .si.s-stopped { color: var(--bad); }
+  .si.s-blocked, .si.s-paused, .si.s-open { color: var(--you); }
+  /* reviewer chips: the status icon carries the state and has an aria-label; it has one box, so a state change never resizes the chip */
+  .chip { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 6px 0 4px; border-radius: 5px; border: 1px solid var(--b1); background: var(--s2); font: 500 10.5px var(--mono); color: var(--tx2); white-space: nowrap; }
+  .chip .n { font-weight: 600; } .chip .rep { color: var(--mute); }
+  .chip-running { color: var(--tx); border-color: #8b5cf666; }
+  .chip-pass { border-color: #22c55e40; }
+  .chip-fail { color: var(--bad-tx); border-color: #ef444466; background: #ef44440f; }
+  .chip-skipped { opacity: .5; }
+  /* stage pips: five, filled up to the stage; the current one sweeps while the run works */
+  .card > .pips { display: flex; gap: 3px; margin-top: 8px; }
+  .pips i { flex: 1; height: 3px; border-radius: 2px; background: var(--b2); }
+  .pips i.on { background: var(--ac2); }
+  .col-done .pips i.on { background: var(--ok); }
+  .wait-answer .pips i.cur { background: var(--you); } .wait-yes .pips i.cur { background: var(--yes); } .card.blocked .pips i.cur { background: var(--bad); }
+  .card.working .pips i.cur { background: linear-gradient(90deg, var(--ac) 0 35%, #c4b5fd 50%, var(--ac) 65%) 0 0 / 200% 100%; animation: sweep 1.4s linear infinite; }
+  /* criteria meter: one status icon per criterion, like the To-do list: an empty circle (not checked), circle-check (met), circle-alert (open) */
+  .card > .acm { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .acb { display: flex; flex-wrap: wrap; gap: 3px; }
+  .acn { font: 600 11px var(--mono); color: var(--tx2); }
+  /* one-shot motion: a class that is only put on a real change (never on a first load or an unchanged refresh) */
+  .si.pop, .si.tick { animation: pop .45s var(--ease); }
+  .card.flash { animation: flash 1.1s var(--ease); }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes sweep { to { background-position: -200% 0; } }
+  @keyframes pop { 0% { transform: scale(.4); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
+  @keyframes flash { 0% { background: #8b5cf633; } 100% { background: var(--s1); } }
+  .live { font: 11px/1.4 var(--mono); color: var(--tx2); margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--b1); overflow-wrap: anywhere; }
+  .wait { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--b1); font-weight: 500; font-size: 12px; }
+  .wait-answer { color: #fcd34d; } .wait-yes { color: var(--yes-tx); }
+
+  /* side panel */
+  #panel { flex: 0 0 28rem; width: 28rem; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; overflow-x: hidden; background: var(--s1); border: 1px solid var(--b1); border-radius: 12px; padding: 14px 16px 20px; scrollbar-width: thin; scrollbar-color: var(--b2) transparent; animation: enter .35s var(--ease); }
+  #panel[hidden] { display: none; }
+  .phead { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+  .phead h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; line-height: 1.35; }
+  .close { color: var(--mute); padding: 2px 8px; border-radius: 5px; white-space: nowrap; }
+  .close:hover { background: var(--s3); color: var(--tx); }
+  #panel > p.small { font-family: var(--mono); font-size: 11px; color: var(--mute); margin: 4px 0; overflow-wrap: anywhere; }
+  .ask { border: 1px solid var(--b2); border-left: 3px solid var(--you); border-radius: 8px; background: var(--s2); padding: 10px 12px; margin: 10px 0 4px; }
+  .ask[data-kind="yes"] { border-left-color: var(--yes); }
+  .ask h3 { margin: 6px 0; font-size: 13px; font-weight: 600; color: #fcd34d; }
+  .ask[data-kind="yes"] h3 { color: var(--yes-tx); }
+  .ask p { margin: 6px 0; }
+  .ask ol { margin: 6px 0; padding-left: 20px; }
+  .ask li { margin: 4px 0; white-space: pre-wrap; }
+  .ask li::marker { font: 11px var(--mono); color: var(--you); }
+  .kind { font: 500 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); margin: 0; }
+  pre { background: var(--bg); border: 1px solid var(--b1); border-radius: 6px; padding: 7px 9px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; font: 11.5px/1.5 var(--mono); color: var(--tx); }
+  code { font: 11.5px var(--mono); background: var(--s3); border: 1px solid var(--b1); border-radius: 4px; padding: 1px 4px; }
+  pre code { background: none; border: 0; padding: 0; }
+  .copy { font: 500 11px var(--mono); color: var(--tx); border: 1px solid var(--b2); background: var(--s3); border-radius: 6px; padding: 5px 10px; transition: border-color .2s; }
+  .copy:hover { border-color: var(--tx3); }
+  .copied { margin-left: 10px; font-weight: 600; color: var(--ok); }
+  .copybox { position: fixed; left: -9999px; top: 0; opacity: 0; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 16px; border-bottom: 1px solid var(--b1); margin-top: 12px; }
+  .tab { padding: 8px 0; color: var(--mute); border-bottom: 1.5px solid transparent; margin-bottom: -1px; }
+  .tab:hover { color: var(--tx); }
+  .tab[aria-selected="true"] { color: var(--tx); border-color: var(--tx); }
+  .tabbody { padding-top: 8px; }
+  .tabbody p { margin: 6px 0; }
+  .tabbody ul.plain, .tabbody ol.plain { list-style: none; padding: 0; margin: 4px 0; }
+  .tabbody li.item { padding: 6px 0; border-bottom: 1px solid var(--b1); font-size: 12px; color: var(--tx2); }
+  .tabbody ol.plain li.item > .si { margin-right: 8px; vertical-align: -2px; } /* the timeline's step icon */
+  /* Tokens tab (ported from the mock-up). Growth and entry motion is made with Element.animate / a one-shot class on a real change only. */
+  .total { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .total .big { font: 600 26px/1.1 var(--mono); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .total .unit { color: var(--tx2); }
+  .rate { font: 500 11px var(--mono); color: var(--ac2); }
+  .sides { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
+  .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--b1); border-radius: 7px; padding: 2px; margin-left: auto; }
+  .seg button { padding: 2px 9px; border-radius: 5px; color: var(--mute); font-size: 11.5px; }
+  .seg button[aria-pressed="true"] { background: var(--s3); color: var(--tx); }
+  .strip { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--s3); margin: 12px 0 8px; gap: 2px; }
+  .strip i { display: block; height: 100%; min-width: 2px; }
+  .legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+  .legend li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 3.4rem; gap: 8px; align-items: center; font-size: 12px; }
+  .sw { width: 10px; height: 10px; border-radius: 3px; }
+  .legend .plan { font: 10px var(--mono); color: var(--mute); border: 1px solid var(--b2); border-radius: 4px; padding: 0 4px; margin-left: 6px; }
+  .num { font: 500 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
+  .pct { font: 500 12px var(--mono); color: var(--tx2); text-align: right; font-variant-numeric: tabular-nums; }
+  h3.sech { margin: 18px 0 8px; font: 500 10.5px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); display: flex; justify-content: space-between; }
+  .stages { list-style: none; margin: 0; padding: 0; }
+  .stages > li { border-bottom: 1px solid var(--b1); }
+  .srow { display: grid; grid-template-columns: 5.4rem minmax(0, 1fr) 3.2rem 2.4rem 5.9rem; gap: 8px; align-items: center; width: 100%; padding: 7px 0; } /* the last column holds the longest chip, NO BASELINE */
+  .srow:hover .sname { color: var(--tx); }
+  .sname { color: var(--tx2); display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .track { height: 14px; background: var(--s2); border-radius: 4px; position: relative; overflow: hidden; }
+  .fill { display: flex; height: 100%; gap: 1px; position: relative; }
+  .fill i { display: block; height: 100%; }
+  .fill.on::after { content: ""; position: absolute; top: 0; bottom: 0; width: 28px; background: linear-gradient(90deg, #ffffff00, #ffffff55); animation: shine 1.4s var(--ease) infinite; right: 0; } /* a running stage */
+  @keyframes shine { 0% { opacity: .2; } 50% { opacity: 1; } 100% { opacity: .2; } }
+  .agents { list-style: none; margin: 0 0 8px; padding: 0 0 0 5.6rem; }
+  .agents li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto 4.2rem; gap: 8px; align-items: center; font-size: 11.5px; padding: 2px 0; color: var(--tx2); }
+  .agents .sw { width: 8px; height: 8px; border-radius: 2px; }
+  .chev { color: var(--mute); font-size: 10px; display: inline-block; transition: transform .2s; }
+  [aria-expanded="true"] .chev { transform: rotate(90deg); }
+  /* size bands */
+  .band { font: 600 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; border-radius: 4px; padding: 3px 6px; border: 1px solid; white-space: nowrap; justify-self: start; }
+  .band.b-small { color: var(--tx2); border-color: var(--b2); }
+  .band.b-normal { color: #86efac; border-color: #22c55e66; background: #22c55e14; }
+  .band.b-big { color: #fcd58a; border-color: #f5a52466; background: #f5a52414; }
+  .band.b-over { color: var(--bad-tx); border-color: #ef444477; background: #ef44441a; }
+  .band.b-none { color: var(--mute); border-color: var(--b1); }
+  .scale { margin-top: 12px; }
+  .scalewrap { position: relative; }
+  .zones { position: relative; display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; }
+  .zones i { display: block; height: 100%; }
+  .zones .z-small { background: #2e2e35; } .zones .z-normal { background: #22c55e55; } .zones .z-big { background: #f5a52455; } .zones .z-over { background: #ef444455; }
+  .needle { position: absolute; top: -4px; width: 3px; height: 16px; border-radius: 2px; background: var(--tx); box-shadow: 0 0 0 2px var(--s1); margin-left: -1px; }
+  .ticks { position: relative; height: 16px; font: 10px var(--mono); color: var(--mute); }
+  .ticks span { position: absolute; top: 3px; padding-left: 4px; border-left: 1px solid var(--b2); white-space: nowrap; }
+  .why { font-size: 11.5px; color: var(--tx2); margin-top: 2px; }
+  /* Now block (panel header) and the card's live rows */
+  .now { margin-top: 12px; border: 1px solid #8b5cf633; border-radius: 9px; background: var(--bg); padding: 8px 10px 4px; box-shadow: 0 10px 28px -18px #8b5cf6aa; }
+  .now h4 { margin: 0 0 4px; font: 500 10.5px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ac2); }
+  .now ul { list-style: none; margin: 0; padding: 0; }
+  .nrow { padding: 6px 0; border-top: 1px solid var(--b1); }
+  .nrow:first-child { border-top: 0; }
+  .nrow.enter, .lrow.enter { animation: enter .35s var(--ease); }
+  .n1 { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+  .n1 b { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .n1 .meta { font: 10.5px var(--mono); color: var(--mute); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .n1 .meta em { font-style: normal; color: var(--ac2); }
+  .n2 { margin: 2px 0 0 18px; font-size: 11.5px; color: var(--tx2); display: flex; gap: 6px; align-items: baseline; min-width: 0; }
+  .n2 code { font: 11px var(--mono); color: var(--tx); background: none; border: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .verb { color: var(--yes-tx); white-space: nowrap; }
+  .verb.v-read { color: var(--tx2); } .verb.v-check { color: var(--you); }
+  .dot.chk { background: var(--you); }
+  .nowidle { padding: 6px 0; color: var(--mute); font-size: 12px; }
+  .card > .lrows { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--b1); display: grid; gap: 3px; }
+  .lrow { display: grid; grid-template-columns: 7px minmax(0, 1fr) auto; gap: 7px; align-items: center; font-size: 11.5px; }
+  .lrow .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx2); }
+  .lrow .what b { font-weight: 600; color: var(--tx); }
+  .lrow .what .verb { margin-left: 4px; }
+  .lrow .what code { font: 11px var(--mono); color: var(--tx); }
+  .lrow .t { font: 10.5px var(--mono); color: var(--mute); font-variant-numeric: tabular-nums; }
+  .lmore { font-size: 11px; color: var(--mute); padding-left: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* plan pills (top bar) and their popover */
+  .meter { display: flex; gap: 6px; }
+  .pill { display: grid; gap: 3px; border: 1px solid var(--b1); background: var(--s1); border-radius: 8px; padding: 5px 9px; min-width: 9.5rem; transition: border-color .2s; }
+  .pill:hover, .pill[aria-expanded="true"] { border-color: var(--b2); }
+  .pill .l1 { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+  .pill .l1 b { font: 600 11.5px var(--mono); }
+  .pill .q { height: 4px; border-radius: 2px; background: var(--s3); overflow: hidden; }
+  .pill .q i { display: block; height: 100%; border-radius: 2px; }
+  .pill .l2 { font: 10px var(--mono); color: var(--mute); }
+  .pw { position: relative; }
+  .pop { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: 30rem; max-width: calc(100vw - 2rem); background: var(--s1); border: 1px solid var(--b2); border-radius: 10px; padding: 12px 14px; box-shadow: 0 16px 40px -20px #000; } /* floats under its pill: the board does not move */
+  .pop[hidden] { display: none; }
+  .pop .legend li { grid-template-columns: 10px 7rem minmax(0, 1fr) 4rem 3.2rem; }
+  .pop .track { height: 10px; }
+  /* To-do: the acceptance criteria with a progress bar, one row each */
+  .todohead { display: flex; justify-content: space-between; align-items: baseline; margin-top: 4px; }
+  .todohead h3 { margin: 0; font-size: 12.5px; font-weight: 600; }
+  .prog { height: 4px; border-radius: 2px; background: var(--b1); overflow: hidden; margin: 6px 0 4px; }
+  .prog i { display: block; height: 100%; background: var(--ok); }
+  .tabbody ul.crit li { display: grid; grid-template-columns: 18px 1fr; column-gap: 8px; align-items: start; }
+  .tabbody ul.crit li > .si { width: 16px; height: 16px; margin-top: 1px; } /* criteria and team tasks: the same status icon, list size */
+  .cb b { color: var(--tx); } .cb + .hint { grid-column: 2; }
+  .hint { font: 11px var(--mono); color: var(--mute); }
+  .warn { border: 1px solid #f5a52466; background: #f5a5240f; color: #fcd34d; border-radius: 6px; padding: 5px 9px; font-weight: 500; }
+  .md { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
+  .md > * + *, .md details > * + * { margin-top: 10px; }
+  .md h3, .md h4, .md h5, .md h6 { margin: 18px 0 0; font-size: 14px; font-weight: 600; padding-bottom: 4px; border-bottom: 1px solid var(--b1); }
+  .md h5, .md h6 { font-size: 13px; border: 0; }
+  .md ul, .md ol { margin: 0; padding-left: 20px; } .md li + li { margin-top: 3px; }
+  .md blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--b2); color: var(--tx2); }
+  .md hr { border: 0; border-top: 1px solid var(--b1); }
+  .md details { border: 1px solid var(--b1); border-radius: 7px; padding: 6px 10px; background: var(--s1); }
+  .md summary { cursor: pointer; font-weight: 500; } .md details[open] > summary { margin-bottom: 6px; }
+  .tablewrap { overflow-x: auto; }
+  .md table { border-collapse: collapse; font-size: 12px; min-width: 100%; }
+  .md th, .md td { border: 1px solid var(--b2); padding: 5px 8px; text-align: left; vertical-align: top; }
+  .md th { background: var(--s2); font-weight: 600; }
+  .md img { display: block; max-width: 100%; max-height: 360px; height: auto; border: 1px solid var(--b2); border-radius: 6px; background: #fff; margin: 4px 0; }
+
+  @media (max-width: 900px) { #panel { position: fixed; right: 0; top: 0; max-height: 100vh; height: 100vh; width: min(28rem, 100vw); border-radius: 0; z-index: 3; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<header class="top">
+  <h1><i>A</i>Ardhan</h1>
+  <nav id="filters" aria-label="Filter runs by column"></nav>
+  <div class="meter" id="meter" role="group" aria-label="Plan use"></div>
+  <div class="tools">
+    <select id="project" aria-label="Project"></select>
+    <input id="search" type="search" placeholder="Search ( / )" aria-label="Search runs" autocomplete="off">
+    <span class="muted small" id="updated">Loading…</span>
+  </div>
+</header>
+<div class="pop" id="pop" hidden></div>
+<p id="status" role="alert"></p>
+<div class="layout">
+  <main id="board" aria-live="polite">Loading…</main>
+  <aside id="panel" hidden tabindex="-1" aria-label="Run details"></aside>
+</div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id)
+  const boardEl = $('board'), panelEl = $('panel'), filtersEl = $('filters'), projectEl = $('project'), searchEl = $('search'), updated = $('updated'), status = $('status'), meterEl = $('meter'), popEl = $('pop')
+  const EMPTY = 'Nothing running. A plain request in chat is enough: /ardhan run <goal or ticket ref>. It starts when nothing is open (assumptions come with their sources), else it asks you first.'
+  const COLS = [['plan', 'Plan'], ['build', 'Build'], ['review', 'Review'], ['answer', 'Needs answer'], ['approve', 'Needs approval'], ['done', 'Shipped']]
+  const TABS = [['tokens', 'Tokens'], ['todo', 'To-do'], ['timeline', 'Timeline'], ['files', 'Files'], ['review', 'Review'], ['ship', 'Ship']]
+
+  // `at` is the board's clock (what every elapsed time is measured against); `tok` the Tokens tab's New / Cached / All; `open` the stages
+  // whose agents are listed (`run|stage`); `plans` the pills' data and `pop` the provider whose popover is open
+  const st = { runs: [], loaded: false, filter: 'all', project: '', query: '', sel: null, tab: null, boardSig: '', panelSig: '', projectSig: '', meterSig: '', at: 0, plans: [], pop: null, tok: 'new', open: new Set() }
+
+  // ---- DOM: every piece of text goes in as a text node, so data never becomes markup ----
+  const el = (tag, attrs, ...kids) => {
+    const n = document.createElement(tag)
+    for (const [k, v] of Object.entries(attrs ?? {})) if (v != null && v !== false) n.setAttribute(k, v === true ? '' : v)
+    for (const k of kids.flat(Infinity)) if (k != null && k !== false && k !== '') n.append(typeof k === 'string' ? document.createTextNode(k) : k)
+    return n
+  }
+  // Lucide icons (lucide.dev, ISC licence: the set shadcn/ui uses), inlined so the page stays one file and loads nothing
+  const SVG_NS = 'http://www.w3.org/2000/svg'
+  // the paths are copied from the Lucide source (lucide-static icons/<name>.svg), never drawn by hand
+  const RING = ['circle', { cx: '12', cy: '12', r: '10' }]
+  const SQUARE = ['rect', { width: '18', height: '18', x: '3', y: '3', rx: '2' }]
+  const paths = (...ds) => ds.map((x) => ['path', { d: x }])
+  const ICONS = {
+    'loader-circle': paths('M21 12a9 9 0 1 1-6.219-8.56'),
+    'circle-check': [RING, ...paths('m16 9-5.5 5.5L8 12')],
+    'circle-x': [RING, ...paths('m15 9-6 6', 'm9 9 6 6')],
+    'circle-alert': [RING, ['line', { x1: '12', x2: '12', y1: '8', y2: '12' }], ['line', { x1: '12', x2: '12.01', y1: '16', y2: '16' }]],
+    'circle-pause': [RING, ['line', { x1: '10', x2: '10', y1: '15', y2: '9' }], ['line', { x1: '14', x2: '14', y1: '15', y2: '9' }]],
+    'circle-minus': [RING, ...paths('M8 12h8')],
+    ban: [RING, ...paths('M4.929 4.929 19.07 19.071')],
+    circle: [RING],
+    'circle-dashed': paths('M10.1 2.182a10 10 0 0 1 3.8 0', 'M13.9 21.818a10 10 0 0 1-3.8 0', 'M17.609 3.721a10 10 0 0 1 2.69 2.7', 'M2.182 13.9a10 10 0 0 1 0-3.8',
+      'M20.279 17.609a10 10 0 0 1-2.7 2.69', 'M21.818 10.1a10 10 0 0 1 0 3.8', 'M3.721 6.391a10 10 0 0 1 2.7-2.69', 'M6.391 20.279a10 10 0 0 1-2.69-2.7'),
+    'rotate-ccw': paths('M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8', 'M3 3v5h5'),
+    'triangle-alert': paths('m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3', 'M12 9v4', 'M12 17h.01'),
+    image: [SQUARE, ['circle', { cx: '9', cy: '9', r: '2' }], ...paths('m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21')],
+    x: paths('M18 6 6 18', 'm6 6 12 12'),
+    'chevron-right': paths('m9 18 6-6-6-6'),
+    check: paths('M20 6 9 17l-5-5'),
+    square: [SQUARE],
+    'square-check': [SQUARE, ...paths('m16 9-5.5 5.5L8 12')],
+  }
+  const svgEl = (tag, attrs) => { const n = document.createElementNS(SVG_NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n }
+  const svg = (name) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(...ICONS[name].map(([t, a]) => svgEl(t, a))); return s }
+  const ico = (name) => el('span', { class: 'ico' }, svg(name)) // an icon inside a line of text; the text next to it says what it means
+  // one status icon for every state on the page (chips, criteria, tasks, timeline steps): its shape, colour and motion come from the state
+  const STATE_ICON = { running: 'loader-circle', pass: 'circle-check', done: 'circle-check', merged: 'circle-check', met: 'circle-check',
+    fail: 'circle-x', failed: 'circle-x', stopped: 'circle-x', open: 'circle-alert', blocked: 'ban', paused: 'circle-pause', skipped: 'circle-minus',
+    waiting: 'circle-dashed', pending: 'circle-dashed', todo: 'circle' }
+  // `label` names the state for a screen reader; pass '' when the parent already says it all (the icon is then only decoration)
+  const stateIcon = (state, label = state, extra = '', title = null) => {
+    const s = Object.hasOwn(STATE_ICON, state) ? state : 'pending'
+    return el('span', { class: `si s-${s}${extra ? ` ${extra}` : ''}`, role: label ? 'img' : null, 'aria-label': label || null, title }, svg(STATE_ICON[s]))
+  }
+  const txt = (v) => String(v ?? '')
+  const p = (cls, text) => el('p', { class: cls }, text)
+
+  const pad = (n) => String(n).padStart(2, '0')
+  const clock = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}` } // local wall clock
+  const span = (ms) => {
+    const m = Math.round(ms / 60000)
+    return m < 1 ? '<1m' : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${pad(m % 60)}m`
+  }
+  // the only places a link or an image may point: http(s) for links, /proof/ (this server) for images and the report
+  const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : null)
+  const safeLocal = (u) => (/^\/proof\/[^/\\]/.test(u) && !/\\|(^|\/)\.\.?(\/|$)|%2e|%5c/i.test(u) ? u : null)
+  const safeHref = (u) => safeUrl(u) ?? safeLocal(u)
+  const link = (href, ...kids) => el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, ...kids)
+
+  // ---- Markdown from DOM and text nodes only ----
+  const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' }
+  const decode = (s) => s.replace(/&(?:#(\d+)|#x([0-9a-f]+)|([a-z]+));/gi, (m, d, h, n) => {
+    if (n) return ENT[n.toLowerCase()] ?? m
+    const c = d ? Number(d) : parseInt(h, 16)
+    return c > 0 && c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff) ? String.fromCodePoint(c) : m
+  })
+  // A destination may sit on lines of its own (renderMrSection writes `![alt](`, the path, `)` so the agent can swap the whole line,
+  // and a paragraph is joined with spaces) and may be <angle bracketed> (a file name with a space): so white space is allowed
+  // around it. dest() drops the brackets.
+  const DEST = String.raw`\(\s*(<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\s*\)`
+  const dest = (d) => (d.startsWith('<') && d.endsWith('>') ? d.slice(1, -1).trim() : d)
+  const INLINE = new RegExp(String.raw`\`([^\`]+)\`|!\[([^\]]*)\]` + DEST + String.raw`|\[([^\]]+)\]` + DEST + String.raw`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|<br\s*\/?>`, 'gi')
+  // the forge project of the open run (https://host/group/project from its MR link): an /uploads/ file we do not have is opened there
+  let uploadBase = null
+  const forgeBase = (mr) => { const m = /^(https:\/\/[^/?#\s]+\/[^?#\s]*?)\/-\/merge_requests\/\d+(?:[/?#].*)?$/i.exec(txt(mr)); return m ? m[1] : null }
+
+  /**
+   * An image shows only from a /proof/ path: a run's `images` map turns its /uploads/ paths into those. Anything else (an
+   * /uploads/ file we do not have, an http(s) address the page may not load from) becomes a link, never an image.
+   */
+  function image(alt, url, images) {
+    const local = safeLocal(Object.hasOwn(images, url) ? txt(images[url]) : url)
+    if (local) return el('img', { src: local, alt, loading: 'lazy' })
+    // `..` and `\` never go into a link built from a path: it must stay under the project's /uploads/
+    const href = safeUrl(url) ?? (uploadBase && /^\/uploads\/[^\\]+$/.test(url) && !/(^|\/)\.\.?(\/|$)|%2e|%5c/i.test(url) ? uploadBase + url : null)
+    return el('a', href ? { href, target: '_blank', rel: 'noopener noreferrer' } : { title: 'Image not available on this machine' }, ico('image'), ` ${alt || 'image'}`)
+  }
+  function inline(text, images) {
+    const out = []
+    let last = 0
+    for (const m of text.matchAll(INLINE)) {
+      if (m.index > last) out.push(decode(text.slice(last, m.index)))
+      last = m.index + m[0].length
+      if (m[1] != null) out.push(el('code', null, m[1]))
+      else if (m[3] != null) out.push(image(decode(m[2]), dest(decode(m[3])), images))
+      else if (m[5] != null) { const href = safeHref(dest(decode(m[5]))); out.push(...(href ? [link(href, inline(m[4], images))] : inline(m[4], images))) }
+      else if (m[6] != null) out.push(el('strong', null, inline(m[6], images)))
+      else if (m[7] != null) out.push(el('em', null, inline(m[7], images)))
+      else out.push(el('br'))
+    }
+    if (last < text.length) out.push(decode(text.slice(last)))
+    return out
+  }
+
+  const ITEM = /^\s*(?:[-*+]|\d+[.)])\s+/
+  const SEP = /^\s*\|?\s*:?-{2,}:?\s*(?:\|\s*:?-{2,}:?\s*)*\|?\s*$/
+  const cells = (l) => l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'))
+  const count = (s, re) => (s.match(re) ?? []).length
+
+  // shortcut: lists are flat (a nested bullet is a sibling) and a table has no column alignment; upgrade when a body needs them.
+  function blocks(src, images) {
+    const lines = src.replace(/\r\n?/g, '\n').split('\n')
+    const out = []
+    const para = []
+    const flush = () => { if (para.length) { out.push(el('p', null, inline(para.join(' '), images))); para.length = 0 } }
+    let i = 0
+    while (i < lines.length) {
+      const line = lines[i]
+      let m
+      if (/^\s*$/.test(line)) { flush(); i++; continue }
+      if ((m = /^\s*(`{3,}|~{3,})/.exec(line))) {
+        flush()
+        const body = []
+        for (i++; i < lines.length && !lines[i].trim().startsWith(m[1]); i++) body.push(lines[i])
+        i++
+        out.push(el('pre', null, el('code', null, body.join('\n'))))
+      } else if ((m = /^\s*<details\b([^>]*)>/i.exec(line))) {
+        flush()
+        const open = /\bopen\b/i.test(m[1])
+        let depth = 0, j = i
+        for (; j < lines.length; j++) { depth += count(lines[j], /<details\b/gi) - count(lines[j], /<\/details>/gi); if (depth <= 0) break }
+        const inner = lines.slice(i, j + 1).join('\n').replace(/^\s*<details\b[^>]*>/i, '').replace(/<\/details>\s*$/i, '')
+        const sum = /^\s*<summary[^>]*>([\s\S]*?)<\/summary>/i.exec(inner)
+        out.push(el('details', { open }, el('summary', null, inline(sum ? sum[1].trim() : 'Details', images)), blocks(sum ? inner.slice(sum[0].length) : inner, images)))
+        i = j + 1
+      } else if ((m = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line))) {
+        flush()
+        out.push(el(`h${Math.min(6, m[1].length + 2)}`, null, inline(m[2], images)))
+        i++
+      } else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        flush(); out.push(el('hr')); i++
+      } else if (line.includes('|') && i + 1 < lines.length && lines[i + 1].includes('|') && SEP.test(lines[i + 1])) {
+        flush()
+        const head = cells(line)
+        const rows = []
+        for (i += 2; i < lines.length && lines[i].includes('|') && lines[i].trim(); i++) rows.push(cells(lines[i]))
+        out.push(el('div', { class: 'tablewrap' }, el('table', null,
+          el('thead', null, el('tr', null, head.map((c) => el('th', null, inline(c, images))))),
+          el('tbody', null, rows.map((r) => el('tr', null, head.map((_, k) => el('td', null, inline(r[k] ?? '', images)))))))))
+      } else if (/^\s*>/.test(line)) {
+        flush()
+        const quote = []
+        for (; i < lines.length && /^\s*>/.test(lines[i]); i++) quote.push(lines[i].replace(/^\s*>\s?/, ''))
+        out.push(el('blockquote', null, blocks(quote.join('\n'), images)))
+      } else if (ITEM.test(line)) {
+        flush()
+        const ordered = /^\s*\d/.test(line)
+        const items = []
+        for (; i < lines.length && lines[i].trim() && (ITEM.test(lines[i]) ? /^\s*\d/.test(lines[i]) === ordered : /^\s+\S/.test(lines[i])); i++) {
+          if (ITEM.test(lines[i])) items.push(lines[i].replace(ITEM, ''))
+          else items[items.length - 1] += ` ${lines[i].trim()}`
+        }
+        out.push(el(ordered ? 'ol' : 'ul', null, items.map((t) => {
+          const box = /^\[([ xX])\]\s*/.exec(t) // a task-list item: a Lucide square, checked or not
+          return el('li', null, box && el('span', { class: 'ico', role: 'img', 'aria-label': box[1] === ' ' ? 'not done' : 'done' }, svg(box[1] === ' ' ? 'square' : 'square-check')), box && ' ', inline(box ? t.slice(box[0].length) : t, images))
+        })))
+      } else { para.push(line.trim()); i++ }
+    }
+    flush()
+    return out
+  }
+  const markdown = (src, images) => el('div', { class: 'md' }, blocks(txt(src), images ?? {}))
+
+  // ---- copy ----
+  function fallbackCopy(text) {
+    const box = el('textarea', { class: 'copybox', readonly: true, 'aria-hidden': 'true', tabindex: '-1' })
+    box.value = text
+    try {
+      document.body.append(box)
+      box.select()
+      return document.execCommand('copy') === true
+    } catch { return false } finally { box.remove() }
+  }
+  async function copy(text, note) {
+    let ok = false
+    try { const c = globalThis.navigator?.clipboard; if (c?.writeText) { await c.writeText(text); ok = true } } catch { /* the fallback below */ }
+    if (!ok) ok = fallbackCopy(text)
+    note.replaceChildren(...(ok ? [ico('check'), ' Copied'] : ['Could not copy: select the message and copy it']))
+    setTimeout(() => { note.textContent = '' }, 4000)
+  }
+
+  // ---- cards ----
+  // What the last render showed, so one-shot motion runs only on a real change: a run (by id) → its stage, a chip (`run|round|lane`)
+  // → its state, a criterion (`run|id`) → its state, a running step (`run|label|startedAt`) → seen, a bar (`run|m|model`, `run|s|stage`) → its
+  // share of the run. `loaded` is false until the first render is over (an empty board is a render too),
+  // so a run that shows up later on an empty board is new, and the first load animates nothing. A run not seen before pops nothing.
+  const prev = { loaded: false, runs: new Map(), cols: new Map(), chips: new Map(), crit: new Map(), nowRows: new Set(), bars: new Map() }
+  const seen = (r) => !reduced() && prev.runs.has(r.id)
+  function remember() {
+    prev.loaded = true
+    prev.runs = new Map(st.runs.map((r) => [r.id, r.stage]))
+    prev.cols = new Map(st.runs.map((r) => [r.id, r.column]))
+    prev.chips = new Map(st.runs.flatMap((r) => (r.rounds ?? []).flatMap((x) => x.chips.map((c) => [`${r.id}|${x.round}|${c.lane}`, c.state]))))
+    prev.crit = new Map(st.runs.flatMap((r) => (r.criteria ?? []).map((c) => [`${r.id}|${c.id}`, c.state])))
+    prev.nowRows = new Set(st.runs.flatMap((r) => (r.now ?? []).map((x) => rowKey(r, x))))
+    prev.bars = new Map(st.runs.flatMap(barsOf))
+  }
+
+  // ---- usage: the Now rows, the Tokens tab and the plan pills. src/board.js computes every number; this only draws them ----
+  const MIN = 60000
+  const fmt = (n) => { n = Number.isFinite(n) ? n : 0; return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1)}k` : String(Math.round(n)) }
+  const pc = (v, of) => (of > 0 ? Math.round((1000 * v) / of) / 10 : 0) // percent of `of`, one decimal
+  const MODEL_COLORS = ['opus', 'sonnet', 'haiku', 'gpt'] // anything else is grey; only these keys ever reach a style
+  const mcol = (k) => (MODEL_COLORS.includes(k) ? `var(--m-${k})` : 'var(--tx3)')
+
+  // a running step: one row in the Now block and on the card. Its enter class goes on only when the run was seen before and the step was not
+  const rowKey = (r, x) => `${r.id}|${x.label}|${x.startedAt}`
+  const fresh = (r, x) => seen(r) && !prev.nowRows.has(rowKey(r, x))
+  const elapsed = (x) => (Number.isFinite(x.startedAt) ? span(Math.max(0, st.at - x.startedAt)) : null)
+  const verbCls = (x) => (x.verb === 'engine check' ? 'v-check' : x.verb === 'reading' || x.verb === 'searching' ? 'v-read' : null)
+  const verb = (x) => el('span', { class: ['verb', verbCls(x)].filter(Boolean).join(' ') }, txt(x.verb))
+  const rowDot = (x) => el('span', { class: `dot ${x.verb === 'engine check' ? 'chk' : 'run'}`, 'aria-hidden': 'true' })
+  const NOW_MAX = 4, CARD_ROWS = 2
+  const FILE_VERBS = ['reading', 'searching', 'editing', 'writing']
+  // the card shows the file name of a file tool and the program of a shell command, in its text and its tooltip; the panel keeps the path and the subcommand
+  const cardTarget = (x) => (FILE_VERBS.includes(x.verb) ? txt(x.target).split('/').pop() : x.verb === 'running' ? txt(x.target).split(' ')[0] : txt(x.target))
+
+  function nowRow(r, x) {
+    const who = x.model ? `${txt(x.model)} · ${txt(x.effort)}` : ''
+    return el('li', { class: `nrow${fresh(r, x) ? ' enter' : ''}`, 'data-k': rowKey(r, x) },
+      el('div', { class: 'n1' }, rowDot(x), el('b', null, txt(x.label)),
+        el('span', { class: 'meta' }, [who, elapsed(x)].filter(Boolean).join(' · '), x.model && [' · ', el('em', null, `▲ ${x.rate == null ? '–' : fmt(x.rate)}/min`)])),
+      el('div', { class: 'n2' }, verb(x), x.target && el('code', { title: txt(x.target) }, txt(x.target))))
+  }
+  // replaces the single NOW line: one row per step working now, four at most
+  const nowBlock = (r) => el('div', { class: 'now', 'aria-live': 'polite' }, el('h4', null, `Now · ${r.now.length} working`),
+    el('ul', null, r.now.slice(0, NOW_MAX).map((x) => nowRow(r, x)), r.now.length > NOW_MAX && el('li', { class: 'nowidle' }, `+${r.now.length - NOW_MAX} more`)))
+  // the card's live rows: two at most, then the names of the rest
+  const liveRows = (r) => el('span', { class: 'lrows' },
+    r.now.slice(0, CARD_ROWS).map((x) => el('span', { class: `lrow${fresh(r, x) ? ' enter' : ''}` }, rowDot(x),
+      el('span', { class: 'what', title: `${txt(x.label)} · ${txt(x.verb)} ${cardTarget(x)}`.trim() }, el('b', null, txt(x.label)), ' ', verb(x), x.target && [' ', el('code', null, cardTarget(x))]),
+      el('span', { class: 't' }, elapsed(x)))),
+    r.now.length > CARD_ROWS && el('span', { class: 'lmore' }, `+${r.now.length - CARD_ROWS} more · ${r.now.slice(CARD_ROWS).map((x) => txt(x.label)).join(', ')}`))
+
+  // ---- the Tokens tab ----
+  const VIEWS = [['new', 'New'], ['cached', 'Cached'], ['all', 'All']]
+  const UNIT = { new: 'new tokens', cached: 'cached tokens', all: 'tokens, new + cached' }
+  const BAND_LABEL = { small: 'Small', normal: 'Normal', big: 'Big', over: 'Over' }
+  const view = (x) => x[st.tok] // new, cached and all come from the board; the page adds nothing up
+  // every bar of a run in the open view, as `[key, percent of the run]`: what grow() compares with the last render
+  const barsOf = (r) => {
+    const u = r.usage
+    if (!u?.totals) return []
+    const total = view(u.totals)
+    return [...(u.models ?? []).map((m) => [`${r.id}|m|${m.id}`, pc(view(m), total)]), ...(u.stages ?? []).map((s) => [`${r.id}|s|${s.name}`, pc(view(s), total)])]
+  }
+  // a bar that changed since the last render grows from where it was (from nothing when it is new to a run seen before); nothing otherwise
+  function grow(r, node, key, prop, to, unit = '') {
+    const was = prev.bars.get(key) ?? 0
+    if (seen(r) && was !== to && node.animate) node.animate([{ [prop]: `${was}${unit}` }, { [prop]: `${to}${unit}` }], EASE)
+  }
+  const bandChip = (b, title) => el('span', { class: `band b-${b && Object.hasOwn(BAND_LABEL, b.name) ? b.name : 'none'}`, title }, b && Object.hasOwn(BAND_LABEL, b.name) ? BAND_LABEL[b.name] : 'No baseline')
+  const bandTitle = (what, b) => (b ? `${what} in finished runs: p25 ${fmt(b.p25)} · p75 ${fmt(b.p75)} · p95 ${fmt(b.p95)} (${b.n} runs)` : 'Fewer than 10 finished runs to compare with')
+
+  // the scale: Small, Normal, Big and Over zones, a needle where the run is, the three limits, and where that stands among your runs
+  function scale(b, total, working) {
+    const max = b.p95 * 1.5 || 1 // the Over zone gets half the width of p95
+    const at = (v) => Math.min(100, (100 * v) / max)
+    const zones = [['small', 0, b.p25], ['normal', b.p25, b.p75], ['big', b.p75, b.p95], ['over', b.p95, max]]
+    // a label is about 20% of the scale wide: a tick that close to the one before goes on the next line down, so no two labels overlap
+    const ticks = [['Normal', b.p25], ['Big', b.p75], ['Over', b.p95]]
+    const ends = [] // where the last label on each line starts
+    const lines = ticks.map(([, v]) => { let i = ends.findIndex((e) => at(v) - e >= 20); if (i < 0) i = ends.length; ends[i] = at(v); return i })
+    return el('div', { class: 'scale' },
+      el('div', { class: 'scalewrap' }, el('div', { class: 'zones' }, zones.map(([z, from, to]) => el('i', { class: `z-${z}`, style: `flex-grow:${to - from}`, title: `${BAND_LABEL[z]}: ${fmt(from)}${z === 'over' ? '+' : `–${fmt(to)}`}` }))), el('span', { class: 'needle', style: `left:${at(total)}%` })),
+      el('div', { class: 'ticks', style: `height:${Math.max(...lines) * 14 + 16}px` }, ticks.map(([n, v], k) => el('span', { style: `left:${at(v)}%;top:${3 + lines[k] * 14}px` }, `${n} ${fmt(v)}`))),
+      el('div', { class: 'why' }, `${working ? 'So far: more' : 'More'} than ${Math.round((100 * b.fewer) / b.n)}% of your ${b.n} finished runs used fewer new tokens`))
+  }
+
+  function agentRow(a, colors) {
+    const none = a.status === 'running' && !a.new && !a.cached // working, and nothing counted yet
+    return el('li', null, el('span', { class: 'sw', style: `background:${mcol(colors.get(a.model))}` }),
+      el('span', null, `${txt(a.role)}${a.task ? ` ${txt(a.task)}` : ''} · ${txt(a.model)}${a.effort ? ` · ${txt(a.effort)}` : ''}`),
+      el('span', { class: 'small muted' }, txt(a.status)),
+      el('span', { class: 'small muted' }, a.status === 'running' ? `▲ ${a.rate == null ? '–' : fmt(a.rate)}/min` : ''),
+      el('span', { class: 'num' }, none ? '–' : fmt(view(a))))
+  }
+
+  function stageRow(r, s, total, colors) {
+    const key = `${r.id}|${s.name}`
+    const open = st.open.has(key)
+    const running = s.agents.some((a) => a.status === 'running')
+    const w = pc(view(s), total)
+    const fill = el('div', { class: `fill${running ? ' on' : ''}`, style: `width:${w}%` }, s.models.map((m) => el('i', { style: `background:${mcol(m.color)};flex-grow:${view(m)}`, title: txt(m.name) })))
+    grow(r, fill, `${r.id}|s|${s.name}`, 'width', w, '%')
+    const btn = el('button', { type: 'button', class: 'srow', 'aria-expanded': String(open) },
+      el('span', { class: 'sname' }, el('span', { class: 'chev' }, ico('chevron-right')), el('span', { class: `dot${running ? ' run' : ''}`, 'aria-hidden': 'true' }), txt(s.name)),
+      el('div', { class: 'track' }, fill), el('span', { class: 'num' }, running && !s.new && !s.cached ? '–' : fmt(view(s))), el('span', { class: 'pct' }, `${Math.round(w)}%`),
+      st.tok === 'new' && (s.band || s.new > 0) ? bandChip(s.band, bandTitle(txt(s.name), s.band)) : el('span'))
+    btn.addEventListener('click', () => { if (open) st.open.delete(key); else st.open.add(key); render() })
+    return el('li', null, btn, open && el('ul', { class: 'agents' }, s.agents.map((a) => agentRow(a, colors))))
+  }
+
+  function tokensTab(r) {
+    const u = r.usage
+    if (!u?.totals || !u.stages?.length) return [empty('No tokens recorded yet.')]
+    const total = view(u.totals)
+    const isNew = st.tok === 'new'
+    const working = u.stages.flatMap((s) => s.agents).filter((a) => a.status === 'running')
+    const live = !r.wait && r.column !== 'done' // the run is still working, also between two agents: its numbers are "so far"
+    const colors = new Map(u.models.map((m) => [m.name, m.color]))
+    const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Which tokens' }, VIEWS.map(([k, label]) => {
+      const b = el('button', { type: 'button', 'aria-pressed': String(k === st.tok) }, label)
+      b.addEventListener('click', () => { st.tok = k; render() })
+      return b
+    }))
+    const strip = el('div', { class: 'strip', role: 'img', 'aria-label': 'Share of tokens by model' }, u.models.filter((m) => view(m) > 0).map((m) => {
+      const i = el('i', { style: `background:${mcol(m.color)};flex-grow:${pc(view(m), total)}`, title: txt(m.name) })
+      grow(r, i, `${r.id}|m|${m.id}`, 'flexGrow', pc(view(m), total))
+      return i
+    }))
+    return [
+      el('div', { class: 'total' }, el('span', { class: 'big' }, fmt(total)), el('span', { class: 'unit' }, UNIT[st.tok]),
+        isNew && (u.band || u.totals.new > 0) && bandChip(u.band, bandTitle('This run', u.band)), seg),
+      el('div', { class: 'sides small muted' }, isNew ? `+ ${fmt(u.totals.cached)} cached reads` : `new: ${fmt(u.totals.new)}`,
+        isNew && working.length > 0 && el('span', { class: 'rate' }, `▲ ${u.rate == null ? '–' : fmt(u.rate)}/min · ${working.length} agent${working.length === 1 ? '' : 's'} working`)),
+      isNew && u.band && scale(u.band, u.totals.new, live),
+      el('h3', { class: 'sech' }, el('span', null, 'By model'), el('span', null, '% of run')),
+      strip,
+      el('ul', { class: 'legend' }, u.models.map((m) => el('li', null, el('span', { class: 'sw', style: `background:${mcol(m.color)}` }),
+        el('span', null, txt(m.name), m.plan && el('span', { class: 'plan' }, txt(m.plan))), el('span', { class: 'num' }, fmt(view(m))),
+        el('span', { class: 'pct' }, `${isNew ? m.pct : Math.round(pc(view(m), total))}%`)))),
+      el('h3', { class: 'sech' }, el('span', null, 'By stage'), el('span', null, 'click a row')),
+      el('ul', { class: 'stages' }, u.stages.map((s) => stageRow(r, s, total, colors))),
+    ]
+  }
+
+  // ---- the plan pills: new tokens over the last 24 hours and the plan's quota windows ----
+  const LIMIT = { five_hour: '5-hour', seven_day: 'weekly', Session: 'session', Weekly: 'weekly' }
+  const limit = (n) => Object.hasOwn(LIMIT, n) ? LIMIT[n] : txt(n)
+  const qColor = (v) => (v >= 80 ? 'var(--bad)' : v >= 60 ? 'var(--you)' : 'var(--ok)')
+  const HOUR = 3600000
+  const LIMIT_HOURS = { five_hour: 5, Session: 5, seven_day: 168, Weekly: 168 } // how long a window is: the pill graphs the longest, whatever the order
+  const hours = (n) => (Object.hasOwn(LIMIT_HOURS, n) ? LIMIT_HOURS[n] : 0)
+  const longest = (w) => w.reduce((a, x) => (a && hours(a.name) > hours(x.name) ? a : x), null)
+  const ageMs = (p) => (Number.isFinite(p.at) ? Math.max(0, st.at - p.at) : null) // since the quota file was written
+  const hoursOld = (p) => (ageMs(p) == null ? null : Math.round(ageMs(p) / HOUR)) // for the words
+  const stale = (p) => ageMs(p) >= 2 * HOUR // from the raw time: 90 minutes rounds to 2 h but is not yet old
+  const popover = (p) => {
+    const w = p.windows ?? [], ago = hoursOld(p), max = Math.max(1, ...(p.models ?? []).map((m) => m.new))
+    return [
+      el('div', null, el('b', null, txt(p.name)), el('span', { class: 'muted' }, ' · last 24 hours')),
+      el('div', { class: 'small muted' }, `New tokens across ${p.runs} runs, split by model. % is each model's share of this plan's total.`),
+      el('ul', { class: 'legend', style: 'margin-top:8px' }, (p.models ?? []).map((m) => el('li', null, el('span', { class: 'sw', style: `background:${mcol(m.color)}` }), el('span', null, txt(m.name)),
+        el('div', { class: 'track' }, el('div', { class: 'fill', style: `width:${(100 * m.new) / max}%;background:${mcol(m.color)}` })), el('span', { class: 'num' }, fmt(m.new)), el('span', { class: 'pct' }, `${m.pct}%`)))),
+      el('div', { class: 'small muted', style: 'margin-top:8px' }, (w.length ? `Plan used: ${w.map((x) => `${x.usedPercent}% of the ${limit(x.name)} limit`).join(' · ')}` : 'Plan use unknown') + (ago != null ? ` · checked ${ago} h ago${stale(p) ? ', may be out of date' : ''}` : '')),
+    ]
+  }
+  function renderMeter() {
+    const sig = JSON.stringify([st.plans, st.pop, st.plans.map((p) => [hoursOld(p), stale(p)])])
+    if (sig === st.meterSig) return
+    st.meterSig = sig
+    const kept = document.activeElement?.getAttribute?.('data-plan') // a keyboard user keeps their place across a redraw
+    const pills = st.plans.map((p) => {
+      const w = p.windows ?? [], long = longest(w)
+      const b = el('button', { type: 'button', class: 'pill', 'data-plan': p.provider, 'aria-expanded': String(st.pop === p.provider) },
+        el('span', { class: 'l1' }, el('span', null, txt(p.name)), el('b', null, fmt(p.new))),
+        el('span', { class: 'q', title: long ? `${long.usedPercent}% of the ${limit(long.name)} limit used` : 'plan use unknown' }, el('i', { style: `width:${long?.usedPercent ?? 0}%;background:${qColor(long?.usedPercent ?? 0)}` })),
+        el('span', { class: 'l2' }, (w.map((x) => `${limit(x.name)} ${x.usedPercent}%`).join(' · ') || 'plan use unknown') + (stale(p) ? ` · ${hoursOld(p)} h old` : '')))
+      b.addEventListener('click', () => { st.pop = st.pop === p.provider ? null : p.provider; render() })
+      return b
+    })
+    const open = st.plans.find((p) => p.provider === st.pop)
+    const wraps = pills.map((b) => el('span', { class: 'pw' }, b)) // the popover hangs off the wrapper of the pill that opened it
+    meterEl.replaceChildren(...wraps)
+    if (!open) { st.pop = null; popEl.remove(); popEl.setAttribute('hidden', ''); popEl.replaceChildren() } else {
+      popEl.replaceChildren(...popover(open)); popEl.removeAttribute('hidden')
+      wraps[st.plans.indexOf(open)].append(popEl)
+    }
+    if (kept) pills.find((b) => b.getAttribute('data-plan') === kept)?.focus()
+  }
+
+  const chip = (c, r, round) => {
+    const state = ['running', 'pass', 'fail', 'skipped'].includes(c.state) ? c.state : 'waiting'
+    const pop = (state === 'pass' || state === 'fail') && seen(r) && ![undefined, c.state].includes(prev.chips.get(`${r.id}|${round}|${c.lane}`)) // only a dot seen before that turns green or red pops: a first appearance never does
+    return el('span', { class: `chip chip-${state}`, title: `${c.label}: ${c.state}${c.open ? `, ${c.open} open` : ''}${c.repaired ? ', repaired later' : ''}` },
+      stateIcon(state, state, pop ? 'pop' : ''), txt(c.label), c.open > 0 && el('b', { class: 'n' }, String(c.open)), c.repaired && el('span', { class: 'rep ico', role: 'img', 'aria-label': 'repaired later' }, svg('rotate-ccw')))
+  }
+  const criteria = (x) => (x.criteria ? `${x.criteria.met}/${x.criteria.total} criteria${x.criteria.open.length ? ` (open: ${x.criteria.open.join(', ')})` : ''}` : null)
+  // the card shows a round's chips; the Review tab adds the round's criteria line
+  const roundRow = (r, x, withCriteria) => el('span', { class: 'round' }, el('span', { class: 'rn' }, `R${x.round}`), x.chips.map((c) => chip(c, r, x.round)), withCriteria && criteria(x) && el('span', { class: 'muted' }, criteria(x)))
+  const rounds = (r) => (r.rounds ?? []).filter((x) => x.chips.length || x.criteria)
+
+  const metOf = (cs) => cs.filter((c) => c.state === 'met').length
+  const turnedMet = (r, c) => c.state === 'met' && seen(r) && prev.crit.has(`${r.id}|${c.id}`) && prev.crit.get(`${r.id}|${c.id}`) !== 'met' // a box ticks when a known criterion becomes met; a new one never does
+  const meter = (r) => {
+    const cs = r.criteria ?? []
+    if (!cs.length) return null
+    const met = metOf(cs)
+    return el('span', { class: 'acm', role: 'img', 'aria-label': `Acceptance criteria: ${met} of ${cs.length} met` },
+      el('span', { class: 'acb', 'aria-hidden': 'true' }, cs.map((c) => stateIcon(c.state === 'met' || c.state === 'open' ? c.state : 'todo', '', turnedMet(r, c) ? 'tick' : '', `${txt(c.id)}: ${txt(c.state)}`))),
+      el('span', { class: 'acn' }, `${met}/${cs.length}`))
+  }
+
+  // five pips: filled up to the stage the run is at. A blocked or paused run stopped in the work: Review once it has a review round, else
+  // Build; its current pip is coloured by the wait (red blocked, teal paused) and the label says why it stands. A stage the board does not know fills none.
+  const STAGES = ['Plan', 'Build', 'Review', 'Approve', 'Shipped']
+  const STAGE_AT = { plan: 0, approve: 0, implement: 1, checks: 1, repair: 1, review: 2, ready: 3, ship: 3, done: 4 }
+  const stageAt = (r) => STAGE_AT[r.stage] ?? (r.stage === 'blocked' || r.stage === 'paused' ? ((r.rounds ?? []).length ? 2 : 1) : -1)
+  const pips = (r) => {
+    const at = stageAt(r)
+    const why = r.stage in STAGE_AT ? '' : ` (${txt(r.stage)})`
+    return el('span', { class: 'pips', role: 'img', 'aria-label': at < 0 ? `Stage: ${txt(r.stage)}` : `Stage ${at + 1} of 5: ${STAGES[at]}${why}` },
+      STAGES.map((_, i) => el('i', { class: i <= at ? (i === at && r.column !== 'done' ? 'on cur' : 'on') : null })))
+  }
+
+  // the dot says what the run is doing; the words on the card say it too, so the colour is never the only signal
+  const dotOf = (r) => (r.wait ? (r.stage === 'blocked' ? 'fail' : r.wait.kind === 'answer' ? 'you' : 'yes') : r.column === 'done' ? 'done' : 'run')
+  function card(r) {
+    const w = r.wait
+    const flash = seen(r) && prev.runs.get(r.id) !== r.stage
+    const cls = ['card', w ? `wait-${w.kind}` : r.column === 'done' ? '' : 'working', r.stage === 'blocked' && 'blocked', flash && 'flash'].filter(Boolean).join(' ')
+    // the run id is only in the tooltip, here, the panel and the messages to copy
+    return el('button', { type: 'button', class: cls, title: r.id, 'data-run': r.id, 'aria-pressed': String(r.id === st.sel) },
+      el('span', null, el('span', { class: `dot ${dotOf(r)}`, 'aria-hidden': 'true' }), el('span', { class: 'name' }, txt(r.name)), r.ref && el('span', { class: 'ref' }, r.ref),
+        r.followUp && el('span', { class: 'tag', title: 'Follows an earlier run on the same work' }, 'follow-up'),
+        r.repairs > 0 && el('span', { class: 'tag', title: `${r.repairs} repair round${r.repairs === 1 ? '' : 's'}` }, ico('rotate-ccw'), ` ${r.repairs}`)),
+      el('span', { class: 'title' }, txt(r.title)),
+      el('span', { class: 'muted small' }, txt(r.project)),
+      isAudit(r) ? null : pips(r), // the pips are the stages of a change
+      rounds(r).filter((x) => x.chips.length).map((x) => roundRow(r, x, false)),
+      meter(r),
+      !w && (r.column !== 'done' && r.now?.length ? liveRows(r) : el('span', { class: 'live' }, `${txt(r.live)}${r.column === 'done' ? ` · ${clock(r.updatedAt)}` : ''}`)),
+      w && el('span', { class: `wait wait-${w.kind}` }, `${w.kind === 'answer' ? 'Needs your answer' : 'Only needs a yes'} · ${txt(w.ask)}`),
+      w && r.at > 0 && el('span', { class: 'muted small' }, `since ${clock(r.at)}`))
+  }
+
+  // ---- side panel ----
+  // by what the run waits for, not by what it carries: a READY run from before the engine prepared previews, or one whose
+  // preparation failed, still waits to ship and has no preview
+  const isReview = (r) => r.kind === 'review'
+  const isAudit = (r) => r.kind === 'audit'
+  const tabsOf = (r) => (isAudit(r) ? TABS.filter(([key]) => key === 'tokens' || key === 'timeline') : TABS) // nothing to review or ship
+  // an audit ships nothing: the last column is named Done while it holds one
+  const colLabel = (c, label, rs) => (c === 'done' && rs.some((r) => r.column === c && isAudit(r)) ? 'Done' : label)
+  const defaultTab = (r) => (isReview(r) ? (r.draft || r.wait ? 'review' : 'tokens') : r.preview || (r.wait && (r.stage === 'ready' || r.stage === 'ship')) ? 'ship' : r.draft ? 'review' : 'tokens')
+  const empty = (t) => p('muted', t)
+  const counts = (c) => Object.entries(c ?? {}).map(([k, v]) => `${k} ${v}`).join(' · ')
+
+  const HINT = (c) => (c.state === 'met' ? (c.round ? `met · R${c.round}` : 'met') : c.state === 'open' ? (c.round ? `open after R${c.round}` : 'open') : 'not checked yet')
+  const critList = (r, cs) => {
+    const met = metOf(cs)
+    return el('section', { class: 'todo', 'aria-label': 'Acceptance criteria' },
+      el('div', { class: 'todohead' }, el('h3', null, 'Acceptance criteria'), el('span', { class: 'acn' }, `${met}/${cs.length}`)),
+      el('div', { class: 'prog', role: 'progressbar', 'aria-label': 'Criteria met', 'aria-valuemin': '0', 'aria-valuemax': String(cs.length), 'aria-valuenow': String(met) }, el('i', { style: `width:${Math.round((100 * met) / cs.length)}%` })),
+      el('ul', { class: 'plain crit', 'aria-label': 'Acceptance criteria' }, cs.map((c) => {
+        const state = c.state === 'met' || c.state === 'open' ? c.state : 'todo'
+        return el('li', { class: `item crit-${state}` },
+          stateIcon(state, state === 'todo' ? 'not checked yet' : state, turnedMet(r, c) ? 'pop' : ''),
+          el('span', { class: 'cb' }, el('b', null, txt(c.id)), ` ${txt(c.text)}`),
+          el('span', { class: 'hint' }, HINT({ ...c, state })))
+      })))
+  }
+  // a team task uses the same status icon: checked when merged, spinning while it runs, a cross, ban or pause when it stopped, dashed before it starts
+  const taskRow = (t) => {
+    const state = Object.hasOwn(STATE_ICON, t.state) ? t.state : 'pending'
+    return el('li', { class: 'item' },
+      stateIcon(state),
+      el('span', { class: 'cb' }, el('b', null, txt(t.id)), ` ${txt(t.title)}`),
+      el('span', { class: 'hint' }, txt(t.state ?? 'pending')))
+  }
+  const todoTab = (r) => {
+    const cs = r.criteria ?? []
+    const tasks = r.tasks?.length ? el('ul', { class: 'plain crit', 'aria-label': 'Tasks' }, r.tasks.map(taskRow)) : null
+    return cs.length || tasks ? [cs.length ? critList(r, cs) : null, tasks] : [empty('No tasks or acceptance criteria recorded yet.')]
+  }
+  const timelineTab = (r) => (r.steps?.length
+    ? el('ol', { class: 'plain', 'aria-label': 'Steps' }, r.steps.map((s) => el('li', { class: 'item' }, stateIcon(s.state, txt(s.state ?? 'pending')),
+      `${s.task ? `${s.task} ` : ''}${txt(s.label)}${s.round ? ` (round ${s.round})` : ''} `,
+      el('span', { class: 'muted' }, [s.state, s.startedAt && `${clock(s.startedAt)}${s.endedAt ? `–${clock(s.endedAt)} · ${span(s.endedAt - s.startedAt)}` : ''}`].filter(Boolean).join(' · ')))))
+    : empty('No steps yet.'))
+  const filesTab = (r) => (r.files?.length
+    ? el('ul', { class: 'plain', 'aria-label': 'Files' }, r.files.map((f) => el('li', { class: 'item' }, el('code', null, f.path), f.lines != null && el('span', { class: 'muted' }, ` ${f.lines} lines`))))
+    : empty('No files changed yet.'))
+  const reviewTab = (r) => {
+    if (r.draft) {
+      return [p('', `Verdict: ${txt(r.draft.verdict)}${r.draft.counts ? ` · ${counts(r.draft.counts)}` : ''}`), !r.draft.prepared && p('warn', 'The engine has not prepared this draft yet.'), markdown(r.draft.markdown, r.images)]
+    }
+    const rows = rounds(r)
+    return rows.length ? rows.map((x) => roundRow(r, x, true)) : [empty(r.kind === 'review' ? 'No review draft yet.' : 'No review round yet.')]
+  }
+  const shipTab = (r) => {
+    const v = r.preview
+    if (!v) return [empty(r.wait && !isReview(r) && (r.stage === 'ready' || r.stage === 'ship') ? 'No preview prepared yet: ask Ardhan to show the preview first.' : 'Nothing to ship yet.')]
+    const c = v.proofCounts
+    return [
+      p('', el('strong', null, txt(v.title))),
+      p('', v.reviewer ? `Reviewer: ${v.reviewer}` : v.noReviewer ? 'No reviewer, as you chose.' : 'No reviewer set.'),
+      v.mr && safeUrl(v.mr) && p('', link(safeUrl(v.mr), 'Open the MR')),
+      c && p('', `Real test: ${c.pass} pass · ${c.fail} fail · ${c['not-run']} not run`),
+      v.proofPage && safeLocal(v.proofPage) && p('', link(safeLocal(v.proofPage), 'Open the proof page')),
+      p('muted small', v.prepared ? 'Prepared by Ardhan.' : 'Not prepared yet: ask Ardhan to show the preview first.'),
+      v.localPathWarning && p('warn', [ico('triangle-alert'), ` ${txt(v.localPathWarning)}`]),
+      v.noReviewerWarning && p('warn', [ico('triangle-alert'), ` ${txt(v.noReviewerWarning)}`]),
+      markdown(v.body, r.images),
+      v.commits && el('pre', null, txt(v.commits)),
+      v.stat && el('pre', null, txt(v.stat)),
+    ]
+  }
+  const TAB_BODY = { tokens: tokensTab, todo: todoTab, timeline: timelineTab, files: filesTab, review: reviewTab, ship: shipTab }
+
+  function askBox(w) {
+    const note = el('span', { class: 'copied', role: 'status' })
+    const btn = el('button', { type: 'button', class: 'copy' }, 'Copy message')
+    btn.addEventListener('click', () => copy(w.message, note))
+    return el('section', { class: 'ask', 'data-kind': w.kind, 'aria-label': 'What Ardhan needs from you' },
+      p('kind', w.kind === 'answer' ? 'Needs your answer' : 'Only needs a yes'),
+      el('h3', null, txt(w.ask)),
+      p('', txt(w.does)),
+      w.questions?.length > 0 && el('ol', null, w.questions.map((q) => el('li', null, txt(q)))),
+      p('muted small', 'Paste this into the chat:'),
+      el('pre', null, txt(w.message)),
+      btn, note)
+  }
+
+  function renderPanel(r) {
+    const tab = tabsOf(r).some(([key]) => key === st.tab) ? st.tab : defaultTab(r)
+    uploadBase = forgeBase(r.mr ?? r.preview?.mr)
+    const close = el('button', { type: 'button', class: 'close', 'aria-label': 'Close details' }, 'Close ', ico('x'))
+    close.addEventListener('click', closePanel)
+    const body = el('div', { class: 'tabbody', role: 'tabpanel' }, TAB_BODY[tab](r))
+    const tabs = el('div', { class: 'tabs', role: 'tablist' }, tabsOf(r).map(([key, label]) => {
+      const b = el('button', { type: 'button', class: 'tab', role: 'tab', 'aria-selected': String(key === tab) }, label)
+      b.addEventListener('click', () => { st.tab = key; render() })
+      return b
+    }))
+    panelEl.replaceChildren(...[ // replaceChildren would print a `false` as text
+      el('div', { class: 'phead' }, el('h2', null, `${txt(r.name)}${r.ref ? ` · ${r.ref}` : ''}`), close),
+      p('muted small', `${txt(r.project)} · ${r.id} · ${txt(r.title)}`),
+      r.mr && safeUrl(r.mr) && p('small', link(safeUrl(r.mr), 'Open the MR')),
+      r.wait ? askBox(r.wait) : r.now?.length ? nowBlock(r) : p('', txt(r.live)), // a run between steps, or a finished one, keeps its one line
+      tabs, body].filter(Boolean))
+  }
+
+  // ---- filters, project, board ----
+  const query = () => st.query.trim().toLowerCase()
+  const hay = (r) => [r.name, r.project, r.id, r.title, r.ref, r.ticket, r.live, r.wait?.ask].filter(Boolean).join(' ').toLowerCase()
+  const known = (r) => COLS.some(([c]) => c === r.column)
+  const inScope = () => st.runs.filter((r) => known(r) && (!st.project || r.project === st.project) && (!query() || hay(r).includes(query())))
+
+  const filterBtns = new Map()
+  for (const [key, label] of [['all', 'All'], ...COLS]) {
+    const b = el('button', { type: 'button', class: 'filter', 'aria-pressed': 'false' }, label, el('b', null, '0'))
+    b.addEventListener('click', () => { st.filter = key; render() })
+    filterBtns.set(key, { b, label })
+    filtersEl.append(b)
+  }
+
+  function renderFilters(scope) {
+    for (const [key, { b, label }] of filterBtns) {
+      b.setAttribute('aria-pressed', String(st.filter === key))
+      b.replaceChildren(document.createTextNode(colLabel(key, label, scope)), el('b', null, String(key === 'all' ? scope.length : scope.filter((r) => r.column === key).length)))
+    }
+  }
+
+  function renderProjects() {
+    const names = [...new Set(st.runs.map((r) => r.project).filter(Boolean))].sort()
+    if (st.project && !names.includes(st.project)) st.project = ''
+    const sig = JSON.stringify(names)
+    if (sig !== st.projectSig) {
+      st.projectSig = sig
+      projectEl.replaceChildren(el('option', { value: '' }, 'All projects'), ...names.map((n) => el('option', { value: n }, n)))
+    }
+    projectEl.value = st.project
+  }
+
+  const cardEls = new Map()
+  function renderBoard(scope) {
+    const sig = JSON.stringify([st.filter, st.sel, Math.floor(st.at / MIN), scope]) // the minute: the elapsed time on a live row
+    if (sig === st.boardSig) return
+    st.boardSig = sig
+    const kept = document.activeElement?.getAttribute?.('data-run') // a keyboard user keeps their place across a redraw
+    const before = new Map([...cardEls].map(([id, c]) => [id, c.getBoundingClientRect?.()]))
+    cardEls.clear()
+    if (!st.runs.length) return boardEl.replaceChildren(p('muted', EMPTY))
+    if (!scope.length) return boardEl.replaceChildren(p('muted', 'No run matches. Esc clears the search.'))
+    boardEl.replaceChildren(...COLS.filter(([c]) => st.filter === 'all' || st.filter === c).map(([c, label]) => {
+      const rs = scope.filter((r) => r.column === c)
+      const name = colLabel(c, label, rs)
+      return el('section', { class: `col col-${c}`, 'aria-label': name }, el('h2', null, name, el('span', { class: 'muted' }, String(rs.length))),
+        el('ul', null, rs.map((r) => {
+          const b = card(r)
+          b.addEventListener('click', () => { st.sel = st.sel === r.id ? null : r.id; st.tab = null; render() })
+          cardEls.set(r.id, b)
+          return el('li', null, b)
+        })))
+    }))
+    if (kept) cardEls.get(kept)?.focus()
+    glide(before)
+  }
+
+  // A new card fades up and a card that changed column glides from where it was (one that stays in its column never slides); none of it under prefers-reduced-motion (the CSS rule cannot stop Element.animate).
+  const reduced = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches !== false
+  const EASE = { duration: 520, easing: 'cubic-bezier(.22,1,.36,1)' }
+  function glide(before) {
+    if (!prev.loaded || reduced()) return // the first render animates nothing; an empty board that fills later is not a first render
+    const colOf = new Map(st.runs.map((r) => [r.id, r.column]))
+    for (const [id, c] of cardEls) {
+      const was = before.get(id), now = c.getBoundingClientRect?.()
+      if (!c.animate || !now) continue
+      if (!prev.runs.has(id)) c.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], EASE)
+      else if (was && prev.cols.get(id) !== colOf.get(id) && (was.left !== now.left || was.top !== now.top)) c.animate([{ transform: `translate(${was.left - now.left}px,${was.top - now.top}px)` }, { transform: 'none' }], EASE)
+    }
+  }
+
+  // what a render shows is remembered only after the cards AND the panel are drawn: both compare with the render before
+  function render() {
+    draw()
+    remember()
+  }
+  function draw() {
+    renderProjects()
+    renderMeter()
+    const scope = inScope()
+    renderFilters(scope)
+    renderBoard(scope)
+    const r = st.runs.find((x) => x.id === st.sel)
+    if (!r) { st.sel = null; st.panelSig = ''; panelEl.setAttribute('hidden', ''); return panelEl.replaceChildren() }
+    const sig = JSON.stringify([r, st.tab, st.tok, [...st.open], r.now?.length ? Math.floor(st.at / MIN) : 0])
+    if (sig === st.panelSig) return
+    const opening = panelEl.getAttribute('hidden') != null
+    const top = panelEl.scrollTop // a redraw while you read keeps your place
+    st.panelSig = sig
+    renderPanel(r)
+    panelEl.removeAttribute('hidden')
+    if (opening) panelEl.focus()
+    else panelEl.scrollTop = top
+  }
+
+  function closePanel() {
+    const id = st.sel
+    st.sel = null
+    render()
+    cardEls.get(id)?.focus()
+  }
+
+  projectEl.addEventListener('change', () => { st.project = projectEl.value; render() })
+  searchEl.addEventListener('input', () => { st.query = searchEl.value; render() })
+  document.addEventListener('click', (e) => { if (st.pop && !e.target?.closest?.('.pw')) { st.pop = null; render() } }) // outside the open popover and its pill
+  document.addEventListener('keydown', (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '')
+    if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); searchEl.focus() }
+    else if (e.key === 'Escape') {
+      if (searchEl.value) { searchEl.value = ''; st.query = ''; render() } // the search first, then a popover, the panel on the last Esc
+      else if (st.pop) { st.pop = null; render() }
+      else if (st.sel) closePanel()
+    }
+  })
+
+  // ---- polling ----
+  const fail = (msg) => {
+    status.textContent = msg
+    if (!st.loaded) boardEl.replaceChildren()
+  }
+  async function load() {
+    let b
+    try {
+      const res = await fetch('/api/board', { cache: 'no-store' })
+      if (!res.ok) throw new Error(String(res.status))
+      b = await res.json()
+      if (!Array.isArray(b?.runs)) throw new Error('no runs')
+    } catch { return fail('Ardhan board is not reachable') }
+    try {
+      st.runs = b.runs
+      st.plans = Array.isArray(b.plans) ? b.plans.filter((x) => x && typeof x === 'object') : [] // an older server sends none
+      st.at = Number.isFinite(b.at) ? b.at : Date.now()
+      st.loaded = true
+      status.textContent = ''
+      updated.textContent = `Updated ${clock(b.at)}`
+      render()
+    } catch { fail('Ardhan board could not draw this update') }
+  }
+  async function tick() {
+    await load()
+    setTimeout(tick, 3000) // after the answer, so slow replies never pile up or arrive out of order
+  }
+  tick()
+})()
+</script>
+</body>
+</html>

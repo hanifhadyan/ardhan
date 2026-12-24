@@ -1,0 +1,116 @@
+// `ardhan ui`: the run board as a local web page. Read-only: GET / (ui/index.html), GET /api/board (board.js JSON) and
+// GET /proof/<run>/<file> (a run's proof images and its report page), nothing else. Binds 127.0.0.1 only and checks Host,
+// so a web page on another origin cannot read it through DNS rebinding. Approvals, ship and stop stay in the chat.
+import { createServer } from 'node:http'
+import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { extname, isAbsolute, join, relative } from 'node:path'
+import { board } from './board.js'
+import { IMAGES, SCRIPT_SHA256, proofDir } from './proof-report.js'
+import { loadReview } from './review.js'
+import { hostHome } from './host.js'
+
+const PAGE = new URL('../ui/index.html', import.meta.url)
+const HEADERS = {
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  // the page is one file with inline CSS and JS and talks to this server only; img-src lets it show /proof/ screenshots
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'",
+}
+// A proof page is a file the tester can write, so it never gets the board's policy: its own origin is opaque (sandbox, no
+// allow-same-origin: it cannot read /api/board), it may run the report's one script (by hash) and load only images, and it
+// has no connect, form, frame or base. Images stay served under the board's policy.
+const PROOF_PAGE_CSP = `default-src 'none'; sandbox allow-scripts; script-src 'sha256-${SCRIPT_SHA256}'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'`
+const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.html': 'text/html; charset=utf-8' }
+
+/**
+ * The real file behind `<proof folder of run id>/<segments>`, or null. Only an image or the root index.html, and only when
+ * its real path (symlinks followed) stays inside the run's folder, which must itself be a real directory: a symlinked run folder
+ * would make wherever it points the trusted root. Any failure is null: the caller says 404, no detail.
+ */
+function proofFile(id, segments) {
+  if (!/^A-[\w-]+$/.test(id) || !segments.length || segments.some((s) => !s || s === '.' || s === '..' || /[/\\\0]/.test(s))) return null
+  try {
+    if (!lstatSync(proofDir(id)).isDirectory()) return null // lstat does not follow: a symlink is not a directory here
+    const dir = realpathSync(proofDir(id))
+    const file = realpathSync(join(dir, ...segments))
+    const rel = relative(dir, file)
+    if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
+    if (!IMAGES.has(extname(file).toLowerCase()) && rel !== 'index.html') return null
+    return statSync(file).isFile() ? file : null
+  } catch { return null }
+}
+
+/**
+ * What board.js reads from disk: the review draft, the run's uploads.json, whether /proof/ serves a file, and quota.json as it is
+ * (host.js readQuota hides an entry older than 15 minutes; the plan pills show how old it is).
+ */
+const READERS = {
+  draft: (id) => loadReview(id),
+  uploads: (id) => {
+    const map = JSON.parse(readFileSync(join(proofDir(id), 'uploads.json'), 'utf8'))
+    return map && typeof map === 'object' && !Array.isArray(map) ? map : undefined
+  },
+  exists: (id, rel) => proofFile(id, String(rel).split('/')) !== null,
+  quota: () => {
+    const file = JSON.parse(readFileSync(join(hostHome(), 'quota.json'), 'utf8'))
+    return file && typeof file === 'object' && !Array.isArray(file) ? file : undefined
+  },
+}
+
+/**
+ * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown> }} o  port 0 picks a free one;
+ *   `settle` (the engine's settleWaitingRuns) starts on /api/board, fire and forget: one at a time per server, a rejection is
+ *   ignored, and the response never waits for it (the next poll shows what it settled)
+ * @returns {Promise<import('node:http').Server>} listening; rejects with the listen error (EADDRINUSE when taken)
+ */
+export function startUi({ store, port = 7311, settle }) {
+  let inFlight = false
+  // The response is already written when this runs, and the settle starts on a later turn of the event loop: the real one scans
+  // the records and takes file locks before its first await, and none of that may delay a poll.
+  const settleOnce = () => {
+    if (!settle || inFlight) return
+    inFlight = true // at once, so a request in the same turn does not schedule a second one
+    setImmediate(() => {
+      // a settle that throws at once or rejects is dropped: the board is read-only and the next poll tries again
+      new Promise((resolve) => resolve(settle())).catch(() => {}).finally(() => { inFlight = false })
+    })
+  }
+  const server = createServer((req, res) => {
+    const send = (code, type, body, extra = {}) => { res.writeHead(code, { ...HEADERS, 'content-type': type, ...extra }); res.end(body) }
+    const text = (code, body, extra) => send(code, 'text/plain; charset=utf-8', body, extra)
+    const { port: bound } = server.address()
+    if (req.headers.host !== `127.0.0.1:${bound}` && req.headers.host !== `localhost:${bound}`) return text(403, 'Forbidden host\n')
+    if (req.method !== 'GET') return text(405, 'Method not allowed\n', { allow: 'GET' })
+    // /proof/ is read from the raw target: a URL parser first turns `deep/%2e%2e/shot.png` into `shot.png`, so a dot segment, plain
+    // or escaped, would reach a file the request never named. The segments are decoded one by one and proofFile refuses `.` and `..`.
+    const raw = req.url.split(/[?#]/)[0]
+    if (raw.startsWith('/proof/')) {
+      try { // a bad %-escape, a missing or unreadable file: all just 404
+        const [id, ...segments] = raw.slice('/proof/'.length).split('/').map(decodeURIComponent)
+        const file = proofFile(id, segments)
+        if (file) {
+          const isPage = extname(file).toLowerCase() === '.html'
+          return send(200, TYPES[extname(file).toLowerCase()], readFileSync(file), isPage ? { 'content-security-policy': PROOF_PAGE_CSP } : {})
+        }
+      } catch { /* 404 below */ }
+      return text(404, 'Not found\n')
+    }
+    let path
+    try { path = new URL(req.url, 'http://x').pathname } catch { return text(400, 'Bad request\n') } // e.g. `//[`
+    try {
+      if (path === '/') return send(200, 'text/html; charset=utf-8', readFileSync(PAGE))
+      if (path === '/api/board') {
+        const body = JSON.stringify(board(store, { readers: READERS }))
+        send(200, 'application/json; charset=utf-8', body)
+        return settleOnce() // after the response
+      }
+    } catch {
+      return send(500, 'application/json; charset=utf-8', JSON.stringify({ error: 'board unavailable' })) // no paths or details leave
+    }
+    return text(404, 'Not found\n')
+  })
+  return new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(server) })
+  })
+}

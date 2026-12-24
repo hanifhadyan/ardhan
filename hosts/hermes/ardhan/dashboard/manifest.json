@@ -1,0 +1,10 @@
+{
+  "name": "ardhan",
+  "label": "Ardhan",
+  "description": "Every Ardhan run at a glance: what needs you, what is running, what finished. Read-only.",
+  "icon": "Activity",
+  "version": "0.1.0",
+  "tab": { "path": "/ardhan" },
+  "entry": "dist/index.js",
+  "api": "plugin_api.py"
+}

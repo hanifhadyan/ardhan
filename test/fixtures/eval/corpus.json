@@ -1,0 +1,79 @@
+[
+  {
+    "id": "api-1",
+    "prompt": "Add a REST endpoint for listing orders with pagination",
+    "expect": [
+      "api-design"
+    ]
+  },
+  {
+    "id": "api-2",
+    "prompt": "Design the webhook API so errors and validation are consistent",
+    "expect": [
+      "api-design"
+    ]
+  },
+  {
+    "id": "db-1",
+    "prompt": "Add a column to the users table and write the migration",
+    "expect": [
+      "database-migrations"
+    ]
+  },
+  {
+    "id": "db-2",
+    "prompt": "Change the schema: add an index on orders and a new constraint",
+    "expect": [
+      "database-migrations"
+    ]
+  },
+  {
+    "id": "sec-1",
+    "prompt": "Review this change for injection and authentication problems",
+    "expect": [
+      "security-review"
+    ]
+  },
+  {
+    "id": "ui-1",
+    "prompt": "Build a React form component with accessibility in mind",
+    "expect": [
+      "frontend-patterns"
+    ]
+  },
+  {
+    "id": "tdd-1",
+    "prompt": "Implement the discount feature test first with red green discipline",
+    "expect": [
+      "tdd-workflow"
+    ]
+  },
+  {
+    "id": "multi-1",
+    "prompt": "Add an endpoint that changes the authentication token and review its secrets handling",
+    "expect": [
+      "api-design",
+      "security-review"
+    ]
+  },
+  {
+    "id": "none-1",
+    "prompt": "What is the capital of France?",
+    "expect": []
+  },
+  {
+    "id": "none-2",
+    "prompt": "Thanks, that looks good",
+    "expect": []
+  },
+  {
+    "id": "none-3",
+    "prompt": "Explain how a binary search works",
+    "expect": []
+  },
+  {
+    "id": "none-4",
+    "prompt": "Rename the variable x to total in utils",
+    "expect": []
+  }
+]

@@ -1,0 +1,35 @@
+{
+  "name": "agent-ardhan",
+  "version": "0.1.0",
+  "description": "Ardhan: a personal engineering assistant for Hermes, Claude Code and Codex (DeepSeek Harness plugin optional). Checks every change, runs plan → implement → check → review → repair in its own worktree, and ships only after you say yes.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "main": "src/index.js",
+  "bin": { "ardhan": "bin/ardhan.mjs" },
+  "exports": {
+    ".": "./src/index.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["src", "lib", "skills", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-right",
+        "@deepseek-ai/dsh-client-ui-session",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "build:client": "node tools/build-client.mjs"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-tools": "*"
+  }
+}

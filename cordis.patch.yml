@@ -1,0 +1,5 @@
+# Ardhan self-activation patch: installing this package into a dsh profile mounts its host half.
+# The client half (the Ardhan sidebar tab) is discovered from `dsh.client` in package.json.
+- insert:
+    - id: agent-ardhan
+      name: agent-ardhan
