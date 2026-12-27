@@ -1,11 +1,12 @@
 // `ardhan ui`: every run as an animated office on a local web page. GET / (ui/index.html) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path),
-// GET /proof/<run>/<file> (a run's proof images and its report page), and one write: POST /api/roles sets which model a role uses, nothing else. Binds 127.0.0.1 only and checks Host,
-// so a web page on another origin cannot read it through DNS rebinding. Approvals, ship and stop stay in the chat.
+// GET /proof/<run>/<file> (a run's proof images and its report page), and these writes: POST /api/roles sets which model a role uses; /api/ask, /api/yes and /api/passkey are the user's signed yes to a spec or a ship. Binds 127.0.0.1 only and checks Host,
+// so a web page on another origin cannot read it through DNS rebinding. Answers and stop stay in the chat.
 import { alive } from './proc.js'
 import { createServer } from 'node:http'
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
-import { board } from './board.js'
+import { board, decisionOf } from './board.js'
+import { makeAsks, offerPasskey, passkeyId } from './passkey.js'
 import { IMAGES, SCRIPT_SHA256, proofDir } from './proof-report.js'
 import { loadReview } from './review.js'
 import { configRevision, hostHome, loadCatalog, loadConfig, readQuota, saveRoles } from './host.js'
@@ -20,7 +21,7 @@ const HEADERS = {
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
   // the page is one file with inline CSS and JS and talks to this server only; img-src lets it show /proof/ screenshots
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'",
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'",
 }
 // A proof page is a file the tester can write, so it never gets the board's policy: its own origin is opaque (sandbox, no
 // allow-same-origin: it cannot read /api/board), it may run the report's one script (by hash) and load only images, and it
@@ -105,28 +106,60 @@ async function bodyOf(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
-/**
- * POST /api/roles `{ revision, roles: { role: spec } }`. Only this page may send it: a page of another origin cannot forge Origin, and a
- * proof page has the origin `null`. A program of the same user could, but it can write config.json itself, and a model is no approval.
- */
-async function rolesRequest(req, json) {
-  if (req.headers.origin !== `http://${req.headers.host}` || !/^application\/json\b/.test(req.headers['content-type'] ?? '')) return json(403, { error: 'only the Ardhan page can save' })
-  let body
-  try { body = await bodyOf(req) } catch { return json(400, { error: 'bad request' }, { connection: 'close' }) }
-  try { return json(200, { backup: saveRoles(body?.roles, body?.revision) }) } catch (e) {
+/** The JSON body of a POST only this page may send: a page of another origin cannot forge Origin, a proof page has the origin `null`. Answers a refusal itself (→ undefined). */
+async function ownBody(req, json) {
+  if (req.headers.origin !== `http://${req.headers.host}` || !/^application\/json\b/.test(req.headers['content-type'] ?? '')) return void json(403, { error: 'only the Ardhan page can send this' })
+  try {
+    const body = await bodyOf(req)
+    if (body && typeof body === 'object') return body
+  } catch { /* answered below */ }
+  json(400, { error: 'bad request' }, { connection: 'close' })
+}
+
+/** POST /api/roles `{ revision, roles: { role: spec } }`. A program of the same user could send it too, but it can write config.json itself, and a model is no approval. */
+function saveRolesRequest(body, json) {
+  try { return json(200, { backup: saveRoles(body.roles, body.revision) }) } catch (e) {
     const status = { STALE: 409, INVALID: 400 }[e.code] ?? 500
     return json(status, { error: status === 500 ? 'could not be saved' : e.message }) // no paths or details leave
   }
 }
 
 /**
- * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown>, usage?: (provider: string) => Promise<object|undefined> }} o  port 0 picks a free one;
+ * The user's yes on the page, signed by Windows Hello (passkey.js). `POST /api/ask` names the decision that was read and gets a challenge (`key: null`:
+ * no key is set up yet), `POST /api/yes` brings the signature and runs it, `POST /api/passkey` offers a new key. A decision counts only while the run
+ * still offers exactly it (board.js decisionOf), before the question and again after the signature; `ardhan approve|ship` then check it once more.
+ */
+async function yesRequest(path, body, { store, asks, act, origin }, json) {
+  const home = hostHome()
+  const offered = (d) => { const now = decisionOf(store.get(String(d?.run))); return now && now.action === d.action && now.sha === d.sha ? now : null }
+  const gone = () => json(409, { error: 'This changed since you read it, so nothing was done. Read it again.' })
+  if (path === '/api/passkey') {
+    try { return json(200, { code: offerPasskey(home, body) }) } catch { return json(400, { error: 'This key cannot be used.' }) }
+  }
+  if (path === '/api/ask') {
+    const decision = offered(body)
+    if (!decision) return gone()
+    const key = passkeyId(home)
+    return json(200, key ? { key, challenge: asks.ask(decision) } : { key })
+  }
+  let decision
+  try { decision = asks.answer(home, body, origin) } catch { return json(403, { error: 'Windows Hello did not confirm this, so nothing was done.' }) }
+  if (!offered(decision)) return gone()
+  const { ok, text } = await act(decision)
+  return json(ok ? 200 : 409, ok ? { text } : { error: text })
+}
+const YES_PATHS = new Set(['/api/ask', '/api/yes', '/api/passkey'])
+
+/**
+ * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown>, usage?: (provider: string) => Promise<object|undefined>, act?: (decision: { action: string, run: string, sha: string }) => Promise<{ ok: boolean, text: string }> }} o  port 0 picks a free one;
  *   `usage` (host.js quotaUsage) gives a plan's quota for the settings; without it the last reading of 15 minutes counts;
+ *   `act` carries out a decision the user signed; without it the page cannot approve or ship;
  *   `settle` (the engine's settleWaitingRuns) starts on /api/board, fire and forget: one at a time per server, a rejection is
  *   ignored, and the response never waits for it (the next poll shows what it settled)
  * @returns {Promise<import('node:http').Server>} listening; rejects with the listen error (EADDRINUSE when taken)
  */
-export function startUi({ store, port = 7311, settle, usage = async (provider) => readQuota(provider) }) {
+export function startUi({ store, port = 7311, settle, usage = async (provider) => readQuota(provider), act }) {
+  const asks = makeAsks()
   let inFlight = false
   // The response is already written when this runs, and the settle starts on a later turn of the event loop: the real one scans
   // the records and takes file locks before its first await, and none of that may delay a poll.
@@ -144,7 +177,10 @@ export function startUi({ store, port = 7311, settle, usage = async (provider) =
     const json = (code, value, extra) => send(code, 'application/json; charset=utf-8', JSON.stringify(value), extra)
     const { port: bound } = server.address()
     if (req.headers.host !== `127.0.0.1:${bound}` && req.headers.host !== `localhost:${bound}`) return text(403, 'Forbidden host\n')
-    if (req.method === 'POST' && req.url === '/api/roles') return void rolesRequest(req, json)
+    if (req.method === 'POST' && (req.url === '/api/roles' || (act && YES_PATHS.has(req.url)))) {
+      return void ownBody(req, json).then((body) => body && (req.url === '/api/roles' ? saveRolesRequest(body, json) : yesRequest(req.url, body, { store, asks, act, origin: `http://localhost:${bound}` }, json)))
+        .catch(() => json(500, { error: 'Something went wrong in Ardhan. Check the run before you try again.' }))
+    }
     if (req.method !== 'GET') return text(405, 'Method not allowed\n', { allow: 'GET' })
     // /proof/ is read from the raw target: a URL parser first turns `deep/%2e%2e/shot.png` into `shot.png`, so a dot segment, plain
     // or escaped, would reach a file the request never named. The segments are decoded one by one and proofFile refuses `.` and `..`.

@@ -17,6 +17,7 @@
 //   ardhan board --json                                 every run at a glance: needs you, running, recent (JSON)
 //   ardhan usage [--days N]                             new, cached and output tokens, model calls and agents over all runs, by project, role and model
 //   ardhan ui [--port N]                                the same as a local web page on 127.0.0.1 (default 7311)
+//   ardhan passkey CODE                                 let the Windows Hello key with this code say yes on that page (only after the user's own message names it)
 //   ardhan resume RUN [--note TEXT]                     go on with a paused, blocked or stopped run; a ready run needs --note
 //                                                       or commits added after it was verified (so does a done run with an open MR)
 //   ardhan stop RUN                                     stop a run (its worktree is kept; a done run stays done)
@@ -53,6 +54,7 @@ import { fileURLToPath } from 'node:url'
 import { makeHost, hostHome, loadConfig, detectHost } from '../src/host.js'
 import { newRun, nameBaseOf, summary, parseCriteria, specSections, ardhanHome, divergedAdvice, checkSpec, realTestCases, atomicWrite } from '../src/store.js'
 import { freshAttempts, sha256, WAITS_ON_MAIN_CHAT } from '../src/engine.js'
+import { confirmPasskey } from '../src/passkey.js'
 import { toplevel, head } from '../src/repo.js'
 import { alive, git, NO_GIT_SELECTORS } from '../src/proc.js'
 import { takeLock, releaseLock, lockPath, lockRun } from '../src/lock.js'
@@ -562,13 +564,26 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       else out(usageText(rep, { days }))
       return 0
     }
+    case 'passkey': {
+      confirmPasskey(hostHome(), String(rest[0] ?? ''))
+      out('Added. The dashboard can now approve and ship with Windows Hello. To take it back, delete passkey.json in the Ardhan home folder.')
+      return 0
+    }
     case 'ui': {
       const port = a.flags.port === undefined ? 7311 : Number(a.flags.port)
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`bad --port ${a.flags.port}`)
       const { startUi } = await import('../src/ui-server.js') // on 127.0.0.1 only
+      // a yes the user signed on the page runs the same commands as a yes in the chat, with all their checks
+      const cli = (...args) => h.run([process.execPath, SELF, ...args, '--host', h.host], { timeoutMs: 1_800_000 })
+      const act = async ({ action, run, sha }) => {
+        const quote = ['--quote', 'Dashboard: confirmed with Windows Hello']
+        let r = action === 'approve' ? await cli('approve', run, '--sha', sha, ...quote) : await cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote)
+        if (action === 'approve' && r.code === 0) r = await cli('start', run)
+        return { ok: r.code === 0, text: ((r.code !== 0 && r.stderr.trim()) || r.stdout.trim()).slice(-600) }
+      }
       try {
-        const server = await startUi({ store: h.store, port, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
-        out(`Ardhan board: http://127.0.0.1:${server.address().port}/ (Ctrl-C to stop)`)
+        const server = await startUi({ store: h.store, port, act, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
+        out(`Ardhan board: http://localhost:${server.address().port}/ (Ctrl-C to stop)`)
       } catch (e) {
         if (e.code !== 'EADDRINUSE') throw e
         out(`Port ${port} is taken. Use: ardhan ui --port <other>`)

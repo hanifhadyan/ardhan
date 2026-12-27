@@ -511,14 +511,61 @@
     dialog.scrollTop = 0
     portraits(dialog)
   }
-  /** What a waiting run needs from the user, and the message to paste. */
+  const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const send = async (path, body) => { const res = await post(path, body), out = await res.json(); if (!res.ok) throw new Error(out.error); return out }
+  const b64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)))
+  const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
+  /** Read the spec or the ship preview of a run as it is now, then say yes to exactly that with Windows Hello. */
+  function decide(id) {
+    const r = st.runs.find((x) => x.id === id), d = r?.wait?.decision
+    if (!d) return show('This changed', el('p', null, 'It changed since the page showed it. Open it again.'))
+    const approve = d.action === 'approve', word = approve ? 'Approve and start' : 'Mark ready'
+    const err = el('p', { class: 'warn', role: 'alert' })
+    const yes = el('button', { click: async () => {
+      yes.disabled = true
+      err.textContent = 'Waiting for Windows Hello…'
+      try {
+        const { key, challenge } = await send('/api/ask', d)
+        if (!key) return setUp(d)
+        const { response } = await navigator.credentials.get({ publicKey: { challenge: unb64(challenge), rpId: 'localhost', allowCredentials: [{ type: 'public-key', id: unb64(key) }], userVerification: 'required', timeout: 110_000 } })
+        err.textContent = approve ? 'Confirmed. Starting the run…' : 'Confirmed. Marking it ready…'
+        const { text } = await send('/api/yes', { clientData: b64(response.clientDataJSON), authData: b64(response.authenticatorData), signature: b64(response.signature) })
+        await load()
+        return show(approve ? 'Started' : 'Marked ready', el('p', { role: 'status' }, text))
+      } catch (e) { err.textContent = e.name === 'NotAllowedError' ? 'Windows Hello was cancelled or timed out. Nothing was done.' : e.name === 'TypeError' ? 'No clear answer from Ardhan. Check the run before you try again.' : e.message }
+      yes.disabled = false
+    } }, `${word} with Windows Hello`)
+    const here = location.hostname === 'localhost'
+    show(r.wait.ask, el('p', null, `${r.project} · ${r.name} · ${r.id}`), el('p', null, approve ? 'Your yes starts the run with exactly this spec.' : r.wait.does),
+      approve ? markdown(r.spec, r.images) : ship(r), el('p', null, approve ? 'Version ' : 'Preview ', el('code', null, d.sha.slice(0, 12))),
+      here ? yes : el('p', null, 'Windows Hello works only on the localhost address: ', el('a', { href: `http://localhost:${location.port}/` }, 'open it there')), err)
+  }
+  /** Once per machine: make the key here, then the user confirms its code in the chat, so no program can add a key of its own. */
+  function setUp(d) {
+    const err = el('p', { class: 'warn', role: 'alert' })
+    const make = el('button', { click: async () => {
+      make.disabled = true
+      try {
+        const made = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { id: 'localhost', name: 'Ardhan' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Ardhan', displayName: 'Ardhan' },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' } } })
+        const { code } = await send('/api/passkey', { id: b64(made.rawId), publicKey: b64(made.response.getPublicKey()) })
+        return show('Confirm it in your chat', el('p', null, 'Send this in your chat within 10 minutes. It proves that you made this key.'), copyBox(`Ardhan, yes: run ardhan passkey ${code}`), el('p', null, el('button', { click: () => decide(d.run) }, 'Done, go back')))
+      } catch (e) { err.textContent = e.name === 'NotAllowedError' ? 'Windows Hello was cancelled or timed out.' : `Windows Hello could not be set up: ${e.message}` }
+      make.disabled = false
+    } }, 'Set up Windows Hello')
+    show('Set up Windows Hello once', el('p', null, 'Your face, finger or PIN will be your yes on this page. An agent cannot give it for you.'), el('p', null, 'If Windows Hello ever asks when you did not click here, cancel it.'), make, err)
+  }
+  const copyBox = (message) => {
+    const copy = el('button', { click: async () => { try { await navigator.clipboard.writeText(message); copy.textContent = 'Copied' } catch { copy.textContent = 'Select the text and copy it' } } }, 'Copy message')
+    return [el('pre', null, message), copy]
+  }
+  /** What a waiting run needs from the user: a decision to take here, and the message to paste. */
   function askBox(w) {
-    const copy = el('button', { click: async () => { try { await navigator.clipboard.writeText(w.message); copy.textContent = 'Copied' } catch { copy.textContent = 'Select the text and copy it' } } }, 'Copy message')
-    return [el('h3', { class: 'warn' }, w.ask), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), el('pre', null, w.message), copy]
+    return [el('h3', { class: 'warn' }, w.ask), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), w.decision && el('p', null, el('button', { click: () => decide(w.decision.run) }, w.decision.action === 'approve' ? 'Read and approve' : 'Read and ship')), copyBox(w.message)]
   }
   const details = (r) => el('button', { class: 'quiet', click: () => pickRun(r.id) }, 'Open details')
   const needsYou = () => show('Needs you', needy().map((r) => el('div', { class: 'ask' }, el('p', null, `${r.project} · ${r.name} · ${r.title}`), askBox(r.wait), details(r))),
-    el('p', null, needy().length ? 'This page only shows. Paste the message in your chat to answer or approve.' : 'Nothing waits for you.'))
+    el('p', null, needy().length ? 'Decide here where there is a button, or paste the message in your chat.' : 'Nothing waits for you.'))
   function shelf() {
     const done = st.runs.filter((r) => r.column === 'done')
     show('Finished runs', done.map((r) => el('div', { class: 'ask' }, el('h3', null, `${r.project} · ${r.name}`), el('p', null, `${r.title} · ${clock(r.updatedAt).slice(0, 5)}, ${new Date(r.updatedAt).toLocaleDateString()}`), details(r))), !done.length && el('p', null, 'No finished run yet.'))
@@ -562,7 +609,7 @@
     const save = el('button', { click: async () => {
       save.disabled = true
       try {
-        const res = await fetch('/api/roles', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: s.revision, roles: draft }) })
+        const res = await post('/api/roles', { revision: s.revision, roles: draft })
         if (res.ok) { const { backup } = await res.json(); return settings(who, `Saved.${backup ? ` The settings from before are in ~/.ardhan/backup/${backup}.` : ''}`) }
         if (res.status === 409) return settings(who, 'Nothing was saved: the settings changed in the meantime. These are the current ones.')
         err.textContent = 'Nothing was saved: Ardhan refused the change.'

@@ -8,7 +8,8 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../src/store.js'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { confirmPasskey } from '../src/passkey.js'
 import { startUi } from '../src/ui-server.js'
 import { SCRIPT_SHA256 } from '../src/proof-report.js'
 import { main } from '../bin/ardhan.mjs'
@@ -135,7 +136,7 @@ test('/proof/: a PNG is 200 image/png with nosniff, and the CSP adds img-src sel
       assert.deepEqual(r.raw, PNG, path)
     }
     const csp = (await get(port, { path: '/proof/A-x/shot.png' })).headers['content-security-policy']
-    assert.equal(csp, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'") // the board's own policy, img-src added
+    assert.equal(csp, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'") // the board's own policy, img-src added
     assert.equal((await get(port)).headers['content-security-policy'], csp)
   }))
 })
@@ -418,5 +419,55 @@ test('POST /api/roles: only this page can save, only offered models; the rest of
       assert.deepEqual([broken.status, broken.body], [500, '{"error":"could not be saved"}'])
       assert.equal(readFileSync(file, 'utf8'), '{ private-broken')
     })
+  })
+})
+
+test('a signed yes: runs only for the exact spec or preview that was read, and for nothing the board does not offer', async () => {
+  await withHome(async ({ home }) => {
+    const store = new Store(home)
+    const base = { goal: 'g', repo: '/r', createdAt: 1, updatedAt: 1 }
+    const put = (id, over) => { store.save({ steps: [], history: [], agents: [], ...base, id, ...over }); return id }
+    put('A-spec', { stage: 'approve', spec: { title: 't', text: '# t', sha256: 'a'.repeat(64) } })
+    put('A-ask', { stage: 'approve', questions: ['q?'], spec: { title: 't', text: '# t', sha256: 'a'.repeat(64) } })
+    const preview = { id: 'p1', head: 'h', reviewer: 'sam', title: 't', body: 'b', commits: '', stat: '' }
+    put('A-ship', { stage: 'ready', shipPreparedAt: 1, shipPreview: preview })
+    put('A-lone', { stage: 'ready', shipPreparedAt: 1, shipPreview: { ...preview, reviewer: undefined } })
+    put('A-done', { stage: 'done', shipPreparedAt: 1, shipPreview: preview })
+    const acted = []
+    const act = async (d) => { acted.push(d); return d.action === 'ship' ? { ok: false, text: 'the branch changed' } : { ok: true, text: 'started' } }
+    const server = await startUi({ store, port: 0, act })
+    try {
+      const { port } = server.address()
+      const origin = `http://localhost:${port}`
+      const post = async (path, body, from = origin) => { const r = await fetch(`${origin.replace('localhost', '127.0.0.1')}${path}`, { method: 'POST', headers: { origin: from, 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) } }
+      const own = `http://127.0.0.1:${port}` // fetch sends this Host; a signature still has to come from the localhost page
+      const spec = { action: 'approve', run: 'A-spec', sha: 'a'.repeat(64) }
+      assert.equal((await post('/api/ask', spec, 'https://evil.example')).status, 403)
+      assert.equal((await post('/api/ask', spec, own)).key, null)
+      const k = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      const { code } = await post('/api/passkey', { id: 'aWQ=', publicKey: k.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }, own)
+      assert.equal((await post('/api/ask', spec, own)).key, null) // offered only
+      confirmPasskey(home, code)
+      const answer = ({ challenge }) => {
+        const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: Buffer.from(challenge, 'base64').toString('base64url'), origin }))
+        const authData = Buffer.concat([createHash('sha256').update('localhost').digest(), Buffer.from([5, 0, 0, 0, 0])])
+        return post('/api/yes', { clientData: clientData.toString('base64'), authData: authData.toString('base64'), signature: sign('sha256', Buffer.concat([authData, createHash('sha256').update(clientData).digest()]), k.privateKey).toString('base64') }, own)
+      }
+      for (const bad of [{ ...spec, sha: 'b'.repeat(64) }, { ...spec, action: 'ship' }, { ...spec, run: 'A-ask' }, { action: 'ship', run: 'A-lone', sha: 'p1' }, { action: 'ship', run: 'A-done', sha: 'p1' }, { ...spec, run: '../x' }, {}]) assert.equal((await post('/api/ask', bad, own)).status, 409, JSON.stringify(bad))
+      assert.equal((await post('/api/yes', { ...spec }, own)).status, 403)
+      const early = await post('/api/ask', spec, own)
+      store.update('A-spec', (r) => { r.spec.sha256 = 'c'.repeat(64) })
+      assert.equal((await answer(early)).status, 409) // the spec changed after it was read
+      assert.deepEqual(acted, [])
+      const now = { ...spec, sha: 'c'.repeat(64) }
+      const yes = await answer(await post('/api/ask', { ...now, extra: 1 }, own))
+      assert.deepEqual([yes.status, yes.text, acted], [200, 'started', [now]])
+      const refused = await answer(await post('/api/ask', { action: 'ship', run: 'A-ship', sha: 'p1' }, own))
+      assert.deepEqual([refused.status, refused.error], [409, 'the branch changed'])
+      const { runs } = JSON.parse((await get(port, { path: '/api/board' })).body)
+      const of = (id) => runs.find((r) => r.id === id)
+      assert.deepEqual([of('A-spec').wait.decision, of('A-spec').spec, of('A-ask').wait.decision, of('A-ask').spec, of('A-ship').wait.decision.sha, of('A-lone').wait.decision], [now, '# t', undefined, undefined, 'p1', undefined])
+    } finally { server.close(); server.closeAllConnections() }
+    await withServer(store, async (port) => assert.equal((await get(port, { method: 'POST', path: '/api/ask' })).status, 405)) // nothing to act with: no route
   })
 })

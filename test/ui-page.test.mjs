@@ -9,13 +9,14 @@ import { renderMrSection } from '../src/proof-report.js'
 const PAGE = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8')
 const NOW = 1_800_000_000_000
 
-test('page is one file: no external request, no markup from data, two reads and one write, motion off on request', () => {
+test('page is one file: no external request, no markup from data, two reads and one way to write, motion off on request', () => {
   assert.doesNotMatch(PAGE, /\b(src|href)\s*=\s*["']?(https?:)?\/\//i)
   assert.doesNotMatch(PAGE, /@import|\burl\(/i)
   assert.doesNotMatch(PAGE, /innerHTML|insertAdjacentHTML|document\.write|eval\(/)
   assert.doesNotMatch(PAGE, /<(link|img|iframe|script\s+src)\b/i)
-  assert.equal([...PAGE.matchAll(/method:/g)].length, 1) // the one write: which model a role uses
-  assert.deepEqual([...PAGE.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].split(',')[0]), ["'/api/settings'", "'/api/roles'", "'/api/board'"])
+  assert.equal([...PAGE.matchAll(/method:/g)].length, 1) // `post`
+  assert.deepEqual([...PAGE.matchAll(/(?:post|send)\('([^']+)'/g)].map((m) => m[1]).sort(), ['/api/ask', '/api/passkey', '/api/roles', '/api/yes'])
+  assert.deepEqual([...PAGE.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].split(',')[0]), ['path', "'/api/settings'", "'/api/board'"])
   assert.match(PAGE, /target: '_blank', rel: 'noopener noreferrer'/)
   assert.match(PAGE, /@media \(prefers-reduced-motion: reduce\)[^}]*animation: none !important; transition: none !important/)
   assert.match(PAGE, /paused: reduced\.matches/)
@@ -23,7 +24,7 @@ test('page is one file: no external request, no markup from data, two reads and 
 })
 
 /** A fake DOM just big enough for the page script. */
-function runPage({ fetchImpl, clipboard } = {}) {
+function runPage({ fetchImpl, clipboard, credentials, hostname = 'localhost' } = {}) {
   class Node {
     constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this._text = ''; this.listeners = {}; this.parent = null; this.dataset = {}; this.style = {}; this.value = ''; this.open = false; this.scrollTop = 0; this.clientWidth = this.clientHeight = this.offsetWidth = this.offsetHeight = this.scrollHeight = 0 }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v) }
@@ -59,7 +60,7 @@ function runPage({ fetchImpl, clipboard } = {}) {
   const timers = []
   vm.runInNewContext(PAGE.match(/<script>([\s\S]*)<\/script>/)[1], {
     document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame() {}, devicePixelRatio: 1, Date, console,
-    navigator: { clipboard }, matchMedia: () => ({ matches: true, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return Promise.reject(new Error('no art')) } },
+    navigator: { clipboard, credentials }, location: { hostname, port: '7311' }, btoa, atob, crypto, Uint8Array, TypeError, matchMedia: () => ({ matches: true, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return Promise.reject(new Error('no art')) } },
   })
   const $ = doc.getElementById
   const child = (box, key) => $(box).children.find((n) => n.dataset.key === key)
@@ -375,4 +376,55 @@ test('models: choosing the current model again is no change; a refused or lost s
   await tick()
   assert.match(dialog.textContent, /Nothing was saved: the settings changed in the meantime/)
   assert.deepEqual(sent.at(-1).roles, { escalation: 'claude/claude-opus-5-5@pin' })
+})
+
+const SPEC_RUN = mk('A-spec', { stage: 'approve', column: 'approve', spec: '# Login\n## Acceptance criteria\n- [ ] AC1: works', wait: { ...YES, ask: 'Approve the spec', decision: { action: 'approve', run: 'A-spec', sha: 'abcdef0123456789' } } })
+
+/** The page with a spec to approve; `replies` answers each POST by its path. */
+async function openDecision(replies, over = {}) {
+  const sent = []
+  const pg = await open({ fetchImpl: async (url, o) => {
+    if (!o?.method) return { ok: true, json: async () => ({ ...BOARD, runs: [SPEC_RUN] }) }
+    sent.push([url, JSON.parse(o.body)])
+    const [okay, body] = replies[url]
+    return { ok: okay, json: async () => body }
+  }, ...over })
+  pg.$('needs').fire('click')
+  pg.button('Read and approve', pg.$('dialog')).fire('click')
+  return { pg, sent, dialog: pg.$('dialog'), yes: () => pg.button('Approve and start with Windows Hello', pg.$('dialog')) }
+}
+const buf = (s) => new TextEncoder().encode(s).buffer
+
+test('approve on the page: the whole spec is shown, and only a Windows Hello signature is sent as the yes', async () => {
+  const asked = []
+  const credentials = { get: async ({ publicKey }) => { asked.push(publicKey); return { response: { clientDataJSON: buf('c'), authenticatorData: buf('a'), signature: buf('s') } } } }
+  const { sent, dialog, yes } = await openDecision({ '/api/ask': [true, { key: 'aWQ=', challenge: 'YWJj' }], '/api/yes': [true, { text: 'A-spec started' }] }, { credentials })
+  assert.match(dialog.textContent, /Login.*AC1: works.*Version abcdef012345/s)
+  assert.deepEqual(sent, [])
+  await yes().fire('click')
+  assert.deepEqual(sent, [['/api/ask', SPEC_RUN.wait.decision], ['/api/yes', { clientData: 'Yw==', authData: 'YQ==', signature: 'cw==' }]])
+  assert.deepEqual([asked[0].userVerification, asked[0].rpId, Buffer.from(asked[0].challenge).toString()], ['required', 'localhost', 'abc'])
+  assert.match(dialog.textContent, /Started.*A-spec started/)
+})
+
+test('approve on the page: a cancelled prompt or a changed spec does nothing and says so; 127.0.0.1 links to localhost', async () => {
+  const cancelled = await openDecision({ '/api/ask': [true, { key: 'aWQ=', challenge: 'YWJj' }] }, { credentials: { get: async () => { throw Object.assign(new Error('x'), { name: 'NotAllowedError' }) } } })
+  await cancelled.yes().fire('click')
+  assert.match(cancelled.dialog.textContent, /cancelled or timed out\. Nothing was done/)
+  assert.deepEqual(cancelled.sent.map(([u]) => u), ['/api/ask'])
+  const changed = await openDecision({ '/api/ask': [false, { error: 'This changed since you read it' }] })
+  await changed.yes().fire('click')
+  assert.match(changed.dialog.textContent, /This changed since you read it/)
+  const ip = await openDecision({}, { hostname: '127.0.0.1' })
+  assert.equal(ip.yes(), undefined)
+  assert.match(ip.dialog.outerHTML, /http:\/\/localhost:7311\//)
+})
+
+test('Windows Hello setup: the page offers the key and gives the chat message that confirms it', async () => {
+  const credentials = { create: async () => ({ rawId: buf('id'), response: { getPublicKey: () => buf('pk') } }) }
+  const { pg, sent, dialog, yes } = await openDecision({ '/api/ask': [true, { key: null }], '/api/passkey': [true, { code: '3f2a9c1b77de' }] }, { credentials })
+  await yes().fire('click')
+  await pg.button('Set up Windows Hello', dialog).fire('click')
+  assert.deepEqual(sent.at(-1), ['/api/passkey', { id: 'aWQ=', publicKey: 'cGs=' }])
+  assert.match(dialog.textContent, /Ardhan, yes: run ardhan passkey 3f2a9c1b77de/)
 })
