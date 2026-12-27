@@ -12,6 +12,12 @@ Prove each hand fix's regression test bites: `git stash push -q <changed source 
 
 Engine code that writes git metadata (`git worktree add`, branch creation) must run one call at a time when team tasks start in parallel: concurrent adds corrupt `.git/worktrees/<name>/commondir` and block the run at its first tasks. The engine queues them through `Engine.addWorktree`; route any new worktree creation through it.
 
+Repair loop (`src/engine.js`):
+- A new repair-item kind (`fp` prefix) must be checked against every place that selects by prefix: grep `startsWith('` and `^(` there and in `src/lessons.js` (no-change re-review, `reviewedOpen`, the repairer's open-MINOR list, the tester re-run rule). Why: a kind missing from the re-review list can never close once the code is already right.
+- A follow-up review may close a finding by not reporting it only when its brief listed that finding; a full review is not told, so it keeps it. A specialist holding such a finding must not be skipped as "passed, unchanged".
+- State saved on a run record for an opt-in setting is cleared when the setting is off, or the stale value acts when it is turned on again.
+- A repairer that changes nothing ends BLOCKED `no_progress`, not `repeated_failure` or `repair_limit`: include it in any goal or criterion that names BLOCKED reasons.
+
 Host adapters and installers:
 - A new `/ardhan <verb>` needs three places, or the slash command answers `Unknown verb`: the CLI in `bin/ardhan.mjs`, the explicit verb list in `handle_command` of `hosts/hermes/ardhan/__init__.py` (plus its usage string in `register` and `hosts/hermes/test_plugin.py`), and `hosts/claude-code/commands/ardhan.md`. Put all three in the spec's Scope. A verb that needs its own run kind (like `review`, `resolve`) touches about a dozen more places: follow the checklist in `references/harness-design.md`, "Adding a new run kind".
 - Before building a verb that writes outside the run (push to an existing MR branch, post to the forge), ask the user once how the write should be gated: auto when proven vs preview + their yes. For `ardhan resolve` they chose auto-push when no conflict marker is left and the checks pass, with a preview + `/ardhan resolve yes` only when a check fails because of the merge; keep that design when changing it.
