@@ -1152,3 +1152,16 @@ test('an audit card is called an audit: no change pips, no review or ship tab, a
   assert.equal(pg.find(pg.card('A-audit'), (n) => pg.cls(n, 'pips')).length, 0)
   assert.match(pg.card('A-audit').textContent, /Audit.*AUDIT DONE/)
 })
+
+test('the office page keeps the same rules: one file, no external request, data only as text, two reads and no write, motion off on request', () => {
+  const page = readFileSync(new URL('../ui/office.html', import.meta.url), 'utf8')
+  assert.doesNotMatch(page, /\b(src|href)\s*=\s*["']?(https?:)?\/\//i)
+  assert.doesNotMatch(page, /@import|\burl\(/i)
+  assert.doesNotMatch(page, /innerHTML|insertAdjacentHTML|document\.write|eval\(/)
+  assert.doesNotMatch(page, /<(link|img|iframe|script\s+src)\b/i)
+  assert.doesNotMatch(page, /method:\s*['"](POST|PUT|DELETE|PATCH)/i)
+  assert.deepEqual([...page.matchAll(/fetch\('([^']*)'/g)].map((m) => m[1]), ['/api/settings', '/api/board'])
+  assert.match(page, /@media \(prefers-reduced-motion: reduce\)[^}]*animation: none !important; transition: none !important/)
+  assert.match(page, /paused: reduced\.matches/)
+  new vm.Script(page.match(/<script>([\s\S]*)<\/script>/)[1]) // it parses
+})

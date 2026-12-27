@@ -501,7 +501,7 @@ test('a run on Ardhan\'s own code (self + base) ignores the spec Base line and l
   assert.equal(out.base, 'main')
   assert.equal(out.worktree.baseCommit, main)
   assert.ok(!existsSync(join(out.worktree.path, 'feature.js')))
-  assert.ok(targets(t.fake).length >= 1 && targets(t.fake).every((x) => x === 'main'), targets(t.fake).join(','))
+  assert.deepEqual(targets(t.fake), []) // no human reads a self-fix: it opens no MR, and only landFix pushes it, to its base
   assert.ok(out.notes.some((n) => /spec Base: feature-x ignored/.test(n.text)), JSON.stringify(out.notes))
 
   // a self run without a base set keeps the old rule: the spec's Base wins

@@ -17,7 +17,7 @@
   Why: a "ship it" sent before the preview was shown is refused, which costs the user one more round trip.
 - Merging is not part of `ship`. Merge only when the user asks in that message, pin it with
   `gh pr merge N --merge --match-head-commit <full sha from gh pr view>`, then pull main in the Ardhan checkout.
-  Why: runs use the code in `~/agent-ardhan`; a merged fix is not active until that checkout has it.
+  Why: runs use the code in `~/ardhan`; a merged fix is not active until that checkout has it.
 
 ## Continued team runs (`plan --continue`)
 

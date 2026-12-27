@@ -1,15 +1,22 @@
-// `ardhan ui`: the run board as a local web page. Read-only: GET / (ui/index.html), GET /api/board (board.js JSON) and
+// `ardhan ui`: the run board as a local web page. Read-only: GET / (ui/index.html), GET /office (ui/office.html, the same data as an
+// animated office) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path) and
 // GET /proof/<run>/<file> (a run's proof images and its report page), nothing else. Binds 127.0.0.1 only and checks Host,
 // so a web page on another origin cannot read it through DNS rebinding. Approvals, ship and stop stay in the chat.
 import { createServer } from 'node:http'
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { extname, isAbsolute, join, relative } from 'node:path'
+import { basename, extname, isAbsolute, join, relative } from 'node:path'
 import { board } from './board.js'
 import { IMAGES, SCRIPT_SHA256, proofDir } from './proof-report.js'
 import { loadReview } from './review.js'
-import { hostHome } from './host.js'
+import { hostHome, loadCatalog, loadConfig, readQuota } from './host.js'
+import { crossCheckRoute, DEFAULT_EFFORT, DEFAULT_ROLES, resolveRoles } from './models.js'
+import { projectConfig } from './checks.js'
+import { RUN_DEFAULTS } from './engine.js'
 
 const PAGE = new URL('../ui/index.html', import.meta.url)
+const OFFICE = new URL('../ui/office.html', import.meta.url)
+// the office's artwork: these names only, so no request path ever reaches the disk
+const ART = new Map(['cast', 'day', 'rain', 'rail-day', 'rail-rain'].map((n) => [`/office/${n}.png`, new URL(`../ui/office/${n}.png`, import.meta.url)]))
 const HEADERS = {
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
@@ -58,6 +65,28 @@ const READERS = {
 }
 
 /**
+ * The settings in force, to read: each model role with what it resolves to now, which model the next cross-check gets and why, and the run
+ * rules of every project that has a run. A project's settings file that cannot be read says so; its error text (it names a path) stays here.
+ */
+function settingsView(store) {
+  const config = loadConfig()
+  const { catalog, source } = loadCatalog(config)
+  const roles = resolveRoles(catalog, undefined, config.roles)
+  const { route, reason } = crossCheckRoute(roles, readQuota('codex'), RUN_DEFAULTS.gptMaxUsedPercent)
+  const repos = [...new Set(store.list(Infinity).map((r) => r.repo).filter(Boolean))]
+  return {
+    source,
+    roles: Object.entries(roles).map(([role, r]) => ({ role, spec: r.spec, model: r.model ?? null, effort: DEFAULT_EFFORT[role] ?? null, changed: r.spec !== DEFAULT_ROLES[role], ...(r.error && { error: 'no matching model' }) })),
+    crossCheck: { model: route?.model ?? null, reason },
+    projects: repos.map((repo) => {
+      const cfg = projectConfig(repo)
+      const { maxRounds, crossCheck } = { ...RUN_DEFAULTS, ...cfg }
+      return cfg.error ? { name: basename(repo), error: 'its settings file cannot be read' } : { name: basename(repo), maxRounds, crossCheck, lessons: cfg.lessons !== false }
+    }),
+  }
+}
+
+/**
  * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown> }} o  port 0 picks a free one;
  *   `settle` (the engine's settleWaitingRuns) starts on /api/board, fire and forget: one at a time per server, a rejection is
  *   ignored, and the response never waits for it (the next poll shows what it settled)
@@ -99,13 +128,16 @@ export function startUi({ store, port = 7311, settle }) {
     try { path = new URL(req.url, 'http://x').pathname } catch { return text(400, 'Bad request\n') } // e.g. `//[`
     try {
       if (path === '/') return send(200, 'text/html; charset=utf-8', readFileSync(PAGE))
+      if (path === '/office') return send(200, 'text/html; charset=utf-8', readFileSync(OFFICE))
+      if (ART.has(path)) return send(200, 'image/png', readFileSync(ART.get(path)))
+      if (path === '/api/settings') return send(200, 'application/json; charset=utf-8', JSON.stringify(settingsView(store)))
       if (path === '/api/board') {
         const body = JSON.stringify(board(store, { readers: READERS }))
         send(200, 'application/json; charset=utf-8', body)
         return settleOnce() // after the response
       }
     } catch {
-      return send(500, 'application/json; charset=utf-8', JSON.stringify({ error: 'board unavailable' })) // no paths or details leave
+      return send(500, 'application/json; charset=utf-8', JSON.stringify({ error: `${path === '/api/settings' ? 'settings' : 'board'} unavailable` })) // no paths or details leave
     }
     return text(404, 'Not found\n')
   })

@@ -1,14 +1,15 @@
 // `ardhan board`: every run at a glance, as one JSON read model for both front ends (`ardhan ui` and the Hermes
 // dashboard tab). Pure: the caller passes the clock. Status text comes from statusView, never rebuilt here. Only
 // titles, labels, status lines and counts leave, plus what the local board shows: planner questions, the MR description,
-// review drafts (through the caller's reader), finding titles, acceptance-criteria text and proof images. No prompt, rest of the
-// spec or agent output.
-import { basename, isAbsolute, relative, resolve } from 'node:path'
+// review drafts (through the caller's reader), finding titles, the text of acceptance criteria, Done-when lines and real-test cases, and
+// proof images. No prompt, rest of the spec or agent output.
+import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { runTitle, statusView } from './status.js'
 import { FILE_TOOLS, shortActivity, shortModel, stepAgent, testerCounts, waitsOnMainChat } from './follow.js'
 import { mrKey, proofWarning, reviewerLine } from './forge.js'
 import { isApproval, isNamedYes } from './approval.js'
 import { tokenSummary } from './usage.js'
+import { realTestCases, todoItem } from './store.js'
 
 const FINISHED = ['done', 'cancelled']
 const WAITING = ['approve', 'ready', 'ship', 'blocked', 'paused']
@@ -80,7 +81,7 @@ function recentEntry(r) {
 function relPath(p, roots) {
   for (const root of roots) {
     const rel = relative(root, resolve(root, p))
-    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return rel
+    if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return rel.split(sep).join('/')
   }
   return !isAbsolute(p) && !p.split(/[\\/]/).includes('..') ? p : basename(p)
 }
@@ -117,7 +118,7 @@ export function safeActivity(text, roots = []) {
 /** What the legacy surfaces (the status lines, `ardhan board`, the Hermes dashboard) show of an activity, as before: the tool name, and the target of a file tool only. */
 const plainActivity = (text) => { const [tool, ...target] = String(text).split(' '); return FILE_TOOLS.test(tool) ? `${tool} ${target.join(' ')}`.trim() : tool }
 /** The worktrees an agent works in: its team task's, then the run's. */
-const rootsOf = (r, a) => [(r.tasks ?? []).find((t) => t.id === a.task)?.worktree?.path, r.worktree?.path].filter(Boolean)
+export const rootsOf = (r, a) => [(r.tasks ?? []).find((t) => t.id === a.task)?.worktree?.path, r.worktree?.path].filter(Boolean)
 export const safeRun = (r) => ({ ...r, agents: (r.agents ?? []).map((a) => (a.activity ? { ...a, activity: plainActivity(a.activity) } : a)) })
 
 // ---------------------------------------------------------------- usage: tokens per model and stage, bands, rates, plans
@@ -215,6 +216,30 @@ function usageEntry(r, now, baseline) {
 }
 
 const VERBS = { Read: 'reading', read_file: 'reading', Edit: 'editing', MultiEdit: 'editing', NotebookEdit: 'editing', patch: 'editing', Write: 'writing', write_file: 'writing', Grep: 'searching', Glob: 'searching', search_files: 'searching' }
+/** An activity as the page says it, from its safe form: `{ verb: 'editing', target: 'src/a.js' }`. */
+export function doingOf(text, roots) {
+  const [tool, ...target] = (text ? safeActivity(text, roots) : '').split(' ')
+  return { verb: !tool ? 'working' : (VERBS[tool] ?? (SHELL_TOOLS.test(tool) ? 'running' : tool)), target: target.join(' ') }
+}
+
+const MAX_ITEM = 200
+/**
+ * What a running builder or tester goes through, with how far it says it is: `{ id, text, state }`. The state comes from its own todo list:
+ * `doing`, `claimed` (it says done; nothing has checked that) or `todo`. Only a review's verdict on a criterion makes one `met` or `open`,
+ * and an open one the agent works on again shows its new claim. Other roles have no list.
+ */
+function itemsOf(r, a) {
+  const builds = a.role === 'implementer' || a.role === 'repairer'
+  const task = (r.tasks ?? []).find((t) => t.id === a.task)
+  const list = a.role === 'tester' ? realTestCases(r.spec?.text).map((c) => ({ id: c.key, text: `${c.surface} · ${c.input}` }))
+    : !builds ? [] : task ? (task.done ?? []).map((text, i) => ({ id: `${task.id}.${i + 1}`, text: String(text) })) : criteriaOf(r)
+  return list.map(({ id, text, state }) => {
+    const mine = (a.todos ?? []).filter((t) => todoItem(t) === id.toUpperCase())
+    const said = mine.some((t) => t.status === 'in_progress') ? 'doing' : mine.length && mine.every((t) => t.status === 'completed') ? 'claimed' : null
+    return { id, text: text.slice(0, MAX_ITEM), state: said === 'doing' || state !== 'met' ? said ?? state ?? 'todo' : state }
+  })
+}
+
 /** The agent of a step, as `ardhan follow` finds it, and the implementer of a conflict resolution (follow does not know that step). */
 const agentOfStep = (r, s) => (s.key === 'resolve' ? [...(r.agents ?? [])].reverse().find((a) => a.role === 'implementer' && a.startedAt >= (s.startedAt ?? 0) - 2000) : stepAgent(r, s))
 /** One row per running step of a run (team tasks too): label, who runs it, rate, and a verb with a safe target. A run planning has no step (`ardhan follow` shows none), so its running planner gives the Plan row. */
@@ -222,8 +247,10 @@ function nowRows(r, now) {
   const row = (label, startedAt, a) => {
     const base = { label, startedAt: startedAt ?? null }
     if (!a) return { ...base, model: null, effort: null, rate: null, verb: 'engine check', target: label }
-    const [tool, ...target] = (a.status === 'running' && a.activity ? safeActivity(a.activity, rootsOf(r, a)) : '').split(' ')
-    return { ...base, model: shortModel(a.model), effort: a.effort ?? 'default', rate: rateOf(a, now), verb: !tool ? 'working' : (VERBS[tool] ?? (SHELL_TOOLS.test(tool) ? 'running' : tool)), target: target.join(' ') }
+    const live = a.status === 'running'
+    const log = live ? a.log ?? [] : [] // already safe: host.js stores it that way
+    const { verb, target } = log.at(-1) ?? doingOf(live ? a.activity : '', rootsOf(r, a))
+    return { ...base, agent: a.id, role: a.role, model: shortModel(a.model), effort: a.effort ?? 'default', rate: rateOf(a, now), verb, target, log, items: itemsOf(r, a) }
   }
   const running = (r.steps ?? []).filter((s) => s.state === 'running')
   const rows = running.map((s) => row(`${s.task ? `${s.task} ` : ''}${s.label}`, s.startedAt, agentOfStep(r, s)))

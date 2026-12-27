@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite, parseCriteria, realTestCases, specSections, normalizeTodos, upcomingSteps, summary, runName, newRun, Store } from '../src/store.js'
+import { atomicWrite, parseCriteria, checkSpec, realTestCases, specSections, normalizeTodos, mergeTodos, todoItem, upcomingSteps, summary, runName, newRun, Store } from '../src/store.js'
 
 test('runName: ticket key, else project-N for an issue number, else the project', () => {
   assert.equal(runName({ repo: '/p/shop-app', goal: 'x', ticket: { key: 'PROJ-97' } }), 'PROJ-97')
@@ -234,6 +234,28 @@ none
   ])
 })
 
+test('a real-test bullet that names several criteria is one case under the first, before the sha; a second pass changes nothing', () => {
+  const spec = (id, tail = '') => `# T\r\n## Real test\r\n- ${id} · web UI · input: i · expected: e${tail}\r\n  and f\r\n- AC6 · CLI · input: i · expected: e\r\n`
+  for (const [ids, also] of [['AC6, AC7', 'AC7'], ['AC6/AC7', 'AC7'], ['AC6 and AC7', 'AC7'], ['ac6 & ac7', 'AC7'], ['AC6–AC8', 'AC7, AC8'], ['AC6-AC8, AC10', 'AC7, AC8, AC10']]) {
+    const { text } = specSections(spec(ids))
+    assert.equal(text, spec('AC6', ` (also proves ${also})`), ids)
+    assert.equal(specSections(text).text, text)
+    assert.deepEqual(realTestCases(text).map((c) => [c.key, c.also]), [['AC6#1', also.split(', ')], ['AC6#2', undefined]])
+    assert.doesNotThrow(() => checkSpec(text))
+  }
+  for (const same of [spec('AC6'), `\`\`\`\n${spec('AC6, AC7')}\`\`\`\n`, '## Goal\n- AC1, AC2 · UI · input: i · expected: e\n']) assert.equal(specSections(same).text, same)
+  assert.deepEqual(realTestCases(spec('AC6, AC7')).map((c) => c.key), ['AC6#1'], 'an already approved spec keeps its keys')
+})
+
+test('checkSpec refuses a Real test list item that is no case, naming each one; prose, "none" and other sections pass', () => {
+  const ok = '- AC1 · UI · input: i · expected: e\n'
+  for (const bad of ['- Spec AC4 · web · input: i · expected: e', '- AC2 · HTTP DELETE /x · expected: 409', '- AC6 · CLI · input: i · expected:', '- AC5, AC6 · CLI · input: i · expected:', '  - a nested line', '- the cases of the earlier phase', '1. AC1 · UI · input: i · expected: e']) {
+    const { text } = specSections(`## Real test\n${ok}${bad}\n`)
+    assert.throws(() => checkSpec(text), (e) => e.message.includes('## Real test') && e.message.includes(JSON.stringify(bad.trim())), bad)
+  }
+  for (const good of [`## Real test\nStart the app first.\n### Flow\n${ok}  and more\n`, '## Real test\n- none\n', '## Risks\n- a risk\n', `## Real test\n\`\`\`\n- x\n\`\`\`\n${ok}`, '']) assert.doesNotThrow(() => checkSpec(good), good)
+})
+
 test('realTestCases: a case before any ### is in the flow "Real test"; no section, empty or non-string spec → []', () => {
   assert.deepEqual(realTestCases('## Real test\n- AC1 · UI · input: i · expected: e\n').map((c) => [c.flow, c.key]), [['Real test', 'AC1#1']])
   for (const s of ['# T\n## Goal\nx\n', '## Real test\n', '## Real test\n### F\nno bullets\n', '', undefined, null, 7]) assert.deepEqual(realTestCases(s), [], String(s))
@@ -315,4 +337,19 @@ test('Store.update and Store.save survive a transient EPERM on the run file rena
   withRename(failing(lockError('EPERM'), 1, { n: 0 }), () => store.save({ ...store.get(r.id), stage: 'implement' }))
   assert.equal(store.get(r.id).stage, 'implement')
   assert.deepEqual(tmpFiles(store.runsDir), [])
+})
+
+test('mergeTodos: a new list replaces, merge changes items by id, a cancelled item leaves, a read or malformed call changes nothing', () => {
+  const list = mergeTodos([], { todos: [{ id: '1', content: 'AC1 write it', status: 'in_progress' }, { id: '2', content: 'AC2 test it', status: 'pending' }] })
+  assert.deepEqual(list, [{ id: '1', content: 'AC1 write it', status: 'in_progress' }, { id: '2', content: 'AC2 test it', status: 'pending' }])
+  const next = mergeTodos(list, { merge: true, todos: [{ id: '1', status: 'completed' }, { id: '2', status: 'cancelled' }, { id: '3', content: 'AC2 again', status: 'in_progress' }, null] })
+  assert.deepEqual(next, [{ id: '1', content: 'AC1 write it', status: 'completed' }, { id: '3', content: 'AC2 again', status: 'in_progress' }])
+  for (const read of [undefined, {}, { merge: true }, { todos: 'x' }]) assert.equal(mergeTodos(next, read), next)
+  assert.deepEqual(mergeTodos(next, { todos: [{ content: 'only this', status: 'pending' }] }), [{ content: 'only this', status: 'pending' }])
+})
+
+test('todoItem: the criterion, test case or Done-when line a todo names', () => {
+  const of = (content, id) => todoItem({ content, id })
+  assert.deepEqual([of('AC1 write the file'), of('ac2: test'), of('Run AC1#2 on a phone'), of('T1.3 commit'), of('AC10 last'), of('write it', 'AC4')], ['AC1', 'AC2', 'AC1#2', 'T1.3', 'AC10', 'AC4'])
+  for (const none of [of('read the code'), of('MAC1 address'), of('T1 task'), todoItem(undefined)]) assert.equal(none, undefined)
 })

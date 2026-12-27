@@ -3,12 +3,12 @@
 
 Usage: repair-loops.py --since YYYY-MM-DD [--home ~/.ardhan] [--worst 10]
 
-Per side (client repos vs agent-ardhan, and client runs split bug-like / feature by goal keywords):
+Per side (client repos vs ardhan, and client runs split bug-like / feature by goal keywords):
 runs, READY in round 1, mean rounds, runs with >= 3 rounds, runs where an item came back after a repair,
 debugger steps, and open items by kind (ac:, cross:, check:, review:, test:, ...). Then the worst client runs.
 
 Caveats: `len(history)` also counts no-op re-checks, re-reviews and rounds after a resume, so a high count is
-not proof of a repair loop: read ~/.ardhan/logs/<RUN>.log for the worst runs, and `git log -S` in agent-ardhan for a
+not proof of a repair loop: read ~/.ardhan/logs/<RUN>.log for the worst runs, and `git log -S` in ardhan for a
 fix that already landed. The bug / feature split is a keyword guess on the goal text: label it as rough.
 """
 import argparse, collections, datetime, glob, json, os, re
@@ -43,7 +43,7 @@ for f in glob.glob(os.path.join(a.home, 'runs', '*.json')):
         seen |= cur
     repo = os.path.basename(d.get('repo', '').rstrip('/'))
     rows.append(dict(
-        id=d['id'], repo=repo, self=repo == 'agent-ardhan', bug=bool(BUG.search(d.get('goal', '')[:300])),
+        id=d['id'], repo=repo, self=repo in ('ardhan', 'agent-ardhan'), bug=bool(BUG.search(d.get('goal', '')[:300])),
         rounds=len(h), repeats=repeats,
         kinds=collections.Counter(kind(t) for r in h for t in (r.get('items') or [])),
         dbg=sum(1 for s in d.get('steps', []) if (s.get('key') or '').startswith('debugger')),
@@ -68,7 +68,7 @@ client = [r for r in rows if not r['self']]
 summ(client, 'client all')
 summ([r for r in client if r['bug']], 'client bug-like (rough)')
 summ([r for r in client if not r['bug']], 'client feature (rough)')
-summ([r for r in rows if r['self']], 'agent-ardhan')
+summ([r for r in rows if r['self']], 'ardhan')
 print('\nworst client runs (read their logs before naming a lever):')
 for r in sorted(client, key=lambda r: -r['rounds'])[:a.worst]:
     print(r['id'], r['repo'], 'bug' if r['bug'] else 'feat', 'rounds', r['rounds'], 'repeats', r['repeats'],

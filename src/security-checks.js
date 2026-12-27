@@ -435,6 +435,17 @@ export async function depRule({ run, cwd, base, added, lookup, files: only }) {
 
 // ---------------------------------------------------------------- the push guard
 
+/** The commits HEAD of `cwd` has and the remote does not → [{commit, message, diff}]; throws when they cannot be read. */
+export async function outgoingLog(run, cwd, exclude = []) {
+  const read = (merges) => gitText(run, cwd, 'log', ['-p', '--root', ...DIFF_FLAGS, `--diff-merges=${merges}`, '--format=%x01commit %H%n%B%x01end', 'HEAD', '--not', '--remotes=origin', ...exclude.filter(Boolean)])
+  // git before 2.36 cannot show what a resolution added: the whole first-parent diff of a merge is read instead
+  const log = await read('remerge').catch((e) => { if (!/diff-merges/.test(e.message)) throw e; return read('first-parent') })
+  return log.split(/^\x01commit /m).slice(1).map((chunk) => {
+    const end = chunk.indexOf('\x01end')
+    return { commit: chunk.slice(0, 10), message: chunk.slice(0, end), diff: chunk.slice(end) }
+  })
+}
+
 /**
  * Why HEAD of `cwd` may not be pushed, or null. Every commit the remote does not have is read, its message and each line it adds:
  * a secret that a later commit removed would still reach the forge. A merge is read as what its resolution adds. Commits that
@@ -443,22 +454,18 @@ export async function depRule({ run, cwd, base, added, lookup, files: only }) {
  * shortcut: "on the remote" is its remote-tracking refs, which a local `git update-ref` can fake; ask the remote if that matters.
  */
 export async function pushBlocker(run, cwd, exclude = [], repo) {
-  const read = (merges) => gitText(run, cwd, 'log', ['-p', '--root', ...DIFF_FLAGS, `--diff-merges=${merges}`, '--format=%x01commit %H%n%B%x01end', 'HEAD', '--not', '--remotes=origin', ...exclude.filter(Boolean)])
   let log
   try {
-    // git before 2.36 cannot show what a resolution added: the whole first-parent diff of a merge is read instead
-    log = await read('remerge').catch((e) => { if (!/diff-merges/.test(e.message)) throw e; return read('first-parent') })
+    log = await outgoingLog(run, cwd, exclude)
   } catch (e) {
     return `not pushed: the outgoing commits could not be scanned (${clean(e?.message ?? e).slice(0, 200)})`
   }
   const allow = homePushAllow(repo)
   const found = []
   let clearable = false
-  for (const chunk of log.split(/^\x01commit /m).slice(1)) {
-    const commit = chunk.slice(0, 10)
-    const end = chunk.indexOf('\x01end')
-    if (KEY_PREFIX.test(chunk.slice(0, end))) found.push(`${commit} (its message)`)
-    for (const [file, lines] of Object.entries(parseDiff(chunk.slice(end), { all: true }))) {
+  for (const { commit, message, diff } of log) {
+    if (KEY_PREFIX.test(message)) found.push(`${commit} (its message)`)
+    for (const [file, lines] of Object.entries(parseDiff(diff, { all: true }))) {
       if (TEST_FILE.test(file)) continue
       const binary = lines.some((l) => l.text.includes('\0')) // key prefixes only
       for (const h of secretLines(file, lines, binary || undefined)) {

@@ -99,6 +99,8 @@ flowchart LR
   "needs the main chat". The engine merges its manifest into `<proof>/manifest.json` and runs the proof report, so `mr-section.md`
   exists with no manual step. A `fail` case becomes a `test:<AC>:<n>` repair item and marks that criterion failed; `not-run` makes
   no item. A tester that gives no usable answer after one retry has every case recorded `not-run` with the reason, and the run waits on the main chat (below). The UI and UX reviewers start after the tester answers. A team task, or a spec with no cases, starts no tester.
+  A case that names several criteria (`AC5, AC7`, `AC5–AC7`) is written under the first one, with `(also proves AC7)` in its expected text. Any other
+  bullet in the section that is not a full case is refused at plan time, for a planner's spec and a `--spec-file` alike, so no case is skipped unseen.
   Later rounds re-run failed cases; a passed UI-surface case (surface names ui, browser, screen, page or mobile) re-runs when the repair
   changed any code file, any other passed case when it changed a non-UI code file. When every item the repair worked on is
   `ac:<AC>` or `test:<AC>:<n>` for an AC of the spec, such a case re-runs only if its AC is also among those items. Any other item,
@@ -637,10 +639,15 @@ notification with the undo command.
 
 Rules a self-fix cannot get around:
 
-- It may not change `src/approval.js`, `src/hook.js`, `src/self.js`, their tests or `package.json`, may not delete,
+- It may not change `src/approval.js`, `src/hook.js`, `src/self.js`, `src/private.js`, `src/security-checks.js`, their tests or `package.json`, may not delete,
   skip or reduce tests, and the full suite must pass. A diff that breaks a rule is not landed.
 - Fast-forward only, never a force push. If the default branch moved during the run, nothing lands and a later run
   tries again. One self-fix at a time, at most 3 landed per day; an issue that failed twice is dropped.
+- Its origin may be public, so nothing leaves before it lands: no draft branch, no MR. The issue is redacted before an agent reads it and
+  names no run. Before the push every outgoing commit is searched (message, author address, paths and added lines, test files too) for the
+  names in `~/.ardhan/private/terms.txt`, the projects and tickets of your run records, home paths, tokens and secrets. One hit, a binary
+  file or a commit that cannot be read, and nothing is pushed. Without a usable `terms.txt` no self-fix starts. It finds listed names and known
+  shapes: a client described in other words, or a one-word project name that is not in `terms.txt`, is not found.
 - A self-fix run files no lessons about Ardhan, so it never feeds itself. The host hook refuses `ardhan self-fix`
   from a chat agent.
 
@@ -725,11 +732,23 @@ The Hermes plugin also adds a read-only **Ardhan** tab to the Hermes dashboard (
 `ardhan board --json` and shows what needs you, what runs and what finished.
 
 ```bash
-ardhan ui            # http://127.0.0.1:7311/ ; --port N to change it
+ardhan ui            # http://127.0.0.1:7311/ ; --port N to change it; /office for the animated office
 ardhan board --json  # the same data as JSON
 ```
 
-The page refreshes every 3 s. It listens on `127.0.0.1` only, answers `GET /`, `GET /api/board` and `GET /proof/<run>/<file>`
+**The office** (`/office`, linked from the board) shows the same data as a bookstore office with one animal per kind of work:
+
+- **Crew cards.** One per running worker: run, step, model, the current action with its file, and the criterion, Done-when line or
+  real-test case it works on. Only a coworker with recorded work moves; the others sit still and read "idle".
+- **Checklist.** `claimed` is what the worker says in its own todo list; `proved` comes only from a review's verdict. The current item is
+  as exact as the worker keeps that list.
+- **Live log.** The last 30 actions of a running worker, kept in its run record (`agents[].log`) and dropped when it ends. File tools keep
+  their path and a shell command only its program, as on the board. A test command also names the test files it runs, when they exist in the worktree. The filter runs
+  before the log is stored, so no command text or search query gets into it.
+- **Settings.** Shown only: each role's model now, the next cross-check's model and why, each project's `maxRounds`, `crossCheck` and
+  `lessons` (`GET /api/settings`). Names, animals, scarves and the light are looks, saved in the browser.
+
+The pages refresh every 3 s. The server listens on `127.0.0.1` only, answers `GET /`, `GET /office` and its five images, `GET /api/board`, `GET /api/settings` and `GET /proof/<run>/<file>`
 and nothing else (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
 `/proof/` serves only images (`.png .jpg .jpeg .gif .webp`) and a run's root `index.html`, from the real
 `<ARDHAN_HOME>/proof/<run>/`; anything else (a `..` or `%2e%2e` segment, an encoded `%2F`, a symlink pointing out or a symlinked run folder, an absolute path, a
@@ -737,7 +756,7 @@ non-image file, a bad run id) is a 404 that does not name the path. A run's `ind
 `Content-Security-Policy`: sandboxed (an opaque origin, no access to `/api/board`), the report's one script by hash, no network. The page adds `img-src 'self'` to its
 `Content-Security-Policy` (still `default-src 'none'`) so it can show those screenshots. It needs no build step and loads
 nothing from the network. Beyond titles, labels and status lines it shows exactly planner questions, the MR description,
-review drafts, finding titles, acceptance-criteria text and real-test screenshots, on this local board only, and never prompts,
+review drafts, finding titles, the text of acceptance criteria, Done-when lines and real-test cases, and real-test screenshots, on this local board only, and never prompts,
 the rest of the spec or agent output. If the port is taken it says so and exits 1. `ardhan board --json` prints only `needsYou`, `running` and `recent`: the Hermes dashboard forwards
 that JSON whole, so `runs[]`, which holds the questions, MR description and drafts, is served only by this page's `/api/board`, and
 it is the one that reads drafts and uploads from disk.
@@ -750,8 +769,8 @@ automatic check runs on DSH's `agent/turn-stopping` event, the agent gets an `ar
 tab shows the run, and state lives in `~/.dsh/ardhan`.
 
 ```bash
-git clone https://github.com/hanifhadyan/ardhan.git agent-ardhan
-cd agent-ardhan
+git clone https://github.com/hanifhadyan/ardhan.git
+cd ardhan
 node install.mjs              # adds the plugin to your dsh "web" profile and links the global skill
 node install.mjs --sync-models   # also allow Ardhan's role models for subagents
 node install.mjs --rtk           # also install RTK if missing (winget / brew)

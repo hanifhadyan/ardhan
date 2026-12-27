@@ -892,6 +892,14 @@ test('later rounds: after a repair of ac: items only, a passed case of another A
   assert.equal(out.tester.cases['AC2#1'].head, out.tester.head)
 })
 
+test('later rounds: a case that also proves another AC runs again after a repair of that AC', async () => {
+  const t = await later(bump, { spec: SPEC2.replace('expected: prints 2', 'expected: prints 2 (also proves AC2)'), answer: two(['AC2']) })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual(keysOf(t, 1), ['AC1#1', 'AC2#1', 'AC2#2'])
+  assert.deepEqual(unchanged(out), ['AC1#2'])
+})
+
 test('later rounds: a case kept by its AC link is run on that repair\'s code when a later docs-only round links its AC', async () => {
   const t = await later((a, n) => (n === 1 ? bump(a) : put(a.cwd, { 'docs/a.md': 'changed\n' })), {
     spec: SPEC2,

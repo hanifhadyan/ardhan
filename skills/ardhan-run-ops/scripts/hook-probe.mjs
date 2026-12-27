@@ -1,5 +1,5 @@
 // Probe the Ardhan host hook with a table of commands.
-// Usage: copy into a repo root (run worktree or ~/agent-ardhan main), `node hook-probe.mjs`, then delete it.
+// Usage: copy into a repo root (run worktree or ~/ardhan main), `node hook-probe.mjs`, then delete it.
 // Run it on both trees and compare. guardedCommand takes a hook payload, not a bare string.
 import { guardedCommand } from './src/hook.js';
 

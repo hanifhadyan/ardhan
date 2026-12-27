@@ -52,7 +52,7 @@ Recipes for the user's client projects (database containers, seeded logins, buil
 client-specific, so they live in the local `ardhan-projects` skill on each device, not in this repo. Load it when
 a run touches one of those projects.
 
-## agent-ardhan CLI commands (a new or changed `ardhan <verb>`)
+## ardhan CLI commands (a new or changed `ardhan <verb>`)
 
 No app to start: the command is the product. Run it from the run worktree (`node <worktree>/bin/ardhan.mjs <verb> <RUN>
 --host hermes`), against the run's own id, but with `ARDHAN_HOME=<scratch>/home` holding a copy of
@@ -62,7 +62,7 @@ a test in the shared folder overwrites their report while they overwrite yours. 
 chat's files in `~/.ardhan/proof/<RUN>`; copy its real inputs (screenshots, recordings) into your scratch instead.
 The scratch home needs only `runs/` (or the run records used), `projects/` and `config.json` with `orca` and `notify`
 removed. Never `cp -r ~/.ardhan` (a planner spec may say so): it copies every worktree. A repo whose recent merged
-MRs have no reviewers (agent-ardhan) makes ship-preview print `Reviewer: none found`; that is the correct result, not
+MRs have no reviewers (ardhan) makes ship-preview print `Reviewer: none found`; that is the correct result, not
 a failed `Reviewer: <login>` check.
 
 1. Build real inputs, not fixtures: browser screenshots of a real site via CDP `Page.captureScreenshot` (or
@@ -115,7 +115,7 @@ a failed `Reviewer: <login>` check.
    `engine.publish`/`shipPreview`/`ship`/`cleanFinished` on a seeded record; `ship-preview`/`proof-report` via its CLI. The
    CLI `ship` is hook-guarded, so drive ship through the engine and say so. A driver that did all of this:
    scratch `rt29/driver.mjs` + `stub.mjs` (may be pruned).
-   The installed `~/agent-ardhan` (main) runs the OLD ship flow. For a run that changes ship, ship it with the new code:
+   The installed `~/ardhan` (main) runs the OLD ship flow. For a run that changes ship, ship it with the new code:
    after the scratch-home real test, run `node <wt>/bin/ardhan.mjs ship-preview <RUN>` once more against the real home
    (a preview id lives in the `ARDHAN_HOME` that made it, so a scratch preview cannot back the real ship), show it, and
    on the user's yes run `node <wt>/bin/ardhan.mjs ship <RUN> --head <sha> --preview <id> --host hermes`. This ships the
@@ -142,7 +142,7 @@ a failed `Reviewer: <login>` check.
    `ARDHAN_HOME=<home> node <wt>/bin/ardhan.mjs run --host hermes --repo <repo> --spec-file <spec> "<title>"`: with no
    open question it auto-starts, so no approve is needed. Set the scratch home per command (`ARDHAN_HOME=<home> node …`),
    never `export` it: the terminal keeps exported vars, and a later real `resume` then answers "no run <RUN>". Create the scratch worktree with an ABSOLUTE path
-   (`git -C ~/agent-ardhan worktree add --detach <abs>/wt <sha>`); a relative path lands inside ~/agent-ardhan.
+   (`git -C ~/ardhan worktree add --detach <abs>/wt <sha>`); a relative path lands inside ~/ardhan.
    (a hand-written `--spec-file` keeps the planner out). When every tester case comes back not-run ("matches none"),
    capture the tester's manifest before the engine deletes the try folder: in the scratch `wt` only, write
    `{manifest, asked}` to a file just before the throw, rerun one case. Fake testers in unit tests always write the
@@ -166,7 +166,7 @@ a failed `Reviewer: <login>` check.
    Empty stdout means allowed. Use a fresh session id per case (no message vs after a message) and include a mixed
    command (allowed verb `&&` a wrapped guarded verb) that must still block.
 
-## agent-ardhan whole-codebase audit (`ardhan audit`)
+## ardhan whole-codebase audit (`ardhan audit`)
 
 The tester cannot run it (no Claude login or plugin in its home), so the main chat does, on a tiny repo with a known
 answer. A real client repo costs far more and has no known answer to check the report against.
@@ -186,7 +186,7 @@ answer. A real client repo costs far more and has no known answer to check the r
 6. A blocked start: read `$S/home/logs/<RUN>.log` before blaming the code; the cause can be the test setup.
    Token totals come from the run record.
 
-## agent-ardhan Orca integration (`src/orca.js`, `src/tracker-orca.js`)
+## ardhan Orca integration (`src/orca.js`, `src/tracker-orca.js`)
 
 No screen of Ardhan's own changes: the live Orca app is the product. Drive the run worktree's code against it.
 
@@ -199,7 +199,7 @@ No screen of Ardhan's own changes: the live Orca app is the product. Drive the r
 3. The live engine has usually already linked the real run (`run.orca.parent`, `run.orca.mr` stored), so a hook on a
    plain copy makes 0 calls and proves only idempotence. Delete those fields in the copy to see the real link calls,
    then call the hook a second time to show 0 calls.
-4. For tasks, tickets and close: `git -C ~/agent-ardhan worktree add --detach <scratch>/wt-run origin/main` (and
+4. For tasks, tickets and close: `git -C ~/ardhan worktree add --detach <scratch>/wt-run origin/main` (and
    `wt-t1`); a repo with visibility `show` makes Orca list them within seconds. Give a fake run a plane ticket URL,
    a blocked task, then flip it to merged (one card rewrite), create a real tab (`orca-ide terminal create ... --command
    'sleep 600'`), call `hook.close`, and count tabs before and after with `terminal list`.
@@ -238,7 +238,7 @@ No screen of Ardhan's own changes: the live Orca app is the product. Drive the r
 8. Clean up: `git worktree remove --force` both scratch worktrees, `worktree prune`, and confirm their rows are gone
    from `worktree ps`. Say which paths stayed unit-only (GitLab MR/issue links, the engine's own `removeWorktree`).
 
-## agent-ardhan MR description changes (`src/forge.js` draft and final bodies)
+## ardhan MR description changes (`src/forge.js` draft and final bodies)
 
 A run that changes Ardhan itself runs on the installed code, so its own draft MR, chats and READY line show the OLD
 behaviour. Never judge the new format from the run's own PR; render it with the run worktree's modules.
@@ -262,11 +262,11 @@ behaviour. Never judge the new format from the run's own PR; render it with the 
    recent-reviewer query) and pass every other argv to the real `gh`: a stub that fails everything makes ship-preview
    stop at the description read before the lookup runs, which proves nothing.
 
-## agent-ardhan agent supervision (`streamRun` stall/timeout in `src/cli-agents.js`, process tree in `src/proc.js`)
+## ardhan agent supervision (`streamRun` stall/timeout in `src/cli-agents.js`, process tree in `src/proc.js`)
 
 The product is how a real agent process tree is watched and killed, so test it with real processes, before and after.
 
-1. `git -C ~/agent-ardhan worktree add --detach <scratch>/wt-base origin/<base branch>` (the spec's `Base:`, which may
+1. `git -C ~/ardhan worktree add --detach <scratch>/wt-base origin/<base branch>` (the spec's `Base:`, which may
    be another open PR's branch, not main) and `<scratch>/wt-suite <run head>`. Never run the suite or edit in the run
    worktree.
 2. `templates/streamrun-realtest.mjs <run wt> <base wt> <suite wt>` imports `streamRun` from both trees and prints one
@@ -282,7 +282,7 @@ The product is how a real agent process tree is watched and killed, so test it w
 5. Clean up: remove both scratch worktrees, `worktree prune`, and list processes whose cwd is the run worktree or the
    scratch dir. The needs-you chat, its Orca shells and LSP servers live there too: they are not leftovers.
 
-## agent-ardhan skill or docs text that names CLI commands (Orca steps, real-test steps)
+## ardhan skill or docs text that names CLI commands (Orca steps, real-test steps)
 
 A docs-only run has no app of its own, but the text is a procedure: follow it literally, once, against the live tool.
 
@@ -301,7 +301,7 @@ A docs-only run has no app of its own, but the text is a procedure: follow it li
 6. Screenshots of a throwaway page are not product proof: give their path in the report and do not upload them to the
    PR unless the user asks.
 
-## agent-ardhan MR review logic (`src/review.js`, `src/forge.js`)
+## ardhan MR review logic (`src/review.js`, `src/forge.js`)
 
 A change to the reviewer brief, result merging or rendering has no app to start. Test it on real saved reviews instead:
 

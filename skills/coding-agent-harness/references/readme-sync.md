@@ -1,4 +1,4 @@
-# Syncing agent-ardhan's docs with the code
+# Syncing ardhan's docs with the code
 
 Use when asked to "update the README to match the repo" or to change how Ardhan is described.
 

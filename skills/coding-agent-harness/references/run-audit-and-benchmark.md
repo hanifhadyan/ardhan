@@ -15,7 +15,7 @@ Numbers that answered the question:
 - Time: per role `agents[].endedAt - startedAt` (median, p90, sum of hours); per check `history[].results[].ms`; waits `execStartedAt - createdAt` (approval) and `ship.at - ready.at`.
 - Tokens: `ardhan usage`, then `references/token-usage.md`.
 - Lessons: `~/.ardhan/lessons/<repo>-<hash>.json`. Read `hits` on every lesson: all 1 at the 30 cap means the dedupe is not merging rewordings, and "top 5 by hits" is really the newest 5. Read `_ardhan-self.json`: an issue with `fix.landedAt` whose `runs[]` keeps growing after that date is a self-fix that did not hold.
-- Where the effort went: share of runs on `agent-ardhan` itself against client repos.
+- Where the effort went: share of runs on `ardhan` itself against client repos.
 
 Then read the code that explains each number before recommending anything (`src/lessons.js` dedupe, `retroPrompt` and `plannerBrief` in `src/briefs.js`, `nextIssue` in `src/self.js`, `buildCommand` and the spawn env in `src/cli-agents.js`, `levelOf` in `src/checks.js`). Check `git log` for a fix that landed after the last bad date before calling something open.
 

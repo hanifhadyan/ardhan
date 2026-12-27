@@ -4,9 +4,10 @@
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { learnCommand, nodeRunner } from './proc.js'
-import { SKIP_SAVE, Store } from './store.js'
+import { mergeTodos, SKIP_SAVE, Store, todoItem } from './store.js'
+import { doingOf, rootsOf } from './board.js'
 import { Engine } from './engine.js'
 import { takeLock, releaseLock } from './lock.js'
 import { resolveRoles } from './models.js'
@@ -134,16 +135,13 @@ export function quotaUsage({ run, exe, timeoutMs = 15_000 }) {
   }
 }
 
-/** `Bash npm test`, `Edit src/a.js`: what one stream line says the agent starts doing; null for any other line. */
-export function activityOf(line) {
+/** The tool call one stream line starts, as `{ name, input }`; null for any other line. */
+export function toolOf(line) {
   const s = String(line)
   if (!s.includes('tool_use') && !s.includes('item.started')) return null // most lines are text deltas: skip the parse
   let e
   try { e = JSON.parse(s) } catch { return null }
-  const show = (name, input = {}) => {
-    const target = input.file_path ?? input.path ?? input.command ?? input.pattern ?? input.query ?? ''
-    return `${name} ${String(target).split('\n')[0].slice(0, 120)}`.trim()
-  }
+  const show = (name, input) => ({ name, input: input ?? {} })
   if (e?.type === 'tool_use') return show(e.name, e.input) // Hermes
   if (e?.type === 'assistant') { // Claude: the last tool_use block of the message
     const b = Array.isArray(e.message?.content) ? e.message.content.findLast((x) => x?.type === 'tool_use') : null
@@ -155,6 +153,62 @@ export function activityOf(line) {
     if (i.type === 'file_change') return show('Edit', { path: i.changes?.[0]?.path })
   }
   return null
+}
+
+/** `Bash npm test`, `Edit src/a.js`: a tool call as one line. */
+function activityText({ name, input }) {
+  const target = input.file_path ?? input.path ?? input.command ?? input.pattern ?? input.query ?? ''
+  return `${name} ${String(target).split('\n')[0].slice(0, 120)}`.trim()
+}
+/** What one stream line says the agent starts doing; null for any other line. */
+export function activityOf(line) {
+  const tool = toolOf(line)
+  return tool && activityText(tool)
+}
+
+const TEST_FILE = /(?:^|\/)(?:test_[\w-]+\.py|[\w.-]+(?:[._-](?:test|spec)\.[cm]?[jt]sx?|_test\.(?:py|go)))$/i
+const TEST_RUNNER = /^(?:--test|test(?::[\w-]+)?|vitest|jest|mocha|ava|pytest|playwright)$/
+/**
+ * The test files a command runs, as `test/a.test.js` or `test/a.test.js +2`; '' when it runs none. A command can hold a secret, so a word
+ * of it leaves only when it names a test file that exists inside one of the worktrees (`roots`).
+ */
+export function testFilesOf(command, roots) {
+  const found = new Set()
+  for (const root of roots) {
+    let cwd = root
+    for (const part of String(command ?? '').split(/&&|\|\||[;|\n]/)) {
+      const words = part.trim().split(/[\s"'=]+/).filter(Boolean)
+      if (words[0] === 'cd' && words[1]) { cwd = resolve(cwd, words[1]); continue }
+      if (words[0] === 'git' || !words.some((x) => TEST_RUNNER.test(x))) continue
+      for (const x of words.filter((x) => TEST_FILE.test(x.replaceAll('\\', '/')))) {
+        const rel = relative(root, resolve(cwd, x))
+        if (!rel.startsWith('..') && !isAbsolute(rel) && existsSync(join(root, rel))) found.add(rel.split(sep).join('/'))
+      }
+    }
+    if (found.size) break
+  }
+  const [first, ...more] = found
+  return first ? `${first}${more.length ? ` +${more.length}` : ''}` : ''
+}
+
+const TODO_TOOL = /^(?:todo_list|todo_write|TodoWrite)$/
+const TOOL_LOOKUP = /^tool_(?:search|describe)$/ // Hermes loading a tool: no work to show
+const LOG_MAX = 30
+/** Add the tool calls of an agent to its record: a todo call updates `todos`, any other one is a line of `log` (`{ at, verb, target, item? }`), safe to show as it is. */
+function logTools(r, a, calls) {
+  const roots = rootsOf(r, a)
+  const log = a.log ?? []
+  for (const { at, tool } of calls) {
+    if (TODO_TOOL.test(tool.name)) { a.todos = mergeTodos(a.todos, tool.input); continue }
+    if (TOOL_LOOKUP.test(tool.name)) continue
+    const test = tool.input.command && testFilesOf(tool.input.command, roots)
+    const doing = test ? { verb: 'testing', target: test } : doingOf(activityText(tool), roots)
+    const item = todoItem((a.todos ?? []).find((t) => t.status === 'in_progress' && todoItem(t)))
+    const last = log.at(-1)
+    if (last?.verb === doing.verb && last.target === doing.target && last.item === item) continue // the same thing again
+    log.push({ at, ...doing, ...(item && { item }) })
+  }
+  if (log.length) a.log = log.slice(-LOG_MAX)
 }
 
 /**
@@ -186,12 +240,12 @@ export function usageOf(line) {
 }
 
 /**
- * Engine `onAgentLine`: keeps each agent's `activity` and `liveTokens` (what its stream has used so far) current. One store write
+ * Engine `onAgentLine`: keeps each agent's `activity`, `log`, `todos` and `liveTokens` (what its stream has used so far) current. One store write
  * per second per agent at most; what comes inside that second is written when the second ends (the newest activity wins, the
  * tokens are the sum so far). `liveTokens` is never written once the agent has its final `tokens` or is not `running`. Never throws.
  */
 export function agentActivityWriter(store) {
-  const state = new Map() // `${runId} ${agentId}` → { at, text, timer, claude: Map(message id → tokens), codex, hermes, dirty }
+  const state = new Map() // `${runId} ${agentId}` → { at, text, calls: [{at, tool}], timer, claude: Map(message id → tokens), codex, hermes, dirty }
   // The tokens the stream has shown so far, summed over its sources; null when it showed none.
   const sumOf = (s) => {
     const parts = [...(s.claude?.values() ?? []), ...(s.codex ? [s.codex] : []), ...(s.hermes ? [s.hermes] : [])]
@@ -205,23 +259,25 @@ export function agentActivityWriter(store) {
     s.at = Date.now()
     const live = s.dirty ? sumOf(s) : null
     s.dirty = false
+    const calls = s.calls.splice(0)
     try {
       store.update(runId, (r) => {
         const a = r.agents.find((x) => x.id === agentId)
         if (!a || a.tokens || a.status !== 'running') return SKIP_SAVE // an agent that ended is not rewritten: no activity, no `updatedAt`
         if (s.text) a.activity = s.text
+        logTools(r, a, calls)
         if (live) a.liveTokens = { ...live, at: Date.now() }
       })
     } catch { /* a display aid never breaks a run */ }
   }
   const onLine = (runId, agentId, line) => {
-    const text = activityOf(line)
+    const tool = toolOf(line)
     const u = usageOf(line)
-    if (!text && !u) return
+    if (!tool && !u) return
     const k = `${runId} ${agentId}`
-    const s = state.get(k) ?? { at: 0 }
+    const s = state.get(k) ?? { at: 0, calls: [] }
     state.set(k, s)
-    if (text) s.text = text
+    if (tool) { s.text = activityText(tool); s.calls.push({ at: Date.now(), tool }) }
     if (u) {
       if (u.by === 'claude') (s.claude ??= new Map()).set(u.id, u.t)
       else if (u.by === 'codex') s.codex = Object.fromEntries(Object.keys(u.t).map((f) => [f, (s.codex?.[f] ?? 0) + u.t[f]]))

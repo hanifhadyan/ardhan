@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Outcome audit over Ardhan run records: client repos vs agent-ardhan, before vs after a split date.
+"""Outcome audit over Ardhan run records: client repos vs ardhan, before vs after a split date.
 
-Usage: run-outcomes.py --split YYYY-MM-DD [--home ~/.ardhan] [--self agent-ardhan]
+Usage: run-outcomes.py --split YYYY-MM-DD [--home ~/.ardhan] [--self ardhan]
 
 Rules (see the coding-agent-harness skill, references/improving-ardhan.md):
 - build runs only; goals starting "Review !" or "Resolve the conflicts" are counted apart
@@ -14,7 +14,7 @@ import argparse, collections, datetime, glob, json, os, statistics
 ap = argparse.ArgumentParser()
 ap.add_argument('--split', required=True, help='YYYY-MM-DD; runs created on or before this day are "before"')
 ap.add_argument('--home', default=os.path.expanduser('~/.ardhan'))
-ap.add_argument('--self', default='agent-ardhan', help='repo folder name of Ardhan itself')
+ap.add_argument('--self', default='ardhan', help='repo folder name of Ardhan itself')
 a = ap.parse_args()
 split = datetime.datetime.strptime(a.split, '%Y-%m-%d').date()
 
@@ -53,7 +53,7 @@ print(f'{len(rows)} records, {day(min(c))} to {day(max(c))}, split after {split}
 for side in ('client', 'self'):
     for half, keep in (('before', lambda d: day(d['createdAt']) <= split), ('after', lambda d: day(d['createdAt']) > split)):
         grp = [d for d in rows if isinstance(d.get('createdAt'), (int, float)) and keep(d)
-               and ((repo(d) == a.self) == (side == 'self'))]
+               and ((repo(d) in (a.self, 'agent-ardhan')) == (side == 'self'))]
         b = [d for d in grp if kind(d) == 'build']
         sc = [d for d in b if cls(d) == 'shipped']
         tok = sum(map(new, b)) / 1e6

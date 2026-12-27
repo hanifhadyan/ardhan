@@ -21,7 +21,7 @@ Use when the user asks which skills, agents or outside workflow kits (for exampl
 
 ## Token-usage audit ("review our token usage", "what can we optimize")
 
-1. `node ~/agent-ardhan/bin/ardhan.mjs usage --host hermes` for totals by project, role and model and the repair share. "New" tokens = input minus cache reads plus output; cache reads are cheap, report them apart.
+1. `node ~/ardhan/bin/ardhan.mjs usage --host hermes` for totals by project, role and model and the repair share. "New" tokens = input minus cache reads plus output; cache reads are cheap, report them apart.
 2. Then one Python pass over `~/.ardhan/runs/*.json` (each agent's `tokens`), in this order:
    - Separate build runs from MR reviews and resolves (id contains `-review-` / `-resolve-`).
    - Split the period where the code changed (check `git log` dates): early runs predate fixes and inflate the averages. Report per-run new tokens and role shares per period, and use the recent period as the baseline.

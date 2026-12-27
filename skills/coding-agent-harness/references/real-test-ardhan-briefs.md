@@ -63,6 +63,16 @@ No app is needed: call the module functions from the run worktree's `src` in one
 4. Interactive proof: open `file:///<dir>/index.html` in the browser tool, click a `[data-at="1.5"]` button, then read `video.currentTime`, which button has `aria-current`, and `video.textTracks` (mode `showing`, cue count). That is the evidence that the page works, beyond the string checks.
 5. What the render-level call cannot show (the engine dropping a recording with a run-log note while carrying the tester's manifest) is covered by `test/tester.test.mjs`. Name those tests in the report instead of claiming a real test for it.
 
+## What the board records while an agent works (activity, log, todo progress)
+
+One real agent is enough; no full run needed (about a minute and under 100k tokens, mostly cached).
+
+1. Before writing the parser, print the real stream once: `hermes chat --query-file - --oneshot --format stream-json --ignore-rules --provider anthropic -m <haiku> -t file,terminal,todo --yolo` with a prompt that writes and updates a todo list. Tool names and argument shapes there decide the code, not the names in the brief.
+2. A scratch `.mjs` with a throwaway `ARDHAN_HOME` and a small git repo (two criteria in two files, local git identity) saves a run with one running implementer, then calls `cliAgentBackend({ host: 'hermes' })` with the real `implementerBrief` and `onLine` wired to `agentActivityWriter(store)`.
+3. Sample `board(store).runs[0].now[0]` twice a second and print each change (`AC1=doing | writing src/a.js`), then the stored log and todos. Compare the item with the file at each step: this shows a worker that updates its list late, which fake lines never do.
+4. Say which roles were not tried live (a tester follows a different brief).
+5. Check old records too: call `board()` on the real home without starting the server, and compare the record files' mtimes before and after.
+
 ## Agent process plumbing (stall CPU sampling, agent env, a brief line every role gets)
 
 Call the functions from the run worktree's `src` in one scratch `.mjs` and save JSON; no run needed.
