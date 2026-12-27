@@ -335,13 +335,13 @@ test('/api/board: plans carry the quota.json windows and their age, even when th
   })
 })
 
-// ---- the office page, its artwork and the settings it shows ----
+// ---- the artwork of the page and the settings it shows ----
 
-test('/office serves the page and only its own artwork; the board links to it', async () => {
+test('/office, where the page was first, still opens it; only its own artwork is served', async () => {
   await withServer(emptyStore(), async (port) => {
     const page = await get(port, { path: '/office' })
     assert.equal(page.status, 200)
-    assert.equal(page.body, readFileSync(new URL('../ui/office.html', import.meta.url), 'utf8'))
+    assert.equal(page.body, PAGE)
     assert.match(page.headers['content-security-policy'], /default-src 'none'.*connect-src 'self'/)
     for (const name of ['cast', 'day', 'rain', 'rail-day', 'rail-rain']) {
       const art = await get(port, { path: `/office/${name}.png` })
@@ -350,7 +350,6 @@ test('/office serves the page and only its own artwork; the board links to it', 
     for (const path of ['/office/', '/office.html', '/office/x.png', '/office/%2e%2e/index.html', '/office/cast.png/x']) assert.equal((await get(port, { path })).status, 404, path)
     assert.equal((await get(port, { path: '/api/settings', method: 'POST' })).status, 405)
   })
-  assert.match(PAGE, /<a href="\/office">/)
 })
 
 test('/api/settings: roles with their models, the cross-check choice and each project\'s rules; no path, no other setting', async () => {

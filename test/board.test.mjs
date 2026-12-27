@@ -889,3 +889,11 @@ test('now: a team task lists its Done-when lines, a tester its cases, a reviewer
   assert.deepEqual([review.items, review.log], [[], []])
   assert.ok(!JSON.stringify(b).includes(SECRET))
 })
+
+test('runs: an engine that is gone without ending its run is stopped, not working: no live row, no rate, and a resume to copy', () => {
+  const run = (executor) => ({ id: 'A-shop-7', goal: 'Fix the cart', repo: '/r/shop', stage: 'repair', createdAt: NOW - 9e5, updatedAt: NOW - 5e5, executor, steps: [{ key: 'repair', label: 'Repair', state: 'running', startedAt: NOW - 6e5 }], agents: [{ id: 'g1', role: 'repairer', model: 'claude-sonnet-5-5', status: 'running', startedAt: NOW - 6e5, liveTokens: 500 }] })
+  const of = (executor, alive) => board(storeWith([run(executor)]), { now: NOW, readers: alive ? { alive } : {} }).runs[0]
+  const dead = of({ pid: 42 }, (pid) => pid !== 42)
+  assert.deepEqual([dead.now, dead.usage?.rate ?? null, dead.wait.message], [[], null, 'Ardhan, resume Work 7 (A-shop-7).'])
+  for (const live of [of({ pid: 42 }, () => true), of({ pid: 42, endedAt: NOW }, () => false), of(undefined, () => false), of({ pid: 42 })]) assert.deepEqual([live.now.length, live.wait], [1, undefined])
+})

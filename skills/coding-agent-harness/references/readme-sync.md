@@ -15,7 +15,7 @@ Use when asked to "update the README to match the repo" or to change how Ardhan 
 2. Commands: `grep -nE "case '[a-z-]+'" bin/ardhan.mjs` lists every CLI verb; compare with the README `## Commands` table. Hidden aliases (`plan`, `ticket`, `go`, `_exec`, `self-fix`) stay out: tests refuse them.
 3. Slash verbs: check `hosts/hermes/ardhan/__init__.py` help text before writing `/ardhan <verb>`; else write the CLI form `ardhan <verb>`.
 4. Layout: `git ls-files | grep -v '^test/'` vs the reference `## Layout` table; take each file's purpose from its first comment lines (`grep -m3 -E '^\s*(//|#|\*|""")'`), not from guessing.
-5. UI claims: read labels from source constants (`ui/index.html` `COLS`, `TABS`; `src/board.js` `STAGE_OF`, `LANES`, `bandOf`), not from memory: column and tab names drift.
+5. UI claims: read labels from source constants (`ui/index.html` `TABS`, `BANDS`; `src/board.js` `STAGE_OF`, `LANES`, `bandOf`), not from memory: column and tab names drift.
 6. Tests: `npm test` (grep `^ℹ (tests|pass|fail)|^✖`) and `python3 -m unittest discover -s hosts/hermes -p 'test_*.py'`.
 7. Edit with `patch` per section (batch via execute_code). When removing a README section, grep the reference for each fact it held first and move what is missing (the automatic-check rules, the `clean` and `proof-report` details once lived only in README rows).
 

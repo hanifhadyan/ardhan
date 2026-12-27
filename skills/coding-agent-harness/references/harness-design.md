@@ -64,25 +64,18 @@ One Ardhan web page served by the core (`ardhan ui`, localhost, no Docker), also
 
 ### Changing the board (`ardhan ui`: `ui/index.html` + `src/board.js`)
 
-The user's look rules for the board:
-- A reviewer chip's icon is always a ring like the loading spinner, in the state's colour (green ring + ✓, red ring + ✕, grey empty ring waiting), one fixed size for every state, so a state change never resizes the pill.
-- A failed result is red the moment it is known; never green first and red later. This holds for every lane (Code, Cross, Security, UI, UX, Test): fix the class, not only the chip in the user's screenshot (each step carries `open`, its blocking count).
-- Acceptance-criteria boxes tick step by step as each answer lands, not all at once at the round's end.
-- Every dashboard icon is Lucide (shadcn's set, ISC, no attribution) inlined as SVG in `ui/index.html`; no text glyphs (✓ ✕ ↺ ⚠ 🖼). States go through `STATE_ICON` + `stateIcon(state)` (class `si s-<state>`, one place for shape, colour, spin) for chips, criteria meter, To-do, tasks and Timeline; in-text icons use `ico(name)`. Add a new state or icon there, never a local glyph map. Not Flaticon UIcons: the free plan needs attribution and ships a webfont, and the page may load nothing (`url()` and external src are banned by `test/ui-page.test.mjs`). Take real paths from raw.githubusercontent.com/lucide-icons/lucide/main/icons/<name>.svg, never draw them from memory.
-- Glyphs must read at 1x: a ✓/✕ in a monospace font below about 9px renders as a hairline. Use `font: 900 9px/1 system-ui, sans-serif` in a 13px ring inside the 18px chip.
+The page is the animated office; the column board was removed. Rules that still hold:
+- A failed result reads as failed the moment it is known, never passed first. Fix the class (every lane), not only the one in the user's screenshot.
+- Trace where a state comes from before touching CSS. States come from `src/board.js`; `history[]` items exist only once the whole review round is committed, so the engine writes a live result onto the step itself (`stepEnd(..., marks)`).
+- A step or agent that reads `running` in a record proves nothing: the engine may have died. `runEntry` checks the recorded pid through `readers.alive`.
+- Board state rules are tested in `test/board.test.mjs`, the page in `test/ui-page.test.mjs` (a fake DOM), the routes in `test/ui-server.test.mjs`. The fake DOM sees no layout: open the page in a browser with the real records and walk every run and tab.
+- To see a change live, restart `ardhan ui`: the page is re-read per request, but `board.js` loads at start. Runs already executing keep the old engine code.
 
-0. Pin down which element the user means before editing. The card has several check-like marks (chip ✓ icons, the criteria boxes, the To-do rows); "the check list/checkmark is not visible" was the chip ✓, not the criteria boxes. When their words fit more than one element, name the one you will change in the first line of the reply ("the ✓ inside the Code/Cross/Test pills"), or ask, instead of picking one silently.
-1. Trace where the state comes from before touching CSS. Chip states and criteria come from `src/board.js`; `history[]` items (`test:`, `ac:`, `cross:`) exist only once the whole review round is committed, so anything derived from them lags until every reviewer is done (a finished-but-failed tester showed green). To show a result live, have the engine write it onto the step itself, in the same store update that sets the step `done` (`engine.step(..., round, task, mark)` → `stepEnd(..., marks)`); a separate later write leaves a window where the step is done without its result. Prefer the committed verdict over live step marks once it exists.
-2. CSS pitfall: `.card > span { display: block }` beats a plain class rule like `.round { display: flex }` by specificity, so the chips render inline on the text baseline and a glyph-less icon (the spinner ring) shifts its chip. Scope layout rules as `.card > .x` (like `.pips`). Check alignment by measuring each chip's `getBoundingClientRect().y`, not by eye; a spinning icon's rect is the rotated box, so ignore its width.
-3. Eyeball recipe: a throwaway node server in the scratch dir that serves `ui/index.html` and a hand-made `/api/board` JSON (`{ at, runs: [{ id, name, column, stage, rounds: [{ round, chips }], criteria }] }`), one run per chip state; open it in the browser tool, set the viewport with `Emulation.setDeviceMetricsOverride` (deviceScaleFactor 2) and grab the card column with `Page.captureScreenshot` + `clip` at scale 3. Kill the server afterwards.
-4. `test/ui-page.test.mjs` pins CSS rules by regex: update those assertions with the new look and add one for the layout rule you fixed. Board state rules go in `test/board.test.mjs`; that the engine writes the step marks goes in `test/tester.test.mjs` (asserts on `out.steps`).
-5. To see it live: restart `ardhan ui` (the page is re-read per request, but `board.js` loads at start). Check its start time first (`ps -eo pid,lstart,args | grep 'ardhan.mjs ui'`): a server older than the `src/` edit serves the new CSS with the old state logic, which looks like "the fix did nothing". Runs already executing (`ardhan.mjs _exec <RUN>`, same check) keep the old engine code, so engine-written step fields only show on runs started after the change; say so up front rather than after the user reports it unchanged, and do not restart a live run just for display.
-
-### The animated office (`ui/office.html`) and live worker data
+### The animated office (`ui/index.html`) and live worker data
 
 Check that `src/host.js` has `logTools` first: without it the checkout records no log and no Hermes todo list.
 
-1. The office is a second view of `/api/board`, never a second control plane: GET routes only, answers and approvals stay in chat, settings shown before any change that saves them. A saving route is its own change (review, backup, atomic write, refuse on a changed file).
+1. The office is a view of `/api/board`, never a control plane: GET routes only, answers and approvals stay in chat, settings shown before any change that saves them. A saving route is its own change (review, backup, atomic write, refuse on a changed file).
 2. Movement means recorded work. Draw a coworker without a running agent still and marked idle; an idle animal that types tells the user something false.
 3. Record in `agentActivityWriter`, display through `nowRows`. Make a log line safe BEFORE it is stored (`safeActivity`; a word of a shell command leaves only when it names an existing test file inside a worktree), so no command text is kept at rest.
 4. Keep live history bounded and drop it when the agent ends (`bill` in `src/engine.js`, beside `liveTokens`): each board poll parses every run record, so per-agent history multiplies.
@@ -91,7 +84,7 @@ Check that `src/host.js` has `logTools` first: without it the checkout records n
 7. A worker's `completed` is a claim; only a review verdict makes a criterion proved. A worker can also update its list late, so the current item can lag: say so instead of presenting it as exact.
 8. Do not show pass or fail for a worker's own test command: a pipe hides the exit code.
 9. Keep cards in run and step order, and let only the speech bubble follow the newest action. Cards sorted by newest action jump while the user reads them.
-10. Real titles, questions and file names are untrusted: build nodes with text only, no `innerHTML`, as on the board. Serve artwork from a fixed name list.
+10. Real titles, questions and file names are untrusted: build nodes with text only, no `innerHTML`. Serve artwork from a fixed name list.
 11. The installed engine does the recording. A page started from a branch shows real runs but no log until that engine has the change, so tell the user this together with the start command.
 
 Proof: feed stream lines through the real `agentActivityWriter` into a store in a throwaway `ARDHAN_HOME`, start `startUi` on port 0 and drive the page with a browser; then one live agent (`references/real-test-ardhan-briefs.md`, "What the board records while an agent works").
