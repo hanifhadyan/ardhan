@@ -79,7 +79,7 @@ Big goals can be split into up to 6 tasks that run in parallel, each in its own 
 ## Watch your runs
 
 - **Run board:** `ardhan ui`. Your runs as an animated office: who works on what with a live log, what waits for you, and each
-  run's review, ship preview and token use. Read-only.
+  run's review, ship preview and token use. You can change each role's model there; approvals stay in the chat.
 - **Hermes dashboard:** the same data in an **Ardhan** tab.
 - **Phone:** set `notify` in `~/.ardhan/config.json` to get a Telegram message per stage, with buttons.
 

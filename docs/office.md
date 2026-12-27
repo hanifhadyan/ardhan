@@ -4,7 +4,7 @@ The office is the page of `ardhan ui` (`ui/index.html`), and the only one: it re
 
 ## Decisions
 
-1. It is a view of `/api/board`, not a control plane. It has no write route: approvals, answers and settings stay in the chat and the files.
+1. It is a view of `/api/board`, not a control plane. Its one write is which model a role uses, after a review of the change. Approvals and answers stay in the chat, the other settings in the files.
 2. Movement means recorded work. An idle coworker is still, and Vega walks only while a cross-check runs. A run whose engine is gone shows as stopped, never as work.
 3. A worker's claim and a proof never look the same. Only a review's verdict on a criterion shows as proved.
 4. The log is made safe before it is stored and lives only as long as the worker, because every poll of the board reads every run record.
@@ -19,7 +19,7 @@ The office is the page of `ardhan ui` (`ui/index.html`), and the only one: it re
 
 ## Later, each its own change
 
-1. Save settings from the page: show the change first, back up the file, write it atomically and refuse when it changed meanwhile.
+1. Run depth by risk: a lighter run for a small change, the full one for a risky change; required checks stay.
 2. Walking, sitting and handing over for every coworker; separate rooms when many projects run at once.
 3. A dependency view and an approval inbox bound to the exact content that was read.
 4. Schedules, ticket intake and CI triage, only through the integrations Ardhan already has.

@@ -185,3 +185,47 @@ export function crossCheckRoute(roles, gptUsage, maxUsedPercent = 70) {
   if (worst >= maxUsedPercent) return { route: fallback, reason: `ChatGPT quota at ${Math.round(worst)}%, saving it: using Claude` }
   return { route: primary, reason: `ChatGPT quota at ${Math.round(worst)}%` }
 }
+
+const FAMILIES = [...new Set(Object.values(DEFAULT_ROLES))] // `provider/family@latest`, each once
+
+/**
+ * What a role can be set to: the families Ardhan uses (they follow the newest model), then each model of the catalog as a pin.
+ * The fallback of the cross-check stays on Claude: it runs because ChatGPT is busy or its quota is unknown.
+ * @returns {{ spec: string, model: string }[]}
+ */
+export function roleOptions(role, catalog) {
+  const providers = role === 'cross_check_fallback' ? ['claude'] : ['claude', 'codex']
+  const specs = [...FAMILIES, ...providers.flatMap((p) => (catalog[p] ?? []).map((id) => `${p}/${id}@pin`))]
+  return specs.flatMap((spec) => {
+    try {
+      const r = resolveSpec(spec, catalog)
+      return r.error || !providers.includes(r.provider) ? [] : [{ spec, model: r.model }]
+    } catch { return [] } // an id this file's grammar cannot name
+  })
+}
+
+export const CLAUDE_TIGHT = 85 // percent of a Claude window; from here the often-run roles are worth a lighter model
+const OFTEN = new Set(['implementer', 'task_reviewer', 'ui_reviewer', 'ux_reviewer', 'tester', 'cheap'])
+
+/**
+ * Advice for one role, or null: `{ spec, why }`. Claude Max carries the work and ChatGPT Plus the rare cross-check, so advice leads back
+ * to that split. It is only shown: nothing here changes a role. `claudeUsed`: the fullest Claude window in percent, undefined when unknown.
+ * @param {string} role @param {object} roles resolveRoles output @param {Record<string, string[]>} catalog @param {number} [claudeUsed]
+ */
+export function roleAdvice(role, roles, catalog, claudeUsed) {
+  const now = roles[role]
+  const best = DEFAULT_ROLES[role]
+  if (!now || !best) return null
+  const advise = (why, spec = best) => (spec === now.spec || resolveSpec(spec, catalog).error ? null : { spec, why })
+  if (now.error) return advise('No model matches this setting, so the role cannot run.')
+  if (role === 'cross_check') {
+    if (now.provider === roles.reviewer?.provider) return advise('A cross-check is worth most from another provider than the reviewer.')
+  } else if (now.provider === 'codex') return advise('ChatGPT Plus is small: keep it for the cross-check.')
+  if (claudeUsed >= CLAUDE_TIGHT && OFTEN.has(role) && /(^|-)(opus|fable)(-|$)/.test(now.model)) return advise(`Claude is at ${Math.round(claudeUsed)}% and this role runs often: a lighter model saves the plan.`)
+  if (parseSpec(now.spec).pinned) {
+    const family = FAMILIES.find((f) => { const p = parseSpec(f); return p.provider === now.provider && inFamily(now.model, p.family) })
+    const newest = family && resolveSpec(family, catalog).model
+    if (newest && compareVersions(versionOf(newest), versionOf(now.model) ?? []) > 0) return advise(`${newest} is newer. A fixed model never moves by itself.`, family)
+  }
+  return null
+}

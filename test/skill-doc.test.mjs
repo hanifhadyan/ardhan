@@ -220,7 +220,7 @@ test('Reference Run board: the privacy sentence lists exactly what the board sho
   assert.match(board, /it shows exactly planner questions, the MR description, review drafts, finding titles, the text of acceptance criteria, Done-when lines and real-test cases, and real-test screenshots, on this local board only/)
   assert.match(board, /never prompts, the rest of the spec or agent output/)
   assert.doesNotMatch(board, /spec text or agent output/)
-  assert.match(board, /answers `GET \/` \(also as `\/office`, where the page was first\) and its five images, `GET \/api\/board`, `GET \/api\/settings` and `GET \/proof\/<run>\/<file>` and nothing else/)
+  assert.match(board, /answers `GET \/` \(also as `\/office`, where the page was first\) and its five images, `GET \/api\/board`, `GET \/api\/settings` and `GET \/proof\/<run>\/<file>` and nothing else but one write, `POST \/api\/roles`/)
   assert.match(board, /`\/proof\/` serves only images \(`\.png \.jpg \.jpeg \.gif \.webp`\) and a run's root `index\.html`, from the real `<ARDHAN_HOME>\/proof\/<run>\/`; anything else \(.*\) is a 404 that does not name the path/)
   assert.match(board, /adds `img-src 'self'` to its `Content-Security-Policy`/)
   assert.match(board, /whether it needs an answer or only a yes/)

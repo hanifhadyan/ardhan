@@ -1,5 +1,5 @@
-// `ardhan ui`: every run as an animated office on a local web page. Read-only: GET / (ui/index.html) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path) and
-// GET /proof/<run>/<file> (a run's proof images and its report page), nothing else. Binds 127.0.0.1 only and checks Host,
+// `ardhan ui`: every run as an animated office on a local web page. GET / (ui/index.html) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path),
+// GET /proof/<run>/<file> (a run's proof images and its report page), and one write: POST /api/roles sets which model a role uses, nothing else. Binds 127.0.0.1 only and checks Host,
 // so a web page on another origin cannot read it through DNS rebinding. Approvals, ship and stop stay in the chat.
 import { alive } from './proc.js'
 import { createServer } from 'node:http'
@@ -8,8 +8,8 @@ import { basename, extname, isAbsolute, join, relative } from 'node:path'
 import { board } from './board.js'
 import { IMAGES, SCRIPT_SHA256, proofDir } from './proof-report.js'
 import { loadReview } from './review.js'
-import { hostHome, loadCatalog, loadConfig, readQuota } from './host.js'
-import { crossCheckRoute, DEFAULT_EFFORT, DEFAULT_ROLES, resolveRoles } from './models.js'
+import { configRevision, hostHome, loadCatalog, loadConfig, readQuota, saveRoles } from './host.js'
+import { CLAUDE_TIGHT, crossCheckRoute, DEFAULT_EFFORT, DEFAULT_ROLES, resolveRoles, roleAdvice, roleOptions } from './models.js'
 import { projectConfig } from './checks.js'
 import { RUN_DEFAULTS } from './engine.js'
 
@@ -65,18 +65,24 @@ const READERS = {
 }
 
 /**
- * The settings in force, to read: each model role with what it resolves to now, which model the next cross-check gets and why, and the run
+ * The settings in force: each model role with what it resolves to now, what it can be set to and advice, how full each plan is, which model the next cross-check gets and why, and the run
  * rules of every project that has a run. A project's settings file that cannot be read says so; its error text (it names a path) stays here.
  */
-function settingsView(store) {
+async function settingsView(store, usage) {
+  const revision = configRevision() // before the read: a write in between makes a later save refuse, never overwrite
   const config = loadConfig()
   const { catalog, source } = loadCatalog(config)
   const roles = resolveRoles(catalog, undefined, config.roles)
-  const { route, reason } = crossCheckRoute(roles, readQuota('codex'), RUN_DEFAULTS.gptMaxUsedPercent)
+  const [claude, codex] = await Promise.all(['claude', 'codex'].map((p) => usage(p)))
+  const { route, reason } = crossCheckRoute(roles, codex, RUN_DEFAULTS.gptMaxUsedPercent)
+  const claudeUsed = claude?.windows?.length ? Math.max(...claude.windows.map((w) => w.usedPercent)) : undefined
   const repos = [...new Set(store.list(Infinity).map((r) => r.repo).filter(Boolean))]
   return {
+    revision,
     source,
-    roles: Object.entries(roles).map(([role, r]) => ({ role, spec: r.spec, model: r.model ?? null, effort: DEFAULT_EFFORT[role] ?? null, changed: r.spec !== DEFAULT_ROLES[role], ...(r.error && { error: 'no matching model' }) })),
+    plans: [['Claude Max', claude], ['ChatGPT Plus', codex]].map(([name, u]) => ({ name, windows: (u?.windows ?? []).map((w) => ({ name: w.name, usedPercent: w.usedPercent })) })),
+    tight: claudeUsed >= CLAUDE_TIGHT,
+    roles: Object.entries(roles).map(([role, r]) => ({ role, spec: r.spec, model: r.model ?? null, effort: DEFAULT_EFFORT[role] ?? null, changed: r.spec !== DEFAULT_ROLES[role], options: Object.hasOwn(DEFAULT_ROLES, role) ? roleOptions(role, catalog) : [], advice: roleAdvice(role, roles, catalog, claudeUsed), ...(r.error && { error: 'no matching model' }) })),
     crossCheck: { model: route?.model ?? null, reason },
     projects: repos.map((repo) => {
       const cfg = projectConfig(repo)
@@ -86,13 +92,41 @@ function settingsView(store) {
   }
 }
 
+const MAX_BODY = 4096
+/** The JSON body of a request; throws when it is too long or no JSON. */
+async function bodyOf(req) {
+  const chunks = []
+  let size = 0
+  for await (const c of req) {
+    size += c.length
+    if (size > MAX_BODY) throw new Error('too long')
+    chunks.push(c)
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8'))
+}
+
 /**
- * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown> }} o  port 0 picks a free one;
+ * POST /api/roles `{ revision, roles: { role: spec } }`. Only this page may send it: a page of another origin cannot forge Origin, and a
+ * proof page has the origin `null`. A program of the same user could, but it can write config.json itself, and a model is no approval.
+ */
+async function rolesRequest(req, json) {
+  if (req.headers.origin !== `http://${req.headers.host}` || !/^application\/json\b/.test(req.headers['content-type'] ?? '')) return json(403, { error: 'only the Ardhan page can save' })
+  let body
+  try { body = await bodyOf(req) } catch { return json(400, { error: 'bad request' }, { connection: 'close' }) }
+  try { return json(200, { backup: saveRoles(body?.roles, body?.revision) }) } catch (e) {
+    const status = { STALE: 409, INVALID: 400 }[e.code] ?? 500
+    return json(status, { error: status === 500 ? 'could not be saved' : e.message }) // no paths or details leave
+  }
+}
+
+/**
+ * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown>, usage?: (provider: string) => Promise<object|undefined> }} o  port 0 picks a free one;
+ *   `usage` (host.js quotaUsage) gives a plan's quota for the settings; without it the last reading of 15 minutes counts;
  *   `settle` (the engine's settleWaitingRuns) starts on /api/board, fire and forget: one at a time per server, a rejection is
  *   ignored, and the response never waits for it (the next poll shows what it settled)
  * @returns {Promise<import('node:http').Server>} listening; rejects with the listen error (EADDRINUSE when taken)
  */
-export function startUi({ store, port = 7311, settle }) {
+export function startUi({ store, port = 7311, settle, usage = async (provider) => readQuota(provider) }) {
   let inFlight = false
   // The response is already written when this runs, and the settle starts on a later turn of the event loop: the real one scans
   // the records and takes file locks before its first await, and none of that may delay a poll.
@@ -107,8 +141,10 @@ export function startUi({ store, port = 7311, settle }) {
   const server = createServer((req, res) => {
     const send = (code, type, body, extra = {}) => { res.writeHead(code, { ...HEADERS, 'content-type': type, ...extra }); res.end(body) }
     const text = (code, body, extra) => send(code, 'text/plain; charset=utf-8', body, extra)
+    const json = (code, value, extra) => send(code, 'application/json; charset=utf-8', JSON.stringify(value), extra)
     const { port: bound } = server.address()
     if (req.headers.host !== `127.0.0.1:${bound}` && req.headers.host !== `localhost:${bound}`) return text(403, 'Forbidden host\n')
+    if (req.method === 'POST' && req.url === '/api/roles') return void rolesRequest(req, json)
     if (req.method !== 'GET') return text(405, 'Method not allowed\n', { allow: 'GET' })
     // /proof/ is read from the raw target: a URL parser first turns `deep/%2e%2e/shot.png` into `shot.png`, so a dot segment, plain
     // or escaped, would reach a file the request never named. The segments are decoded one by one and proofFile refuses `.` and `..`.
@@ -129,14 +165,14 @@ export function startUi({ store, port = 7311, settle }) {
     try {
       if (path === '/' || path === '/office') return send(200, 'text/html; charset=utf-8', readFileSync(PAGE)) // /office: where the page was first
       if (ART.has(path)) return send(200, 'image/png', readFileSync(ART.get(path)))
-      if (path === '/api/settings') return send(200, 'application/json; charset=utf-8', JSON.stringify(settingsView(store)))
+      if (path === '/api/settings') return void settingsView(store, usage).then((s) => json(200, s), () => json(500, { error: 'settings unavailable' })) // no paths or details leave
       if (path === '/api/board') {
         const body = JSON.stringify(board(store, { readers: READERS }))
         send(200, 'application/json; charset=utf-8', body)
         return settleOnce() // after the response
       }
     } catch {
-      return send(500, 'application/json; charset=utf-8', JSON.stringify({ error: `${path === '/api/settings' ? 'settings' : 'board'} unavailable` })) // no paths or details leave
+      return json(500, { error: 'board unavailable' }) // no paths or details leave
     }
     return text(404, 'Not found\n')
   })

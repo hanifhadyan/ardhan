@@ -565,9 +565,9 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     case 'ui': {
       const port = a.flags.port === undefined ? 7311 : Number(a.flags.port)
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`bad --port ${a.flags.port}`)
-      const { startUi } = await import('../src/ui-server.js') // serves GET / and GET /api/board on 127.0.0.1 only
+      const { startUi } = await import('../src/ui-server.js') // on 127.0.0.1 only
       try {
-        const server = await startUi({ store: h.store, port, settle: () => h.engine.settleWaitingRuns() })
+        const server = await startUi({ store: h.store, port, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
         out(`Ardhan board: http://127.0.0.1:${server.address().port}/ (Ctrl-C to stop)`)
       } catch (e) {
         if (e.code !== 'EADDRINUSE') throw e

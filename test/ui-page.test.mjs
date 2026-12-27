@@ -9,13 +9,13 @@ import { renderMrSection } from '../src/proof-report.js'
 const PAGE = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8')
 const NOW = 1_800_000_000_000
 
-test('page is one file that only reads: no external request, no markup from data, two reads, no write, motion off on request', () => {
+test('page is one file: no external request, no markup from data, two reads and one write, motion off on request', () => {
   assert.doesNotMatch(PAGE, /\b(src|href)\s*=\s*["']?(https?:)?\/\//i)
   assert.doesNotMatch(PAGE, /@import|\burl\(/i)
   assert.doesNotMatch(PAGE, /innerHTML|insertAdjacentHTML|document\.write|eval\(/)
   assert.doesNotMatch(PAGE, /<(link|img|iframe|script\s+src)\b/i)
-  assert.doesNotMatch(PAGE, /method:\s*['"](POST|PUT|DELETE|PATCH)/i)
-  assert.deepEqual([...PAGE.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].split(',')[0]), ["'/api/settings'", "'/api/board'"])
+  assert.equal([...PAGE.matchAll(/method:/g)].length, 1) // the one write: which model a role uses
+  assert.deepEqual([...PAGE.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].split(',')[0]), ["'/api/settings'", "'/api/roles'", "'/api/board'"])
   assert.match(PAGE, /target: '_blank', rel: 'noopener noreferrer'/)
   assert.match(PAGE, /@media \(prefers-reduced-motion: reduce\)[^}]*animation: none !important; transition: none !important/)
   assert.match(PAGE, /paused: reduced\.matches/)
@@ -323,4 +323,56 @@ test('polling: every 3 s; a failed or malformed answer says so, keeps the last v
   }
   answer = ok({ ...BOARD, runs: RUNS.slice(0, 2) }); await poll() // the open run left the list
   assert.ok(pg.$('asks') && !pg.$('tabs'))
+})
+
+const OPTIONS = [{ spec: 'claude/sonnet@latest', model: 'claude-sonnet-5-6' }, { spec: 'claude/opus@latest', model: 'claude-opus-5-6' }, { spec: 'claude/claude-opus-5-5@pin', model: 'claude-opus-5-5' }]
+const SETTINGS = { revision: 'r1', source: 'x', tight: false, plans: [{ name: 'Claude Max', windows: [{ name: 'Current week', usedPercent: 5 }] }, { name: 'ChatGPT Plus', windows: [] }], crossCheck: { model: 'gpt-6.3-astra', reason: 'ok' }, projects: [],
+  roles: [{ role: 'implementer', spec: 'claude/opus@latest', effort: 'high', options: OPTIONS, advice: { spec: 'claude/sonnet@latest', why: 'Runs often.' } }, { role: 'escalation', spec: 'claude/opus@latest', effort: 'medium', options: OPTIONS, advice: null }] }
+
+/** The page with settings; `sent` collects what it posts and `reply` answers it. */
+async function openSettings(reply) {
+  const sent = []
+  const pg = await open({ fetchImpl: async (url, o) => {
+    if (url === '/api/roles') { sent.push(JSON.parse(o.body)); return reply() }
+    return { ok: true, json: async () => (url === '/api/settings' ? SETTINGS : BOARD) }
+  } })
+  pg.$('settings').fire('click')
+  await tick()
+  return { pg, sent, dialog: pg.$('dialog') }
+}
+
+test('models: advice changes nothing by itself; only Save after the review sends the change, with the revision it was based on', async () => {
+  const { pg, sent, dialog } = await openSettings(async () => ({ ok: true, json: async () => ({ backup: 'config-1.json' }) }))
+  assert.match(dialog.textContent, /Claude Max: weekly 5% used.*ChatGPT Plus: usage unknown.*Advice: Runs often\./)
+  assert.equal(pg.button('No changes yet', dialog).disabled, true)
+  pg.button('Use Sonnet, always newest (claude-sonnet-5-6)', dialog).fire('click')
+  pg.button('Review 1 change', dialog).fire('click')
+  assert.match(dialog.textContent, /implementerOpus, always newest \(claude-opus-5-6\)Sonnet, always newest.*A run in progress keeps its models/)
+  assert.deepEqual(sent, [])
+  pg.button('Back', dialog).fire('click') // the choice is still there
+  pg.button('Review 1 change', dialog).fire('click')
+  await pg.button('Save', dialog).fire('click')
+  await tick()
+  assert.deepEqual(sent, [{ revision: 'r1', roles: { implementer: 'claude/sonnet@latest' } }])
+  assert.match(dialog.textContent, /Saved\. The settings from before are in ~\/\.ardhan\/backup\/config-1\.json/)
+})
+
+test('models: choosing the current model again is no change; a refused or lost save says so', async () => {
+  const replies = [async () => ({ ok: false, status: 400 }), async () => { throw new Error('down') }, async () => ({ ok: false, status: 409 })]
+  const { pg, sent, dialog } = await openSettings(() => replies.shift()())
+  const pick = pg.find(dialog, (n) => n.tag === 'select')[1]
+  pick.fire('change', { target: { value: 'claude/sonnet@latest' } })
+  pick.fire('change', { target: { value: 'claude/opus@latest' } })
+  assert.ok(pg.button('No changes yet', dialog))
+  pick.fire('change', { target: { value: 'claude/claude-opus-5-5@pin' } })
+  pg.button('Review 1 change', dialog).fire('click')
+  const save = pg.button('Save', dialog)
+  await save.fire('click')
+  assert.match(dialog.textContent, /Nothing was saved: Ardhan refused/)
+  await save.fire('click')
+  assert.match(dialog.textContent, /Open the settings again to see whether it was saved/)
+  await save.fire('click')
+  await tick()
+  assert.match(dialog.textContent, /Nothing was saved: the settings changed in the meantime/)
+  assert.deepEqual(sent.at(-1).roles, { escalation: 'claude/claude-opus-5-5@pin' })
 })

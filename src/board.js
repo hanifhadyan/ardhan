@@ -258,11 +258,11 @@ function nowRows(r, now) {
   return planner ? [row('Plan', planner.startedAt, planner)] : rows
 }
 
-/** The quota windows the file holds for a provider, as `{ windows, at }`; nothing for a missing or malformed entry. */
-function quotaOf(file, provider) {
+/** The quota windows the file holds for a provider, as `{ windows, at }`; nothing for a missing or malformed entry. A window that has reset since is left out: its number is about the time before. */
+function quotaOf(file, provider, now) {
   const q = file?.[provider]
   if (!q || !Array.isArray(q.windows) || !Number.isFinite(q.at)) return {}
-  const windows = q.windows.filter((w) => w && Number.isFinite(w.usedPercent) && typeof w.name === 'string' && w.name).map((w) => ({ name: w.name, usedPercent: w.usedPercent, ...(Number.isFinite(w.resetsAt) && { resetsAt: w.resetsAt }) }))
+  const windows = q.windows.filter((w) => w && Number.isFinite(w.usedPercent) && !(w.resetsAt <= now) && typeof w.name === 'string' && w.name).map((w) => ({ name: w.name, usedPercent: w.usedPercent, ...(Number.isFinite(w.resetsAt) && { resetsAt: w.resetsAt }) }))
   return windows.length ? { windows, at: q.at } : {}
 }
 
@@ -280,7 +280,7 @@ function plansOf(all, now, quota) {
     }
     const models = modelsOf(rows)
     const pct = shares(models.map((m) => m.new))
-    return { name, provider, new: sum(rows), runs: runs.size, models: models.map(({ key, ...m }, i) => ({ name: m.name, color: m.color, new: m.new, pct: pct[i] })), ...quotaOf(quota, provider) }
+    return { name, provider, new: sum(rows), runs: runs.size, models: models.map(({ key, ...m }, i) => ({ name: m.name, color: m.color, new: m.new, pct: pct[i] })), ...quotaOf(quota, provider, now) }
   })
 }
 

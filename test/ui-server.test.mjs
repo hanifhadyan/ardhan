@@ -318,7 +318,7 @@ test('/api/board: plans carry the quota.json windows and their age, even when th
   await withHome(async ({ home }) => {
     const store = new Store(home)
     const at = Date.now() - 20 * 3600_000
-    writeFileSync(join(home, 'quota.json'), JSON.stringify({ claude: { windows: [{ name: 'five_hour', usedPercent: 17, resetsAt: at + 1000 }, { name: 'seven_day', usedPercent: 33 }, { name: { toString: null }, usedPercent: 50 }], at } })) // the last window is malformed: it is dropped, the board stays up
+    writeFileSync(join(home, 'quota.json'), JSON.stringify({ claude: { windows: [{ name: 'five_hour', usedPercent: 17, resetsAt: at + 24 * 3600_000 }, { name: 'seven_day', usedPercent: 33 }, { name: { toString: null }, usedPercent: 50 }], at } })) // the last window is malformed: it is dropped, the board stays up
     await withServer(store, async (port) => {
       const [claude, codex] = JSON.parse((await get(port, { path: '/api/board' })).body).plans
       assert.deepEqual([claude.name, claude.at, claude.windows.map((w) => [w.name, w.usedPercent])], ['Claude Max', at, [['five_hour', 17], ['seven_day', 33]]])
@@ -379,6 +379,44 @@ test('/api/settings: roles with their models, the cross-check choice and each pr
       writeFileSync(join(home, 'config.json'), '{ nope')
       const bad = await get(port, { path: '/api/settings' })
       assert.deepEqual([bad.status, bad.body], [500, '{"error":"settings unavailable"}'])
+    })
+  })
+})
+
+test('POST /api/roles: only this page can save, only offered models; the rest of config.json stays and the old file is kept', async () => {
+  await withHome(async ({ home }) => {
+    const file = join(home, 'config.json')
+    const before = JSON.stringify({ selfImprove: true, catalog: { claude: ['claude-opus-5-5', 'claude-sonnet-5-5'], codex: ['gpt-6.1-sol'] }, roles: { planner: 'claude/sonnet@latest', mine: 'claude/opus@latest' }, notify: { command: ['private-command'] } })
+    writeFileSync(file, before)
+    await withServer(new Store(home), async (port) => {
+      const own = { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json' }
+      const post = (body, headers = own, path = '/api/roles') => new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers }, (res) => { let s = ''; res.on('data', (d) => { s += d }).on('end', () => resolve({ status: res.statusCode, body: s })) })
+        req.on('error', reject).end(typeof body === 'string' ? body : JSON.stringify(body))
+      })
+      const settings = async () => JSON.parse((await get(port, { path: '/api/settings' })).body)
+      const { revision, roles } = await settings()
+      assert.ok(roles.find((r) => r.role === 'cross_check_fallback').options.every((o) => o.spec.startsWith('claude/')))
+      const good = { revision, roles: { implementer: 'claude/opus@latest', planner: 'claude/opus@latest' } }
+      for (const origin of [undefined, 'null', 'https://evil.example', `http://localhost:${port}`]) { const { origin: _, ...h } = own; assert.equal((await post(good, origin ? { ...h, origin } : h)).status, 403, String(origin)) }
+      assert.equal((await post(good, { ...own, 'content-type': 'text/plain' })).status, 403)
+      assert.equal((await post(good, { ...own, host: 'evil.example' })).status, 403)
+      assert.equal((await post(good, own, '/api/settings')).status, 405)
+      for (const bad of ['{ nope', 'null', { revision }, { revision, roles: {} }, { revision, roles: ['x'] }, { revision, roles: { mine: 'claude/opus@latest' } }, { revision, roles: { __proto__x: 'claude/opus@latest' } }, { revision, roles: { planner: 'claude/evil@pin' } }, { revision, roles: { planner: { a: 1 } } }, { revision, roles: { cross_check_fallback: 'codex/gpt@latest' } }, { revision, roles: { implementer: 'claude/opus@latest', planner: 'x' } }]) assert.ok([400, 409].includes((await post(bad)).status), JSON.stringify(bad))
+      assert.equal((await post({ revision, roles: {}, x: 'y'.repeat(5000) }).catch(() => ({ status: 400 }))).status, 400)
+      assert.equal(readFileSync(file, 'utf8'), before) // nothing above wrote
+      const saved = await post(good)
+      assert.equal(saved.status, 200)
+      const { roles: now, ...rest } = JSON.parse(readFileSync(file, 'utf8'))
+      const { roles: _, ...was } = JSON.parse(before)
+      assert.deepEqual([now, rest], [{ mine: 'claude/opus@latest', implementer: 'claude/opus@latest' }, was]) // planner is back on its default
+      assert.equal(readFileSync(join(home, 'backup', JSON.parse(saved.body).backup), 'utf8'), before)
+      assert.equal((await post(good)).status, 409) // based on the file from before
+      assert.equal((await settings()).roles.find((r) => r.role === 'implementer').model, 'claude-opus-5-5')
+      writeFileSync(file, '{ private-broken')
+      const broken = await post({ ...good, revision: createHash('sha256').update('{ private-broken').digest('hex') })
+      assert.deepEqual([broken.status, broken.body], [500, '{"error":"could not be saved"}'])
+      assert.equal(readFileSync(file, 'utf8'), '{ private-broken')
     })
   })
 })

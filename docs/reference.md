@@ -702,7 +702,7 @@ uses the system `tar` (Linux, macOS, Windows 10 1803 or later).
 
 `ardhan ui` serves one local page: every unfinished run and the 10 newest finished ones, drawn as a bookstore office with one animal per
 kind of work. A run that waits for you says whether it needs an answer or only a yes, and gives the exact chat message to copy.
-The page is read-only: it has no ship, post, approve or stop button, and copying the message is all it does. Your own message in
+The page has no ship, post, approve or stop button: for a run, copying the message is all it does. Your own message in
 the chat is the approval.
 
 For a run that waits to ship or post, the engine has already prepared the ship preview (at READY) or the review draft,
@@ -729,9 +729,13 @@ What it shows:
   each agent. The size (small, normal, big, unusually big: below p25, to p75, to p95, above) compares with the finished runs of the
   last 30 days; it needs 10 of them.
 - **Plans.** One per subscription (Claude Max, ChatGPT Plus): new tokens of the last 24 hours by model, and the quota
-  windows from `~/.ardhan/quota.json` when that file has them.
-- **Settings.** Shown only: each role's model now, the next cross-check's model and why, each project's `maxRounds`, `crossCheck` and
-  `lessons` (`GET /api/settings`). Names, animals, scarves and the light are looks, saved in the browser.
+  windows from `~/.ardhan/quota.json` when that file has them (opening the settings refreshes it). A window that has reset since is left out.
+- **Settings.** Which model each role uses, to change here or from a coworker's panel ("Change model"): a family that follows the newest
+  model, or one fixed model. Advice says when a choice does not fit the plans: another role than the cross-check on ChatGPT, a cross-check on the
+  reviewer's provider, a heavy model in an often-run role while a Claude limit is at 85% or more, a fixed model with a newer one out. It never changes
+  a role itself. "Review" shows old and new, "Save" writes `roles` in `~/.ardhan/config.json` and copies the file to `~/.ardhan/backup/`
+  first; when the file changed since it was read, nothing is saved. Runs started or resumed later use it, a run in progress keeps its models.
+  Shown only: the next cross-check's model and why, each project's `maxRounds`, `crossCheck` and `lessons`. Names, animals, scarves and the light are looks, saved in the browser.
 
 The Hermes plugin also adds a read-only **Ardhan** tab to the Hermes dashboard (`hosts/hermes/ardhan/dashboard`): it runs
 `ardhan board --json` and shows what needs you, what runs and what finished.
@@ -742,7 +746,7 @@ ardhan board --json  # the same data as JSON
 ```
 
 The page refreshes every 3 s. The server listens on `127.0.0.1` only, answers `GET /` (also as `/office`, where the page was first) and its five images, `GET /api/board`, `GET /api/settings` and `GET /proof/<run>/<file>`
-and nothing else (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
+and nothing else but one write, `POST /api/roles`, which takes only known roles and models, from this page's own origin (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
 `/proof/` serves only images (`.png .jpg .jpeg .gif .webp`) and a run's root `index.html`, from the real
 `<ARDHAN_HOME>/proof/<run>/`; anything else (a `..` or `%2e%2e` segment, an encoded `%2F`, a symlink pointing out or a symlinked run folder, an absolute path, a
 non-image file, a bad run id) is a 404 that does not name the path. A run's `index.html` is a file the tester writes, so it is served with its own
