@@ -1,16 +1,16 @@
 // Host-neutral wiring for every host that is not DeepSeek Harness (Hermes, Claude Code, Codex, a terminal): config,
 // the model catalog, the CLI agent backend and the Engine. bin/ardhan.mjs is the command line on top of it; the host
 // plugins (hooks, skills, MCP) call that command.
-import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { createHash, randomBytes } from 'node:crypto'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { learnCommand, nodeRunner } from './proc.js'
-import { mergeTodos, SKIP_SAVE, Store, todoItem } from './store.js'
+import { atomicWrite, mergeTodos, SKIP_SAVE, Store, todoItem } from './store.js'
 import { doingOf, rootsOf } from './board.js'
 import { Engine } from './engine.js'
 import { takeLock, releaseLock } from './lock.js'
-import { resolveRoles } from './models.js'
+import { DEFAULT_ROLES, resolveRoles, roleOptions } from './models.js'
 import { cliAgentBackend, HERMES_PROVIDER } from './cli-agents.js'
 import { detectRtk } from './style.js'
 import { actionsOf, plain, splitLearn } from './phone.js'
@@ -35,6 +35,51 @@ export function loadConfig() {
   const p = join(hostHome(), 'config.json')
   if (!existsSync(p)) return {}
   try { return JSON.parse(readFileSync(p, 'utf8')) } catch (e) { throw new Error(`${p}: ${e.message}`) }
+}
+
+/** The state of config.json as a hash ('' and a missing file are the same): what a change was based on. */
+export function configRevision() {
+  const p = join(hostHome(), 'config.json')
+  return createHash('sha256').update(existsSync(p) ? readFileSync(p) : '').digest('hex')
+}
+
+/**
+ * Set model roles in config.json; every other setting and the user's own roles stay as they are. Refused, with nothing written, when
+ * the file is no longer the one `revision` names (`code: 'STALE'`) or a change is not one of roleOptions (`code: 'INVALID'`). The old
+ * file is copied to `<home>/backup/` first. A run reads its roles when it starts or resumes, so one in progress is not touched.
+ * @param {Record<string, string>} changes role → spec @param {string} revision configRevision() of what the user saw
+ * @returns {string|null} the name of the backup file; null when there was no file yet
+ */
+export function saveRoles(changes, revision) {
+  const refuse = (code, message) => { throw Object.assign(new Error(message), { code }) }
+  let lock
+  try { lock = takeLock('config') } catch (e) { if (e.code) throw e; refuse('STALE', 'another change is being saved') }
+  try {
+    if (configRevision() !== revision) refuse('STALE', 'the settings changed since they were read')
+    const config = loadConfig()
+    const { catalog } = loadCatalog(config)
+    const entries = changes && typeof changes === 'object' && !Array.isArray(changes) ? Object.entries(changes) : []
+    if (!entries.length) refuse('INVALID', 'no change')
+    const roles = { ...config.roles }
+    for (const [role, spec] of entries) {
+      if (!Object.hasOwn(DEFAULT_ROLES, role) || !roleOptions(role, catalog).some((o) => o.spec === spec)) refuse('INVALID', 'not a role and model that can be chosen')
+      if (spec === DEFAULT_ROLES[role]) delete roles[role]
+      else roles[role] = spec
+    }
+    const { roles: _, ...rest } = config
+    const p = join(hostHome(), 'config.json')
+    let backup = null
+    let mode = 0o600
+    if (existsSync(p)) {
+      backup = `config-${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+      mkdirSync(join(hostHome(), 'backup'), { recursive: true })
+      copyFileSync(p, join(hostHome(), 'backup', backup))
+      mode = statSync(p).mode
+    }
+    atomicWrite(p, `${JSON.stringify(Object.keys(roles).length ? { ...rest, roles } : rest, null, 2)}\n`)
+    chmodSync(p, mode)
+    return backup
+  } finally { releaseLock(lock) }
 }
 
 /**
@@ -346,14 +391,15 @@ export function makeHost({ host, config = loadConfig() } = {}) {
   // RTK compresses failing check output before it reaches a repair prompt; found once per process.
   let rtk = null
   const ready = config.style?.rtk === false ? Promise.resolve() : detectRtk(run).then((r) => { rtk = r }, () => {})
+  const usage = quotaUsage({ run, exe: config.exe })
   const engine = new Engine({
     run, store, roles, runAgent: backend, style: config.style, onAgentLine: agentActivityWriter(store),
     rtkVersion: () => rtk?.version ?? null, rtkExe: () => rtk?.exe ?? 'rtk', learnExe: learnCommand,
-    usage: quotaUsage({ run, exe: config.exe }),
+    usage,
     onQuota: (provider, windows) => { try { writeQuota(provider, windows) } catch { /* best effort */ } },
     notify: (r, text) => notifyCommand(config, run, text, r),
     progress: (r, text) => notifyCommand(config, run, text, r), // each new stage of a run: which work, what Ardhan does now
     orca: orcaCards({ config, run, store }), // Orca task cards: opt-in (null when off)
   })
-  return { host: h, run, store, engine, roles, catalog, catalogSource: source, config, ready, rtk: () => rtk }
+  return { host: h, run, store, engine, usage, roles, catalog, catalogSource: source, config, ready, rtk: () => rtk }
 }

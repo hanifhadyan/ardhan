@@ -702,8 +702,21 @@ uses the system `tar` (Linux, macOS, Windows 10 1803 or later).
 
 `ardhan ui` serves one local page: every unfinished run and the 10 newest finished ones, drawn as a bookstore office with one animal per
 kind of work. A run that waits for you says whether it needs an answer or only a yes, and gives the exact chat message to copy.
-The page is read-only: it has no ship, post, approve or stop button, and copying the message is all it does. Your own message in
-the chat is the approval.
+A spec that waits and a prepared ship preview can also be decided on the page (see below). There is no post or stop button: for those,
+copying the message is all it does.
+
+**Approve and ship on the page.** "Read and approve" shows the whole spec, "Read and ship" the ship preview; the button under it asks Windows
+Hello (your face, finger or PIN) and then runs the same `ardhan approve` + `ardhan start`, or `ardhan ship`, with all their checks. A click alone is
+not a yes, because an agent on this machine could send one. The signature (WebAuthn, checked in `src/passkey.js`) counts once, for two
+minutes, and only for the spec sha or preview id you read: when it changed, nothing is done. Your chat message and the Telegram
+buttons still work.
+
+1. The first time, the page makes a key and shows `Ardhan, yes: run ardhan passkey <code>`. Send it in your chat. The hook lets
+   `ardhan passkey` through only when your own message says yes and names that code, so an agent cannot add a key of its own.
+2. It works on `http://localhost:7311/`, not on the `127.0.0.1` address: a browser gives keys only to a name.
+3. If Windows Hello asks when you did not click, cancel it.
+4. To take the key back, delete `~/.ardhan/passkey.json`. A new key replaces the old one. Like the run records, that file is only as safe
+   as your user account: a program that can write to `~/.ardhan` can change it.
 
 For a run that waits to ship or post, the engine has already prepared the ship preview (at READY) or the review draft,
 so the copy message is one yes that names the run id (`Ardhan, yes ship PROJ-112 (A-x, MR !67).`, `Ardhan, yes post
@@ -729,28 +742,32 @@ What it shows:
   each agent. The size (small, normal, big, unusually big: below p25, to p75, to p95, above) compares with the finished runs of the
   last 30 days; it needs 10 of them.
 - **Plans.** One per subscription (Claude Max, ChatGPT Plus): new tokens of the last 24 hours by model, and the quota
-  windows from `~/.ardhan/quota.json` when that file has them.
-- **Settings.** Shown only: each role's model now, the next cross-check's model and why, each project's `maxRounds`, `crossCheck` and
-  `lessons` (`GET /api/settings`). Names, animals, scarves and the light are looks, saved in the browser.
+  windows from `~/.ardhan/quota.json` when that file has them (opening the settings refreshes it). A window that has reset since is left out.
+- **Settings.** Which model each role uses, to change here or from a coworker's panel ("Change model"): a family that follows the newest
+  model, or one fixed model. Advice says when a choice does not fit the plans: another role than the cross-check on ChatGPT, a cross-check on the
+  reviewer's provider, a heavy model in an often-run role while a Claude limit is at 85% or more, a fixed model with a newer one out. It never changes
+  a role itself. "Review" shows old and new, "Save" writes `roles` in `~/.ardhan/config.json` and copies the file to `~/.ardhan/backup/`
+  first; when the file changed since it was read, nothing is saved. Runs started or resumed later use it, a run in progress keeps its models.
+  Shown only: the next cross-check's model and why, each project's `maxRounds`, `crossCheck` and `lessons`. Names, animals, scarves and the light are looks, saved in the browser.
 
 The Hermes plugin also adds a read-only **Ardhan** tab to the Hermes dashboard (`hosts/hermes/ardhan/dashboard`): it runs
 `ardhan board --json` and shows what needs you, what runs and what finished.
 
 ```bash
-ardhan ui            # http://127.0.0.1:7311/ ; --port N to change it
+ardhan ui            # http://localhost:7311/ ; --port N to change it
 ardhan board --json  # the same data as JSON
 ```
 
 The page refreshes every 3 s. The server listens on `127.0.0.1` only, answers `GET /` (also as `/office`, where the page was first) and its five images, `GET /api/board`, `GET /api/settings` and `GET /proof/<run>/<file>`
-and nothing else (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
+and nothing else but these writes, from this page's own origin: `POST /api/roles`, which takes only known roles and models, and `POST /api/ask`, `/api/yes` and `/api/passkey` for the signed yes (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
 `/proof/` serves only images (`.png .jpg .jpeg .gif .webp`) and a run's root `index.html`, from the real
 `<ARDHAN_HOME>/proof/<run>/`; anything else (a `..` or `%2e%2e` segment, an encoded `%2F`, a symlink pointing out or a symlinked run folder, an absolute path, a
 non-image file, a bad run id) is a 404 that does not name the path. A run's `index.html` is a file the tester writes, so it is served with its own
 `Content-Security-Policy`: sandboxed (an opaque origin, no access to `/api/board`), the report's one script by hash, no network. The page adds `img-src 'self'` to its
 `Content-Security-Policy` (still `default-src 'none'`) so it can show those screenshots. It needs no build step and loads
-nothing from the network. Beyond titles, labels and status lines it shows exactly planner questions, the MR description,
+nothing from the network. Beyond titles, labels and status lines it shows exactly planner questions, a spec that waits for your yes, the MR description,
 review drafts, finding titles, the text of acceptance criteria, Done-when lines and real-test cases, and real-test screenshots, on this local board only, and never prompts,
-the rest of the spec or agent output. If the port is taken it says so and exits 1. `ardhan board --json` prints only `needsYou`, `running` and `recent`: the Hermes dashboard forwards
+the rest of any other spec or agent output. If the port is taken it says so and exits 1. `ardhan board --json` prints only `needsYou`, `running` and `recent`: the Hermes dashboard forwards
 that JSON whole, so `runs[]`, which holds the questions, MR description and drafts, is served only by this page's `/api/board`, and
 it is the one that reads drafts and uploads from disk.
 
@@ -818,6 +835,7 @@ python3 -m unittest discover -s hosts/hermes -p test_dashboard.py    # Hermes da
 | `src/host.js`, `src/cli-agents.js` | wiring for Hermes, Claude Code, Codex and the terminal, and their headless agents (`claude -p`, `codex exec`, `hermes chat --oneshot`) |
 | `src/agents.js`, `src/proc.js` | DSH subagents (DSH only) and the bounded command runner |
 | `src/hook.js`, `src/approval.js` | host hooks and the your-own-message approval rule |
+| `src/passkey.js` | the Windows Hello yes of the run board |
 | `src/install.js` | `ardhan install`: hooks, skill and links for Hermes, Claude Code and Codex |
 | `src/loop.js` | the automatic check |
 | `src/engine.js` | the full run and ship |

@@ -119,12 +119,12 @@
     { name: 'Orbit', does: 'Plans', roles: ['planner'], at: [496, 304] },
     { name: 'Bolt', does: 'Builds and repairs', roles: ['implementer', 'repairer'], at: [396, 574] },
     { name: 'Bloom', does: 'Reviews UI and UX', roles: ['ui-reviewer', 'ux-reviewer'], at: [478, 616] },
-    { name: 'Flux', does: 'Finds root causes', roles: ['debugger'], at: [536, 700] },
+    { name: 'Flux', does: 'Finds root causes', roles: ['debugger', 'escalation'], at: [536, 700] },
     { name: 'Pip', does: 'Runs the real tests', roles: ['tester'], at: [618, 742] },
     { name: 'Prism', does: 'Reviews code', roles: ['reviewer', 'task-reviewer'], at: [880, 640], flip: true },
     { name: 'Aegis', does: 'Security reviews and audits', roles: ['security-reviewer', 'auditor'], at: [924, 549], flip: true },
     { name: 'Echo', does: 'Everything else', roles: [], at: [308, 525] },
-    { name: 'Vega', does: 'Cross-checks', roles: ['cross-check'], at: [535, 333] },
+    { name: 'Vega', does: 'Cross-checks', roles: ['cross-check', 'cross-check-fallback'], at: [535, 333] },
   ]
   const crewOf = (role) => { const i = CREW.findIndex((c) => c.roles.includes(role)); return i < 0 ? 7 : i }
   const KEY = 'ardhan-office'
@@ -250,7 +250,7 @@
       el('button', { class: 'quiet', click: () => pickWho(null) }, '← Back'),
       el('div', { class: 'group' }, portrait(i), el('div', null, el('h2', null, looks[i].name), el('span', { class: 'sub' }, CREW[i].does))),
       el('div', { id: 'jobs' }), el('p', { id: 'idle' }),
-      el('p', null, el('button', { click: () => customize(i) }, 'Change looks')),
+      el('div', { class: 'group' }, el('button', { click: () => settings(i) }, 'Change model'), el('button', { class: 'quiet', click: () => customize(i) }, 'Change looks')),
     ]
   }
   const KINDS = { all: () => true, edits: (x) => VERB[x.verb] === 'edit', tests: (x) => x.verb === 'testing' }
@@ -464,10 +464,11 @@
     sync($('body'), [tab], (t) => t, () => el('div'), (t) => [TABS[t][1](r)])
   }
 
-  const LIMITS = { five_hour: ['5-hour', 5], Session: ['session', 5], seven_day: ['weekly', 168], Weekly: ['weekly', 168] } // a quota window: its name here and its length in hours
+  const LIMITS = { five_hour: ['5-hour', 5], 'Current session': ['5-hour', 5], Session: ['5-hour', 5], seven_day: ['weekly', 168], 'Current week': ['weekly', 168], Weekly: ['weekly', 168] } // a quota window: its name here and its length in hours
+  const limitOf = (w) => (Object.hasOwn(LIMITS, w.name) ? LIMITS[w.name] : [w.name, 0])
   /** A subscription: its new tokens of the last 24 hours by model, and how much of its limits is used (the bar is the longest window). */
   function fillPlan(p) {
-    const w = p.windows ?? [], of = (x) => (Object.hasOwn(LIMITS, x.name) ? LIMITS[x.name] : [x.name, 0])
+    const w = p.windows ?? [], of = limitOf
     const long = w.reduce((a, x) => (a && of(a)[1] > of(x)[1] ? a : x), null), used = clamp(long?.usedPercent ?? 0, 0, 100), old = p.at ? now() - p.at : 0
     return [el('div', { class: 'row' }, el('b', null, p.name), el('span', null, `${amount(p.new)} new in 24 h`)),
       long && el('span', { class: 'quota' }, el('i', { class: used >= 80 ? 'full' : used >= 60 ? 'high' : '', style: `width:${used}%` })),
@@ -510,30 +511,114 @@
     dialog.scrollTop = 0
     portraits(dialog)
   }
-  /** What a waiting run needs from the user, and the message to paste. */
+  const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const send = async (path, body) => { const res = await post(path, body), out = await res.json(); if (!res.ok) throw new Error(out.error); return out }
+  const b64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)))
+  const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
+  /** Read the spec or the ship preview of a run as it is now, then say yes to exactly that with Windows Hello. */
+  function decide(id) {
+    const r = st.runs.find((x) => x.id === id), d = r?.wait?.decision
+    if (!d) return show('This changed', el('p', null, 'It changed since the page showed it. Open it again.'))
+    const approve = d.action === 'approve', word = approve ? 'Approve and start' : 'Mark ready'
+    const err = el('p', { class: 'warn', role: 'alert' })
+    const yes = el('button', { click: async () => {
+      yes.disabled = true
+      err.textContent = 'Waiting for Windows Hello…'
+      try {
+        const { key, challenge } = await send('/api/ask', d)
+        if (!key) return setUp(d)
+        const { response } = await navigator.credentials.get({ publicKey: { challenge: unb64(challenge), rpId: 'localhost', allowCredentials: [{ type: 'public-key', id: unb64(key) }], userVerification: 'required', timeout: 110_000 } })
+        err.textContent = approve ? 'Confirmed. Starting the run…' : 'Confirmed. Marking it ready…'
+        const { text } = await send('/api/yes', { clientData: b64(response.clientDataJSON), authData: b64(response.authenticatorData), signature: b64(response.signature) })
+        await load()
+        return show(approve ? 'Started' : 'Marked ready', el('p', { role: 'status' }, text))
+      } catch (e) { err.textContent = e.name === 'NotAllowedError' ? 'Windows Hello was cancelled or timed out. Nothing was done.' : e.name === 'TypeError' ? 'No clear answer from Ardhan. Check the run before you try again.' : e.message }
+      yes.disabled = false
+    } }, `${word} with Windows Hello`)
+    const here = location.hostname === 'localhost'
+    show(r.wait.ask, el('p', null, `${r.project} · ${r.name} · ${r.id}`), el('p', null, approve ? 'Your yes starts the run with exactly this spec.' : r.wait.does),
+      approve ? markdown(r.spec, r.images) : ship(r), el('p', null, approve ? 'Version ' : 'Preview ', el('code', null, d.sha.slice(0, 12))),
+      here ? yes : el('p', null, 'Windows Hello works only on the localhost address: ', el('a', { href: `http://localhost:${location.port}/` }, 'open it there')), err)
+  }
+  /** Once per machine: make the key here, then the user confirms its code in the chat, so no program can add a key of its own. */
+  function setUp(d) {
+    const err = el('p', { class: 'warn', role: 'alert' })
+    const make = el('button', { click: async () => {
+      make.disabled = true
+      try {
+        const made = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { id: 'localhost', name: 'Ardhan' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Ardhan', displayName: 'Ardhan' },
+          pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }], authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required' } } })
+        const { code } = await send('/api/passkey', { id: b64(made.rawId), publicKey: b64(made.response.getPublicKey()) })
+        return show('Confirm it in your chat', el('p', null, 'Send this in your chat within 10 minutes. It proves that you made this key.'), copyBox(`Ardhan, yes: run ardhan passkey ${code}`), el('p', null, el('button', { click: () => decide(d.run) }, 'Done, go back')))
+      } catch (e) { err.textContent = e.name === 'NotAllowedError' ? 'Windows Hello was cancelled or timed out.' : `Windows Hello could not be set up: ${e.message}` }
+      make.disabled = false
+    } }, 'Set up Windows Hello')
+    show('Set up Windows Hello once', el('p', null, 'Your face, finger or PIN will be your yes on this page. An agent cannot give it for you.'), el('p', null, 'If Windows Hello ever asks when you did not click here, cancel it.'), make, err)
+  }
+  const copyBox = (message) => {
+    const copy = el('button', { click: async () => { try { await navigator.clipboard.writeText(message); copy.textContent = 'Copied' } catch { copy.textContent = 'Select the text and copy it' } } }, 'Copy message')
+    return [el('pre', null, message), copy]
+  }
+  /** What a waiting run needs from the user: a decision to take here, and the message to paste. */
   function askBox(w) {
-    const copy = el('button', { click: async () => { try { await navigator.clipboard.writeText(w.message); copy.textContent = 'Copied' } catch { copy.textContent = 'Select the text and copy it' } } }, 'Copy message')
-    return [el('h3', { class: 'warn' }, w.ask), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), el('pre', null, w.message), copy]
+    return [el('h3', { class: 'warn' }, w.ask), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), w.decision && el('p', null, el('button', { click: () => decide(w.decision.run) }, w.decision.action === 'approve' ? 'Read and approve' : 'Read and ship')), copyBox(w.message)]
   }
   const details = (r) => el('button', { class: 'quiet', click: () => pickRun(r.id) }, 'Open details')
   const needsYou = () => show('Needs you', needy().map((r) => el('div', { class: 'ask' }, el('p', null, `${r.project} · ${r.name} · ${r.title}`), askBox(r.wait), details(r))),
-    el('p', null, needy().length ? 'This page only shows. Paste the message in your chat to answer or approve.' : 'Nothing waits for you.'))
+    el('p', null, needy().length ? 'Decide here where there is a button, or paste the message in your chat.' : 'Nothing waits for you.'))
   function shelf() {
     const done = st.runs.filter((r) => r.column === 'done')
     show('Finished runs', done.map((r) => el('div', { class: 'ask' }, el('h3', null, `${r.project} · ${r.name}`), el('p', null, `${r.title} · ${clock(r.updatedAt).slice(0, 5)}, ${new Date(r.updatedAt).toLocaleDateString()}`), details(r))), !done.length && el('p', null, 'No finished run yet.'))
   }
-  async function settings() {
+  const modelName = (o) => (o.spec.endsWith('@latest') ? `${o.spec.split('/')[1].split('@')[0].replace(/^gpt$/, 'GPT').replace(/^./, (c) => c.toUpperCase())}, always newest (${o.model})` : `${o.model}, fixed`)
+  const roleName = (role) => role.replaceAll('_', ' ')
+  /** Ardhan's settings; `who`: only the roles of that coworker. */
+  async function settings(who = null, note = '') {
     show('Settings', el('p', null, 'Loading…'))
     let s
     try { const res = await fetch('/api/settings', { cache: 'no-store' }); if (!res.ok) throw new Error(); s = await res.json() } catch { return dialog.open && show('Settings', el('p', { class: 'warn' }, 'The settings could not be read. Check ~/.ardhan/config.json.'), lookList()) }
-    if (!dialog.open) return // closed while it loaded
-    show('Settings', el('p', null, 'What new runs use. Shown only: this page changes no Ardhan setting. A worker keeps the model it started with.'),
-      el('h3', null, 'Next cross-check'), el('p', null, `${s.crossCheck.model ?? 'no model'} · ${s.crossCheck.reason}`),
-      el('h3', null, `Model per role (${s.source})`),
-      el('table', null, el('tr', null, ['Role', 'Set to', 'Model now', 'Effort'].map((h) => el('th', { scope: 'col' }, h))), s.roles.map((r) => el('tr', null, el('td', null, r.role), el('td', null, el('code', null, r.spec), r.changed && ' (yours)'), el('td', { class: r.error ? 'warn' : '' }, r.model ?? r.error), el('td', null, r.effort ?? '')))),
-      el('h3', null, 'Project rules'),
-      s.projects.length ? el('table', null, el('tr', null, ['Project', 'Max rounds', 'Cross-check', 'Lessons'].map((h) => el('th', { scope: 'col' }, h))), s.projects.map((p) => el('tr', null, el('td', null, p.name), p.error ? el('td', { colspan: 3, class: 'warn' }, p.error) : [el('td', null, p.maxRounds), el('td', null, String(p.crossCheck)), el('td', null, p.lessons ? 'on' : 'off')]))) : el('p', null, 'No project has a run yet.'),
-      lookList())
+    if (dialog.open) edit(s, who, {}, note) // else closed while it loaded
+  }
+  /** The models to choose from. `draft`: role → spec, what the user changed so far; nothing is saved before the review. */
+  function edit(s, who, draft, note = '') {
+    const review = el('button', { click: () => confirm(s, who, draft) })
+    const count = () => { const n = Object.keys(draft).length; review.disabled = !n; review.textContent = n ? `Review ${n} change${n === 1 ? '' : 's'}` : 'No changes yet' }
+    const row = (r) => {
+      const known = r.options.some((o) => o.spec === r.spec)
+      const pick = el('select', { 'aria-label': `Model for ${roleName(r.role)}`, change: (e) => set(e.target.value) },
+        !known && el('option', { value: r.spec, selected: !draft[r.role] }, `${r.spec}${r.error ? ` (${r.error})` : ''}`), r.options.map((o) => el('option', { value: o.spec, selected: o.spec === (draft[r.role] ?? r.spec) }, modelName(o))))
+      const set = (spec) => { if (spec === r.spec) delete draft[r.role]; else draft[r.role] = spec; pick.value = spec; count() }
+      const better = r.advice && r.options.find((o) => o.spec === r.advice.spec)
+      return el('div', { class: 'ask' }, el('div', { class: 'row' }, el('b', null, roleName(r.role)), el('small', null, r.effort && `effort ${r.effort}`)), r.options.length ? pick : el('code', null, r.spec),
+        better && el('p', null, `Advice: ${r.advice.why} `, el('button', { class: 'quiet', click: () => set(better.spec) }, `Use ${modelName(better)}`)))
+    }
+    const roles = s.roles.filter((r) => who === null || crewOf(r.role.replaceAll('_', '-')) === who)
+    count()
+    show(who === null ? 'Settings' : `Models of ${looks[who].name}`, note && el('p', { role: 'status' }, note),
+      s.plans.map((p) => el('p', null, `${p.name}: ${p.windows.length ? p.windows.map((w) => `${limitOf(w)[0]} ${Math.round(w.usedPercent)}% used` ).join(' · ') : 'usage unknown'}`)),
+      s.tight && el('p', { class: 'warn' }, 'Claude is nearly used up. A big run is better after the limit resets.'),
+      el('h3', null, 'Models'), roles.map(row), !roles.some((r) => r.advice) && el('p', null, 'No advice: these choices fit your plans.'), el('p', null, review),
+      who === null && [el('h3', null, 'Next cross-check'), el('p', null, `${s.crossCheck.model ?? 'no model'} · ${s.crossCheck.reason}`),
+        el('h3', null, 'Project rules (shown only)'),
+        s.projects.length ? el('table', null, el('tr', null, ['Project', 'Max rounds', 'Cross-check', 'Lessons'].map((h) => el('th', { scope: 'col' }, h))), s.projects.map((p) => el('tr', null, el('td', null, p.name), p.error ? el('td', { colspan: 3, class: 'warn' }, p.error) : [el('td', null, p.maxRounds), el('td', null, String(p.crossCheck)), el('td', null, p.lessons ? 'on' : 'off')]))) : el('p', null, 'No project has a run yet.'),
+        lookList()])
+  }
+  function confirm(s, who, draft) {
+    const err = el('p', { class: 'warn', role: 'alert' })
+    const named = (r, spec) => { const o = r.options.find((x) => x.spec === spec); return o ? modelName(o) : spec }
+    const save = el('button', { click: async () => {
+      save.disabled = true
+      try {
+        const res = await post('/api/roles', { revision: s.revision, roles: draft })
+        if (res.ok) { const { backup } = await res.json(); return settings(who, `Saved.${backup ? ` The settings from before are in ~/.ardhan/backup/${backup}.` : ''}`) }
+        if (res.status === 409) return settings(who, 'Nothing was saved: the settings changed in the meantime. These are the current ones.')
+        err.textContent = 'Nothing was saved: Ardhan refused the change.'
+      } catch { err.textContent = 'No answer from Ardhan. Open the settings again to see whether it was saved.' }
+      save.disabled = false
+    } }, 'Save')
+    show('Review changes', el('table', null, el('tr', null, ['Role', 'Now', 'New'].map((h) => el('th', { scope: 'col' }, h))), s.roles.filter((r) => draft[r.role]).map((r) => el('tr', null, el('td', null, roleName(r.role)), el('td', null, named(r, r.spec)), el('td', null, named(r, draft[r.role]))))),
+      el('p', null, 'For every project, in runs you start or resume from now on. A run in progress keeps its models.'), err,
+      el('div', { class: 'group' }, save, el('button', { class: 'quiet', click: () => edit(s, who, draft) }, 'Back')))
   }
   const lookList = () => [el('h3', null, 'Coworkers (looks, saved in this browser)'), el('div', { class: 'group' }, CREW.map((_, i) => el('button', { class: 'group', click: () => customize(i) }, portrait(i), looks[i].name)))]
   function customize(i) {
@@ -669,7 +754,7 @@
     if (dialog.open || e.ctrlKey || e.metaKey || e.altKey) return
     if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '')) { e.preventDefault(); $('search').focus() }
   })
-  $('settings').addEventListener('click', settings)
+  $('settings').addEventListener('click', () => settings())
   $('in').addEventListener('click', () => zoom(1.25))
   $('out').addEventListener('click', () => zoom(0.8))
   $('fit').addEventListener('click', fit)

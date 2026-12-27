@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { versionOf, newestInFamily, resolveSpec, resolveRoles, syncRoutes, crossCheckRoute, parseSpec, DEFAULT_EFFORT } from '../src/models.js'
+import { versionOf, newestInFamily, resolveSpec, resolveRoles, syncRoutes, crossCheckRoute, parseSpec, DEFAULT_EFFORT, DEFAULT_ROLES, roleAdvice, roleOptions } from '../src/models.js'
 import { READ_ONLY_ROLES } from '../src/cli-agents.js'
 
 const catalog = {
@@ -93,4 +93,18 @@ test('tester role: Sonnet at medium effort, overridable; it needs a shell, so it
   assert.equal(DEFAULT_EFFORT.tester, 'medium')
   assert.equal(resolveRoles(catalog, undefined, { tester: 'claude/haiku@latest' }).tester.model, 'claude-haiku-5-5')
   assert.ok(!READ_ONLY_ROLES.has('tester'))
+})
+
+test('roleAdvice: leads back to Claude for the work and GPT for the cross-check, says why, and is silent when all fits', () => {
+  const catalog = { claude: ['claude-opus-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-haiku-5-5', 'claude-fable-5-2'], codex: ['gpt-6.3-astra'] }
+  const of = (role, spec, used) => roleAdvice(role, resolveRoles(catalog, undefined, spec ? { [role]: spec } : {}), catalog, used)
+  for (const role of Object.keys(DEFAULT_ROLES)) assert.deepEqual([of(role), of(role, undefined, 99)], [null, null], role)
+  assert.equal(of('implementer', 'codex/gpt@latest').spec, 'claude/sonnet@latest')
+  assert.equal(of('cross_check', 'claude/opus@latest').spec, 'codex/gpt@latest')
+  assert.equal(of('planner', 'claude/nothing@latest').spec, 'claude/opus@latest')
+  assert.deepEqual([of('implementer', 'claude/opus@latest'), of('implementer', 'claude/opus@latest', 84), of('implementer', 'claude/opus@latest', 85).spec], [null, null, 'claude/sonnet@latest'])
+  assert.equal(of('reviewer', 'claude/fable@latest', 99), null) // a review is not made cheaper
+  assert.deepEqual([of('reviewer', 'claude/claude-opus-5-5@pin').spec, of('reviewer', 'claude/claude-opus-5-6@pin')], ['claude/opus@latest', null])
+  assert.equal(roleAdvice('mine', resolveRoles(catalog, undefined, { mine: 'codex/gpt@latest' }), catalog), null)
+  assert.ok(roleOptions('planner', catalog).every((o) => o.model) && !roleOptions('planner', { claude: ['bad id'], codex: [] }).length)
 })

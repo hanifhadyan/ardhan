@@ -8,7 +8,8 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../src/store.js'
-import { createHash } from 'node:crypto'
+import { createHash, generateKeyPairSync, sign } from 'node:crypto'
+import { confirmPasskey } from '../src/passkey.js'
 import { startUi } from '../src/ui-server.js'
 import { SCRIPT_SHA256 } from '../src/proof-report.js'
 import { main } from '../bin/ardhan.mjs'
@@ -135,7 +136,7 @@ test('/proof/: a PNG is 200 image/png with nosniff, and the CSP adds img-src sel
       assert.deepEqual(r.raw, PNG, path)
     }
     const csp = (await get(port, { path: '/proof/A-x/shot.png' })).headers['content-security-policy']
-    assert.equal(csp, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'") // the board's own policy, img-src added
+    assert.equal(csp, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'") // the board's own policy, img-src added
     assert.equal((await get(port)).headers['content-security-policy'], csp)
   }))
 })
@@ -318,7 +319,7 @@ test('/api/board: plans carry the quota.json windows and their age, even when th
   await withHome(async ({ home }) => {
     const store = new Store(home)
     const at = Date.now() - 20 * 3600_000
-    writeFileSync(join(home, 'quota.json'), JSON.stringify({ claude: { windows: [{ name: 'five_hour', usedPercent: 17, resetsAt: at + 1000 }, { name: 'seven_day', usedPercent: 33 }, { name: { toString: null }, usedPercent: 50 }], at } })) // the last window is malformed: it is dropped, the board stays up
+    writeFileSync(join(home, 'quota.json'), JSON.stringify({ claude: { windows: [{ name: 'five_hour', usedPercent: 17, resetsAt: at + 24 * 3600_000 }, { name: 'seven_day', usedPercent: 33 }, { name: { toString: null }, usedPercent: 50 }], at } })) // the last window is malformed: it is dropped, the board stays up
     await withServer(store, async (port) => {
       const [claude, codex] = JSON.parse((await get(port, { path: '/api/board' })).body).plans
       assert.deepEqual([claude.name, claude.at, claude.windows.map((w) => [w.name, w.usedPercent])], ['Claude Max', at, [['five_hour', 17], ['seven_day', 33]]])
@@ -380,5 +381,93 @@ test('/api/settings: roles with their models, the cross-check choice and each pr
       const bad = await get(port, { path: '/api/settings' })
       assert.deepEqual([bad.status, bad.body], [500, '{"error":"settings unavailable"}'])
     })
+  })
+})
+
+test('POST /api/roles: only this page can save, only offered models; the rest of config.json stays and the old file is kept', async () => {
+  await withHome(async ({ home }) => {
+    const file = join(home, 'config.json')
+    const before = JSON.stringify({ selfImprove: true, catalog: { claude: ['claude-opus-5-5', 'claude-sonnet-5-5'], codex: ['gpt-6.1-sol'] }, roles: { planner: 'claude/sonnet@latest', mine: 'claude/opus@latest' }, notify: { command: ['private-command'] } })
+    writeFileSync(file, before)
+    await withServer(new Store(home), async (port) => {
+      const own = { host: `127.0.0.1:${port}`, origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json' }
+      const post = (body, headers = own, path = '/api/roles') => new Promise((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, path, method: 'POST', headers }, (res) => { let s = ''; res.on('data', (d) => { s += d }).on('end', () => resolve({ status: res.statusCode, body: s })) })
+        req.on('error', reject).end(typeof body === 'string' ? body : JSON.stringify(body))
+      })
+      const settings = async () => JSON.parse((await get(port, { path: '/api/settings' })).body)
+      const { revision, roles } = await settings()
+      assert.ok(roles.find((r) => r.role === 'cross_check_fallback').options.every((o) => o.spec.startsWith('claude/')))
+      const good = { revision, roles: { implementer: 'claude/opus@latest', planner: 'claude/opus@latest' } }
+      for (const origin of [undefined, 'null', 'https://evil.example', `http://localhost:${port}`]) { const { origin: _, ...h } = own; assert.equal((await post(good, origin ? { ...h, origin } : h)).status, 403, String(origin)) }
+      assert.equal((await post(good, { ...own, 'content-type': 'text/plain' })).status, 403)
+      assert.equal((await post(good, { ...own, host: 'evil.example' })).status, 403)
+      assert.equal((await post(good, own, '/api/settings')).status, 405)
+      for (const bad of ['{ nope', 'null', { revision }, { revision, roles: {} }, { revision, roles: ['x'] }, { revision, roles: { mine: 'claude/opus@latest' } }, { revision, roles: { __proto__x: 'claude/opus@latest' } }, { revision, roles: { planner: 'claude/evil@pin' } }, { revision, roles: { planner: { a: 1 } } }, { revision, roles: { cross_check_fallback: 'codex/gpt@latest' } }, { revision, roles: { implementer: 'claude/opus@latest', planner: 'x' } }]) assert.ok([400, 409].includes((await post(bad)).status), JSON.stringify(bad))
+      assert.equal((await post({ revision, roles: {}, x: 'y'.repeat(5000) }).catch(() => ({ status: 400 }))).status, 400)
+      assert.equal(readFileSync(file, 'utf8'), before) // nothing above wrote
+      const saved = await post(good)
+      assert.equal(saved.status, 200)
+      const { roles: now, ...rest } = JSON.parse(readFileSync(file, 'utf8'))
+      const { roles: _, ...was } = JSON.parse(before)
+      assert.deepEqual([now, rest], [{ mine: 'claude/opus@latest', implementer: 'claude/opus@latest' }, was]) // planner is back on its default
+      assert.equal(readFileSync(join(home, 'backup', JSON.parse(saved.body).backup), 'utf8'), before)
+      assert.equal((await post(good)).status, 409) // based on the file from before
+      assert.equal((await settings()).roles.find((r) => r.role === 'implementer').model, 'claude-opus-5-5')
+      writeFileSync(file, '{ private-broken')
+      const broken = await post({ ...good, revision: createHash('sha256').update('{ private-broken').digest('hex') })
+      assert.deepEqual([broken.status, broken.body], [500, '{"error":"could not be saved"}'])
+      assert.equal(readFileSync(file, 'utf8'), '{ private-broken')
+    })
+  })
+})
+
+test('a signed yes: runs only for the exact spec or preview that was read, and for nothing the board does not offer', async () => {
+  await withHome(async ({ home }) => {
+    const store = new Store(home)
+    const base = { goal: 'g', repo: '/r', createdAt: 1, updatedAt: 1 }
+    const put = (id, over) => { store.save({ steps: [], history: [], agents: [], ...base, id, ...over }); return id }
+    put('A-spec', { stage: 'approve', spec: { title: 't', text: '# t', sha256: 'a'.repeat(64) } })
+    put('A-ask', { stage: 'approve', questions: ['q?'], spec: { title: 't', text: '# t', sha256: 'a'.repeat(64) } })
+    const preview = { id: 'p1', head: 'h', reviewer: 'sam', title: 't', body: 'b', commits: '', stat: '' }
+    put('A-ship', { stage: 'ready', shipPreparedAt: 1, shipPreview: preview })
+    put('A-lone', { stage: 'ready', shipPreparedAt: 1, shipPreview: { ...preview, reviewer: undefined } })
+    put('A-done', { stage: 'done', shipPreparedAt: 1, shipPreview: preview })
+    const acted = []
+    const act = async (d) => { acted.push(d); return d.action === 'ship' ? { ok: false, text: 'the branch changed' } : { ok: true, text: 'started' } }
+    const server = await startUi({ store, port: 0, act })
+    try {
+      const { port } = server.address()
+      const origin = `http://localhost:${port}`
+      const post = async (path, body, from = origin) => { const r = await fetch(`${origin.replace('localhost', '127.0.0.1')}${path}`, { method: 'POST', headers: { origin: from, 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) } }
+      const own = `http://127.0.0.1:${port}` // fetch sends this Host; a signature still has to come from the localhost page
+      const spec = { action: 'approve', run: 'A-spec', sha: 'a'.repeat(64) }
+      assert.equal((await post('/api/ask', spec, 'https://evil.example')).status, 403)
+      assert.equal((await post('/api/ask', spec, own)).key, null)
+      const k = generateKeyPairSync('ec', { namedCurve: 'P-256' })
+      const { code } = await post('/api/passkey', { id: 'aWQ=', publicKey: k.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }, own)
+      assert.equal((await post('/api/ask', spec, own)).key, null) // offered only
+      confirmPasskey(home, code)
+      const answer = ({ challenge }) => {
+        const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: Buffer.from(challenge, 'base64').toString('base64url'), origin }))
+        const authData = Buffer.concat([createHash('sha256').update('localhost').digest(), Buffer.from([5, 0, 0, 0, 0])])
+        return post('/api/yes', { clientData: clientData.toString('base64'), authData: authData.toString('base64'), signature: sign('sha256', Buffer.concat([authData, createHash('sha256').update(clientData).digest()]), k.privateKey).toString('base64') }, own)
+      }
+      for (const bad of [{ ...spec, sha: 'b'.repeat(64) }, { ...spec, action: 'ship' }, { ...spec, run: 'A-ask' }, { action: 'ship', run: 'A-lone', sha: 'p1' }, { action: 'ship', run: 'A-done', sha: 'p1' }, { ...spec, run: '../x' }, {}]) assert.equal((await post('/api/ask', bad, own)).status, 409, JSON.stringify(bad))
+      assert.equal((await post('/api/yes', { ...spec }, own)).status, 403)
+      const early = await post('/api/ask', spec, own)
+      store.update('A-spec', (r) => { r.spec.sha256 = 'c'.repeat(64) })
+      assert.equal((await answer(early)).status, 409) // the spec changed after it was read
+      assert.deepEqual(acted, [])
+      const now = { ...spec, sha: 'c'.repeat(64) }
+      const yes = await answer(await post('/api/ask', { ...now, extra: 1 }, own))
+      assert.deepEqual([yes.status, yes.text, acted], [200, 'started', [now]])
+      const refused = await answer(await post('/api/ask', { action: 'ship', run: 'A-ship', sha: 'p1' }, own))
+      assert.deepEqual([refused.status, refused.error], [409, 'the branch changed'])
+      const { runs } = JSON.parse((await get(port, { path: '/api/board' })).body)
+      const of = (id) => runs.find((r) => r.id === id)
+      assert.deepEqual([of('A-spec').wait.decision, of('A-spec').spec, of('A-ask').wait.decision, of('A-ask').spec, of('A-ship').wait.decision.sha, of('A-lone').wait.decision], [now, '# t', undefined, undefined, 'p1', undefined])
+    } finally { server.close(); server.closeAllConnections() }
+    await withServer(store, async (port) => assert.equal((await get(port, { method: 'POST', path: '/api/ask' })).status, 405)) // nothing to act with: no route
   })
 })

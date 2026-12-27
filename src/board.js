@@ -258,11 +258,11 @@ function nowRows(r, now) {
   return planner ? [row('Plan', planner.startedAt, planner)] : rows
 }
 
-/** The quota windows the file holds for a provider, as `{ windows, at }`; nothing for a missing or malformed entry. */
-function quotaOf(file, provider) {
+/** The quota windows the file holds for a provider, as `{ windows, at }`; nothing for a missing or malformed entry. A window that has reset since is left out: its number is about the time before. */
+function quotaOf(file, provider, now) {
   const q = file?.[provider]
   if (!q || !Array.isArray(q.windows) || !Number.isFinite(q.at)) return {}
-  const windows = q.windows.filter((w) => w && Number.isFinite(w.usedPercent) && typeof w.name === 'string' && w.name).map((w) => ({ name: w.name, usedPercent: w.usedPercent, ...(Number.isFinite(w.resetsAt) && { resetsAt: w.resetsAt }) }))
+  const windows = q.windows.filter((w) => w && Number.isFinite(w.usedPercent) && !(w.resetsAt <= now) && typeof w.name === 'string' && w.name).map((w) => ({ name: w.name, usedPercent: w.usedPercent, ...(Number.isFinite(w.resetsAt) && { resetsAt: w.resetsAt }) }))
   return windows.length ? { windows, at: q.at } : {}
 }
 
@@ -280,7 +280,7 @@ function plansOf(all, now, quota) {
     }
     const models = modelsOf(rows)
     const pct = shares(models.map((m) => m.new))
-    return { name, provider, new: sum(rows), runs: runs.size, models: models.map(({ key, ...m }, i) => ({ name: m.name, color: m.color, new: m.new, pct: pct[i] })), ...quotaOf(quota, provider) }
+    return { name, provider, new: sum(rows), runs: runs.size, models: models.map(({ key, ...m }, i) => ({ name: m.name, color: m.color, new: m.new, pct: pct[i] })), ...quotaOf(quota, provider, now) }
   })
 }
 
@@ -308,6 +308,17 @@ function mrOf(r) {
  * ticket key such as `NO-1` would not), else the "show me" message, which the hook never lets through.
  */
 const yesOr = (r, yes, showMe) => (isNamedYes(yes, r.id) && isApproval(yes.replace(new RegExp(`(?<![\\w-])${r.id}(?![\\w-])`, 'g'), '')) ? yes : showMe)
+
+/**
+ * What the user can decide on the page for a run: `{ action: 'approve'|'ship', run, sha }`, or null. `sha` names exactly what they read (the
+ * spec's sha256, the preview's id). Ship needs what `ardhan ship` needs: a prepared preview, a reviewer or none by choice, no local path in the proof.
+ */
+export function decisionOf(r) {
+  if (!r || r.kind || waitsOnMainChat(r)) return null
+  if (r.stage === 'approve') return r.spec?.sha256 && !r.questions?.length ? { action: 'approve', run: r.id, sha: r.spec.sha256 } : null
+  const p = r.shipPreview
+  return ['ready', 'ship'].includes(r.stage) && r.shipPreparedAt && p?.id && (p.reviewer || p.noReviewer) && !proofWarning(p, 'mr-section.md') ? { action: 'ship', run: r.id, sha: p.id } : null
+}
 
 /** What the user says to Ardhan about a waiting run, and what it does: `{ kind: answer|yes, ask, questions, message, does }`. */
 function waitOf(r, { name, mr, you, panel }) {
@@ -426,8 +437,9 @@ function imagesOf(id, readers) {
   return out
 }
 
-/** The panel data of a run waiting at READY: the ship preview, or the review draft. */
+/** The panel data of a waiting run: the spec to approve, the ship preview, or the review draft. */
 function panelOf(r, readers) {
+  if (decisionOf(r)?.action === 'approve') return { spec: r.spec.text }
   if (r.stage !== 'ready' && r.stage !== 'ship') return {}
   const images = imagesOf(r.id, readers)
   const withImages = Object.keys(images).length ? { images } : {}
@@ -478,7 +490,7 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
     repairs: repairsOf(r),
     live: stopped ? 'Stopped: its engine is gone' : lines[0].replace(/^▶ NOW\s+/, ''),
     you,
-    ...(waiting && { at: r.ready?.at ?? r.paused?.at ?? r.stageAt ?? r.updatedAt, why: why(r), wait: waitOf(r, { name, mr, you, panel }) }),
+    ...(waiting && { at: r.ready?.at ?? r.paused?.at ?? r.stageAt ?? r.updatedAt, why: why(r), wait: { ...waitOf(r, { name, mr, you, panel }), ...(decisionOf(r) && { decision: decisionOf(r) }) } }),
     ...(stopped && { at: r.updatedAt, wait: { kind: 'yes', ask: 'Stopped: its engine is gone', questions: [], does: 'Continues the run from its last saved step.', message: `Ardhan, resume ${name} (${r.id}${mr ? `, ${mr.word} ${mr.ref}` : ''}).` } }),
     rounds,
     criteria: criteriaOf(r),

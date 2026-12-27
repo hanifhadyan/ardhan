@@ -49,7 +49,7 @@ cross-check, ChatGPT) plan, and `glab` or `gh` for MRs. Ardhan stores no login a
 | `/ardhan clean` | Delete worktrees of finished runs. A merged run's branch is deleted on origin and locally; every other branch stays. |
 | `/ardhan models` | Which model does which role. |
 | `ardhan usage [--days N]` | Tokens used, by project, role and model. |
-| `ardhan ui` | The run board, an animated office, at `http://127.0.0.1:7311/`. |
+| `ardhan ui` | The run board, an animated office, at `http://localhost:7311/`. |
 | `/ardhan audit [DOC...]` | On demand: audit the whole codebase with the dash plugin; a report, no changes. |
 
 To review a whole codebase, just ask for it, say "dash flow", or run `/ardhan audit [DOC...]` (on demand). It runs the
@@ -79,7 +79,7 @@ Big goals can be split into up to 6 tasks that run in parallel, each in its own 
 ## Watch your runs
 
 - **Run board:** `ardhan ui`. Your runs as an animated office: who works on what with a live log, what waits for you, and each
-  run's review, ship preview and token use. Read-only.
+  run's review, ship preview and token use. You can change each role's model there, and approve a spec or a ship with Windows Hello.
 - **Hermes dashboard:** the same data in an **Ardhan** tab.
 - **Phone:** set `notify` in `~/.ardhan/config.json` to get a Telegram message per stage, with buttons.
 

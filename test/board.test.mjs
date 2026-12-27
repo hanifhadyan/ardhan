@@ -809,7 +809,7 @@ test('plans: new tokens of the last 24 hours per plan and model, shares add up t
   ] })
   const codex = run('A-P2', { stage: 'done', agents: [used('d', 'implementer', 500, { provider: 'codex', model: 'gpt-6.1-sol', endedAt: hours(1) })] })
   const old = run('A-P3', { stage: 'done', agents: [used('e', 'implementer', 777, { endedAt: hours(30), startedAt: hours(31) })] })
-  const quota = { claude: { windows: [{ name: 'five_hour', usedPercent: 17, resetsAt: NOW + 1000 }, { name: 'seven_day', usedPercent: 33 }, { name: 'bad', usedPercent: 'x' }, { name: { toString: null }, usedPercent: 5 }, { name: '', usedPercent: 5 }, { name: 7, usedPercent: 5 }, null], at: hours(20) } }
+  const quota = { claude: { windows: [{ name: 'five_hour', usedPercent: 17, resetsAt: NOW + 1000 }, { name: 'seven_day', usedPercent: 33 }, { name: 'reset', usedPercent: 268, resetsAt: NOW - 1 }, { name: 'bad', usedPercent: 'x' }, { name: { toString: null }, usedPercent: 5 }, { name: '', usedPercent: 5 }, { name: 7, usedPercent: 5 }, null], at: hours(20) } }
   const { plans } = board(storeWith([recent, codex, old]), { now: NOW, readers: { quota: () => quota } })
   assert.deepEqual(plans[0], {
     name: 'Claude Max', provider: 'claude', new: 4000, runs: 1,
