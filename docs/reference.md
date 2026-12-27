@@ -700,10 +700,9 @@ uses the system `tar` (Linux, macOS, Windows 10 1803 or later).
 
 ## Run board
 
-One flow board of live state: every unfinished run and the 10 newest finished ones, each in one column (Plan, Build,
-Review, Needs answer, Needs approval, Shipped). A run that waits for you says whether it needs an answer or only a yes, and
-gives the exact chat message to copy. Its side panel has the ask, Tokens, To-do, Timeline, Files, Review and Ship tabs. The page
-is read-only: it has no ship, post, approve or stop button, and copying the message is all it does. Your own message in
+`ardhan ui` serves one local page: every unfinished run and the 10 newest finished ones, drawn as a bookstore office with one animal per
+kind of work. A run that waits for you says whether it needs an answer or only a yes, and gives the exact chat message to copy.
+The page is read-only: it has no ship, post, approve or stop button, and copying the message is all it does. Your own message in
 the chat is the approval.
 
 For a run that waits to ship or post, the engine has already prepared the ship preview (at READY) or the review draft,
@@ -712,43 +711,37 @@ the review of !64 (A-y).`). It shows that yes only when the yes can finish: the 
 can be read and is the one the run recorded, a preview has a reviewer (or `--no-reviewer`) and no local path left in its
 proof. Otherwise it offers "show me the preview" first, which the hook never reads as a yes. See Ship and Reviews for how the hook reads that yes.
 
-What it shows while runs work:
+What it shows:
 
-- **Title.** Each card says what the run is about, in at most two lines: the spec's title, or the goal's first line while it
-  is still planning. The side panel shows it whole. A run whose planner failed ends as `cancelled` (`plan_failed`) and
-  leaves the board; start it again.
-- **Now.** One row per running step (team tasks too): who runs it, model, effort, elapsed time, new tokens per minute and
-  what the agent does (`reading README.md`, `editing …`, `running …`), with paths shortened and shell words allow-listed.
-  A run that is planning shows its planner as the Plan row.
-- **Review chips.** Per review round, one chip per reviewer lane (code, security, UI, UX, tester, cross-check) and the
-  acceptance-criteria meter; each chip updates as that reviewer finishes, before the round's verdict.
-- **Tokens tab.** New, cached and all tokens of the run, split by model and by stage (Plan, Build, Review, Real test,
-  UI / UX, Repair, Retro), down to each agent. A band (Small, Normal, Big, Over: below p25, to p75, to p95, above) compares
-  the run and each stage with the finished runs of the last 30 days; with fewer than 10 of them it says "No baseline".
-- **Plan pills.** One per subscription (Claude Max, ChatGPT Plus): new tokens of the last 24 hours by model, and the quota
+- **Crew cards.** One per running worker: run, step, model, effort, new tokens per minute, the current action with its file, and the
+  criterion, Done-when line or real-test case it works on. Only a coworker with recorded work moves; the others sit still and read "idle".
+- **Checklist.** `claimed` is what the worker says in its own todo list; `proved` comes only from a review's verdict. The current item is
+  as exact as the worker keeps that list.
+- **Live log.** The last 30 actions of a running worker, kept in its run record (`agents[].log`) and dropped when it ends. File tools keep
+  their path and a shell command only its program. A test command also names the test files it runs, when they exist in the worktree. The filter runs
+  before the log is stored, so no command text or search query gets into it.
+- **Runs.** A card per open run, with a project filter and a search that also finds finished runs. "Finished runs" lists the last ten.
+  A run whose engine is gone without ending it (a crash, a restart) reads "Stopped" and gives the resume message. A run whose
+  planner failed ends as `cancelled` (`plan_failed`) and leaves the page; start it again.
+- **Run details.** Click a run: what it waits for, then To-do, Timeline, Files, Review (each round's reviewers and criteria, or the
+  review draft), Ship (the prepared preview with its proof) and Tokens.
+- **Tokens.** New and cached tokens of the run, by model and by stage (Plan, Build, Review, Real test, UI / UX, Repair, Retro), down to
+  each agent. The size (small, normal, big, unusually big: below p25, to p75, to p95, above) compares with the finished runs of the
+  last 30 days; it needs 10 of them.
+- **Plans.** One per subscription (Claude Max, ChatGPT Plus): new tokens of the last 24 hours by model, and the quota
   windows from `~/.ardhan/quota.json` when that file has them.
+- **Settings.** Shown only: each role's model now, the next cross-check's model and why, each project's `maxRounds`, `crossCheck` and
+  `lessons` (`GET /api/settings`). Names, animals, scarves and the light are looks, saved in the browser.
 
 The Hermes plugin also adds a read-only **Ardhan** tab to the Hermes dashboard (`hosts/hermes/ardhan/dashboard`): it runs
 `ardhan board --json` and shows what needs you, what runs and what finished.
 
 ```bash
-ardhan ui            # http://127.0.0.1:7311/ ; --port N to change it; /office for the animated office
+ardhan ui            # http://127.0.0.1:7311/ ; --port N to change it
 ardhan board --json  # the same data as JSON
 ```
 
-**The office** (`/office`, linked from the board) shows the same data as a bookstore office with one animal per kind of work:
-
-- **Crew cards.** One per running worker: run, step, model, the current action with its file, and the criterion, Done-when line or
-  real-test case it works on. Only a coworker with recorded work moves; the others sit still and read "idle".
-- **Checklist.** `claimed` is what the worker says in its own todo list; `proved` comes only from a review's verdict. The current item is
-  as exact as the worker keeps that list.
-- **Live log.** The last 30 actions of a running worker, kept in its run record (`agents[].log`) and dropped when it ends. File tools keep
-  their path and a shell command only its program, as on the board. A test command also names the test files it runs, when they exist in the worktree. The filter runs
-  before the log is stored, so no command text or search query gets into it.
-- **Settings.** Shown only: each role's model now, the next cross-check's model and why, each project's `maxRounds`, `crossCheck` and
-  `lessons` (`GET /api/settings`). Names, animals, scarves and the light are looks, saved in the browser.
-
-The pages refresh every 3 s. The server listens on `127.0.0.1` only, answers `GET /`, `GET /office` and its five images, `GET /api/board`, `GET /api/settings` and `GET /proof/<run>/<file>`
+The page refreshes every 3 s. The server listens on `127.0.0.1` only, answers `GET /` (also as `/office`, where the page was first) and its five images, `GET /api/board`, `GET /api/settings` and `GET /proof/<run>/<file>`
 and nothing else (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
 `/proof/` serves only images (`.png .jpg .jpeg .gif .webp`) and a run's root `index.html`, from the real
 `<ARDHAN_HOME>/proof/<run>/`; anything else (a `..` or `%2e%2e` segment, an encoded `%2F`, a symlink pointing out or a symlinked run folder, an absolute path, a
@@ -842,7 +835,7 @@ python3 -m unittest discover -s hosts/hermes -p test_dashboard.py    # Hermes da
 | `src/self.js` | self-improvement: which Ardhan issue is due, the landing rules, land and revert a self-fix |
 | `src/models.js` | `@latest` model resolution, GPT quota policy |
 | `src/usage.js` | token numbers and `ardhan usage` |
-| `src/board.js`, `src/ui-server.js`, `ui/index.html` | the run board: read model, local server, the page |
+| `src/board.js`, `src/ui-server.js`, `ui/index.html` | the run board: read model, local server, the page (artwork in `ui/office/`) |
 | `src/skills.js`, `src/skills-eval.js` | skill router and its eval |
 | `src/skills-bundle.js` | `ardhan skills export/import`: move personal skills between machines |
 | `lib/client.js` | the Ardhan sidebar tab (DSH) |

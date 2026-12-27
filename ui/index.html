@@ -3,347 +3,292 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Ardhan board</title>
+<title>Ardhan</title>
 <style>
-  /* The flow board's look: one neutral dark scale and one accent; colour only on dots, chips and the two waiting headings. */
   :root { color-scheme: dark;
-    --bg: #0b0b0d; --s1: #131316; --s2: #18181c; --s3: #1f1f24; --b1: #232328; --b2: #2e2e35;
-    --tx: #ededef; --tx2: #a1a1aa; --tx3: #6b6b74; --mute: #8c8c96; /* --tx3 only where nothing is read; --mute for small text (AA on --bg and --s1) */
-    --ac: #8b5cf6; --ac2: #a78bfa; --you: #f5a524; --yes: #2dd4bf; --yes-tx: #5eead4; --ok: #22c55e; --bad: #ef4444; --bad-tx: #fca5a5;
-    --mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace; --ease: cubic-bezier(.22, 1, .36, 1);
-    --m-opus: #a78bfa; --m-sonnet: #60a5fa; --m-haiku: #94a3b8; --m-gpt: #fb923c; } /* model colours; any other model uses --tx3 */
+    --bg: #1b181e; --s1: #231f26; --s2: #2b252d; --s3: #3a3036; --edge: #453c44; --tx: #fff2da; --mute: #c8bcc1;
+    --gold: #ffd490; --sage: #a1e1c4; --teal: #7fe3cf; --violet: #c3b1ff; --coral: #ffb68e;
+    --mono: ui-monospace, "Cascadia Mono", Consolas, monospace; --ease: cubic-bezier(.22, 1, .36, 1); }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg) radial-gradient(#ffffff0a 1px, transparent 1px) 0 0 / 22px 22px; color: var(--tx); font: 13px/1.5 Inter, ui-sans-serif, system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
-  button, input, select { font: inherit; color: inherit; }
-  button { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
-  select, input { color: var(--tx); background: var(--s1); } /* the native controls keep the dark scheme */
-  option { background: var(--s2); color: var(--tx); }
-  a { color: var(--ac2); text-decoration: none; } a:hover { text-decoration: underline; }
-  :focus-visible { outline: 2px solid var(--ac2); outline-offset: 2px; border-radius: 4px; }
-  .muted { color: var(--tx2); }
-  .small { font-size: 11.5px; }
-  .dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; flex: none; background: var(--tx3); }
-  .dot.run { background: var(--ac); box-shadow: 0 0 0 0 #8b5cf6aa; animation: ring 1.8s infinite; } /* the working pulse */
-  .dot.you { background: var(--you); } .dot.yes { background: var(--yes); } .dot.done { background: var(--ok); } .dot.fail { background: var(--bad); }
-  @keyframes ring { 70% { box-shadow: 0 0 0 6px #8b5cf600; } 100% { box-shadow: 0 0 0 0 #8b5cf600; } }
-  @keyframes enter { from { opacity: 0; transform: translateY(6px); } }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--tx); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
+  button, select, input { font: inherit; color: inherit; background: #322c33; border: 1px solid #544851; border-radius: 8px; min-height: 36px; padding: 6px 12px; max-width: 100%; }
+  button { cursor: pointer; font-weight: 600; } button:hover, select:hover { background: #45393e; }
+  button[aria-pressed="true"] { background: var(--gold); color: #322126; border-color: transparent; }
+  a { color: var(--gold); }
+  :focus-visible { outline: 3px solid #ffcd77; outline-offset: 2px; }
+  h1, h2 { font: normal 23px/1.25 Georgia, serif; margin: 0; } h3 { font-size: 14px; margin: 16px 0 6px; } p { margin: 6px 0 10px; color: var(--mute); }
+  small, .sub { font-size: 12.5px; font-weight: 400; color: var(--mute); }
+  code, .mono { font: 12.5px var(--mono); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; } .group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .quiet { background: none; border-color: transparent; }
+  .warn { color: var(--coral); }
 
-  /* top bar */
-  .top { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 18px; padding: 14px 20px; border-bottom: 1px solid var(--b1); position: relative; z-index: 5; } /* over the board, so a plan popover covers the cards */
-  h1 { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 600; letter-spacing: -.01em; margin: 0; }
-  h1 i { width: 18px; height: 18px; border-radius: 5px; background: var(--tx); display: grid; place-items: center; color: var(--bg); font: 700 11px var(--mono); font-style: normal; }
-  #filters { display: flex; flex-wrap: wrap; gap: 2px; background: var(--s1); border: 1px solid var(--b1); border-radius: 8px; padding: 2px; }
-  .filter { padding: 4px 10px; border-radius: 6px; color: var(--tx2); display: flex; gap: 6px; align-items: center; transition: background .2s, color .2s; }
-  .filter:hover { color: var(--tx); }
-  .filter[aria-pressed="true"] { background: var(--s3); color: var(--tx); }
-  .filter b { font: 500 11px var(--mono); color: var(--mute); }
-  .tools { display: flex; gap: 8px; margin-left: auto; align-items: center; }
-  .tools select, .tools input { height: 30px; border: 1px solid var(--b1); border-radius: 8px; padding: 0 8px; background: var(--s1); color: var(--tx2); transition: border-color .2s; }
-  .tools select:hover, .tools input:hover, .tools input:focus { border-color: var(--b2); }
-  .tools input { width: 17rem; color: var(--tx); }
-  .tools input::placeholder { color: var(--mute); opacity: 1; }
-  #status { margin: 0; padding: .5rem 20px 0; font-weight: 600; color: var(--bad-tx); }
-  #status:empty { display: none; }
+  header { padding: 10px 16px; background: var(--s1); border-bottom: 1px solid var(--edge); }
+  #status { margin: 0; padding: 8px 16px; background: #412e2b; color: var(--coral); font-weight: 600; } #status:empty { display: none; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 430px; grid-template-rows: auto auto 1fr; }
+  main.ambient { display: block; } main.ambient aside, main.ambient #runs { display: none; }
 
-  /* flow board */
-  .layout { display: flex; align-items: flex-start; gap: 16px; padding: 16px 20px 40px; }
-  main { flex: 1; min-width: 0; overflow-x: auto; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(14rem, 1fr); gap: 10px; align-items: start; }
-  main > p { margin: 0; color: var(--mute); }
-  .col { min-height: 24rem; padding: 0 2px; min-width: 0; }
-  .col h2 { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 10px; padding: 0 4px 8px; border-bottom: 1px solid var(--b1); font: 500 10.5px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); }
-  .col h2 span { font-size: 11px; letter-spacing: 0; }
-  .col-answer h2 { color: var(--you); border-bottom-color: currentColor; }
-  .col-approve h2 { color: var(--yes-tx); border-bottom-color: currentColor; }
-  .col-answer h2 span, .col-approve h2 span { color: inherit; }
-  .col ul { list-style: none; margin: 0; padding: 0; }
-  .col li { margin: 0 0 8px; }
-  .card { display: block; width: 100%; text-align: left; border: 1px solid var(--b1); border-radius: 9px; background: var(--s1); padding: 10px 11px 9px; transition: border-color .15s, background .15s, box-shadow .3s; }
-  .card:hover { background: var(--s2); border-color: var(--b2); }
-  .card[aria-pressed="true"] { border-color: var(--tx2); background: var(--s2); }
-  .card.wait-answer { border-color: #f5a52466; box-shadow: inset 3px 0 0 var(--you); }
-  .card.wait-yes { border-color: #2dd4bf55; box-shadow: inset 3px 0 0 var(--yes); }
-  .card.working { border-color: #8b5cf655; box-shadow: 0 0 0 1px #8b5cf61f, 0 12px 32px -16px #8b5cf6aa; }
-  .card > span { display: block; margin-top: 6px; }
-  .card > span:first-child { margin-top: 0; display: flex; align-items: center; gap: 7px; }
-  .name { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .card > .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.4; color: var(--tx); } /* not the wait colour a waiting card sets; the panel shows the whole title */
-  .ref, .tag { font: 10.5px var(--mono); color: var(--mute); white-space: nowrap; }
-  .tag { border: 1px solid var(--b2); border-radius: 4px; padding: 0 4px; }
-  .round, .card > .round { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--b1); font-size: 11.5px; }
-  .rn { font: 600 10.5px var(--mono); color: var(--mute); margin-right: 2px; }
-  /* icons: every icon on the page is a Lucide icon (inline SVG, stroke in currentColor). `.ico` sits in text at 1em; `.si` is a status
-     icon with a fixed box, coloured and animated by its state class (`s-<state>`), the same in chips, the criteria, tasks and the timeline */
-  .ico, .si { display: inline-grid; place-items: center; flex: none; }
-  .ico { width: 1em; height: 1em; vertical-align: -.15em; }
-  .ico svg, .si svg { width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
-  .si { width: 13px; height: 13px; color: var(--tx3); }
-  .si.s-running { color: var(--ac2); animation: spin .9s linear infinite; }
-  .si.s-pass, .si.s-done, .si.s-merged, .si.s-met { color: var(--ok); }
-  .si.s-fail, .si.s-failed, .si.s-stopped { color: var(--bad); }
-  .si.s-blocked, .si.s-paused, .si.s-open { color: var(--you); }
-  /* reviewer chips: the status icon carries the state and has an aria-label; it has one box, so a state change never resizes the chip */
-  .chip { display: inline-flex; align-items: center; gap: 5px; height: 18px; padding: 0 6px 0 4px; border-radius: 5px; border: 1px solid var(--b1); background: var(--s2); font: 500 10.5px var(--mono); color: var(--tx2); white-space: nowrap; }
-  .chip .n { font-weight: 600; } .chip .rep { color: var(--mute); }
-  .chip-running { color: var(--tx); border-color: #8b5cf666; }
-  .chip-pass { border-color: #22c55e40; }
-  .chip-fail { color: var(--bad-tx); border-color: #ef444466; background: #ef44440f; }
-  .chip-skipped { opacity: .5; }
-  /* stage pips: five, filled up to the stage; the current one sweeps while the run works */
-  .card > .pips { display: flex; gap: 3px; margin-top: 8px; }
-  .pips i { flex: 1; height: 3px; border-radius: 2px; background: var(--b2); }
-  .pips i.on { background: var(--ac2); }
-  .col-done .pips i.on { background: var(--ok); }
-  .wait-answer .pips i.cur { background: var(--you); } .wait-yes .pips i.cur { background: var(--yes); } .card.blocked .pips i.cur { background: var(--bad); }
-  .card.working .pips i.cur { background: linear-gradient(90deg, var(--ac) 0 35%, #c4b5fd 50%, var(--ac) 65%) 0 0 / 200% 100%; animation: sweep 1.4s linear infinite; }
-  /* criteria meter: one status icon per criterion, like the To-do list: an empty circle (not checked), circle-check (met), circle-alert (open) */
-  .card > .acm { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
-  .acb { display: flex; flex-wrap: wrap; gap: 3px; }
-  .acn { font: 600 11px var(--mono); color: var(--tx2); }
-  /* one-shot motion: a class that is only put on a real change (never on a first load or an unchanged refresh) */
-  .si.pop, .si.tick { animation: pop .45s var(--ease); }
-  .card.flash { animation: flash 1.1s var(--ease); }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  @keyframes sweep { to { background-position: -200% 0; } }
-  @keyframes pop { 0% { transform: scale(.4); } 60% { transform: scale(1.25); } 100% { transform: scale(1); } }
-  @keyframes flash { 0% { background: #8b5cf633; } 100% { background: var(--s1); } }
-  .live { font: 11px/1.4 var(--mono); color: var(--tx2); margin-top: 8px; padding-top: 7px; border-top: 1px solid var(--b1); overflow-wrap: anywhere; }
-  .wait { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--b1); font-weight: 500; font-size: 12px; }
-  .wait-answer { color: #fcd34d; } .wait-yes { color: var(--yes-tx); }
+  #room { position: relative; overflow: hidden; background: #171624; height: clamp(430px, 43vw, 680px); isolation: isolate; } .ambient #room { height: clamp(430px, 60vw, 82vh); }
+  #floor { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
+  .bar { position: absolute; inset: auto 12px 10px; display: flex; justify-content: space-between; gap: 6px; pointer-events: none; } .bar > * { pointer-events: auto; } .bar button, .bar select { background: #27212af5; }
+  .tag, #tip { position: absolute; background: #241e24f7; border: 1px solid #917357; border-radius: 6px; box-shadow: 0 4px 10px #100b1266; font-size: 12px; padding: 5px 9px; min-height: 28px; max-width: 270px; }
+  .tag { transform: translate(-50%, -50%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: left .25s var(--ease), top .25s var(--ease); } .tag b { color: var(--gold); }
+  #tip { pointer-events: none; z-index: 3; color: #ffe0aa; }
 
-  /* side panel */
-  #panel { flex: 0 0 28rem; width: 28rem; position: sticky; top: 12px; max-height: calc(100vh - 24px); overflow-y: auto; overflow-x: hidden; background: var(--s1); border: 1px solid var(--b1); border-radius: 12px; padding: 14px 16px 20px; scrollbar-width: thin; scrollbar-color: var(--b2) transparent; animation: enter .35s var(--ease); }
-  #panel[hidden] { display: none; }
-  .phead { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-  .phead h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -.01em; line-height: 1.35; }
-  .close { color: var(--mute); padding: 2px 8px; border-radius: 5px; white-space: nowrap; }
-  .close:hover { background: var(--s3); color: var(--tx); }
-  #panel > p.small { font-family: var(--mono); font-size: 11px; color: var(--mute); margin: 4px 0; overflow-wrap: anywhere; }
-  .ask { border: 1px solid var(--b2); border-left: 3px solid var(--you); border-radius: 8px; background: var(--s2); padding: 10px 12px; margin: 10px 0 4px; }
-  .ask[data-kind="yes"] { border-left-color: var(--yes); }
-  .ask h3 { margin: 6px 0; font-size: 13px; font-weight: 600; color: #fcd34d; }
-  .ask[data-kind="yes"] h3 { color: var(--yes-tx); }
-  .ask p { margin: 6px 0; }
-  .ask ol { margin: 6px 0; padding-left: 20px; }
-  .ask li { margin: 4px 0; white-space: pre-wrap; }
-  .ask li::marker { font: 11px var(--mono); color: var(--you); }
-  .kind { font: 500 10.5px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); margin: 0; }
-  pre { background: var(--bg); border: 1px solid var(--b1); border-radius: 6px; padding: 7px 9px; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; font: 11.5px/1.5 var(--mono); color: var(--tx); }
-  code { font: 11.5px var(--mono); background: var(--s3); border: 1px solid var(--b1); border-radius: 4px; padding: 1px 4px; }
-  pre code { background: none; border: 0; padding: 0; }
-  .copy { font: 500 11px var(--mono); color: var(--tx); border: 1px solid var(--b2); background: var(--s3); border-radius: 6px; padding: 5px 10px; transition: border-color .2s; }
-  .copy:hover { border-color: var(--tx3); }
-  .copied { margin-left: 10px; font-weight: 600; color: var(--ok); }
-  .copybox { position: fixed; left: -9999px; top: 0; opacity: 0; }
-  .tabs { display: flex; flex-wrap: wrap; gap: 16px; border-bottom: 1px solid var(--b1); margin-top: 12px; }
-  .tab { padding: 8px 0; color: var(--mute); border-bottom: 1.5px solid transparent; margin-bottom: -1px; }
-  .tab:hover { color: var(--tx); }
-  .tab[aria-selected="true"] { color: var(--tx); border-color: var(--tx); }
-  .tabbody { padding-top: 8px; }
-  .tabbody p { margin: 6px 0; }
-  .tabbody ul.plain, .tabbody ol.plain { list-style: none; padding: 0; margin: 4px 0; }
-  .tabbody li.item { padding: 6px 0; border-bottom: 1px solid var(--b1); font-size: 12px; color: var(--tx2); }
-  .tabbody ol.plain li.item > .si { margin-right: 8px; vertical-align: -2px; } /* the timeline's step icon */
-  /* Tokens tab (ported from the mock-up). Growth and entry motion is made with Element.animate / a one-shot class on a real change only. */
-  .total { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-  .total .big { font: 600 26px/1.1 var(--mono); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
-  .total .unit { color: var(--tx2); }
-  .rate { font: 500 11px var(--mono); color: var(--ac2); }
-  .sides { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 4px; }
-  .seg { display: inline-flex; background: var(--bg); border: 1px solid var(--b1); border-radius: 7px; padding: 2px; margin-left: auto; }
-  .seg button { padding: 2px 9px; border-radius: 5px; color: var(--mute); font-size: 11.5px; }
-  .seg button[aria-pressed="true"] { background: var(--s3); color: var(--tx); }
-  .strip { display: flex; height: 10px; border-radius: 5px; overflow: hidden; background: var(--s3); margin: 12px 0 8px; gap: 2px; }
-  .strip i { display: block; height: 100%; min-width: 2px; }
-  .legend { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
-  .legend li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto 3.4rem; gap: 8px; align-items: center; font-size: 12px; }
-  .sw { width: 10px; height: 10px; border-radius: 3px; }
-  .legend .plan { font: 10px var(--mono); color: var(--mute); border: 1px solid var(--b2); border-radius: 4px; padding: 0 4px; margin-left: 6px; }
-  .num { font: 500 12px var(--mono); font-variant-numeric: tabular-nums; text-align: right; }
-  .pct { font: 500 12px var(--mono); color: var(--tx2); text-align: right; font-variant-numeric: tabular-nums; }
-  h3.sech { margin: 18px 0 8px; font: 500 10.5px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); display: flex; justify-content: space-between; }
-  .stages { list-style: none; margin: 0; padding: 0; }
-  .stages > li { border-bottom: 1px solid var(--b1); }
-  .srow { display: grid; grid-template-columns: 5.4rem minmax(0, 1fr) 3.2rem 2.4rem 5.9rem; gap: 8px; align-items: center; width: 100%; padding: 7px 0; } /* the last column holds the longest chip, NO BASELINE */
-  .srow:hover .sname { color: var(--tx); }
-  .sname { color: var(--tx2); display: flex; align-items: center; gap: 6px; white-space: nowrap; }
-  .track { height: 14px; background: var(--s2); border-radius: 4px; position: relative; overflow: hidden; }
-  .fill { display: flex; height: 100%; gap: 1px; position: relative; }
-  .fill i { display: block; height: 100%; }
-  .fill.on::after { content: ""; position: absolute; top: 0; bottom: 0; width: 28px; background: linear-gradient(90deg, #ffffff00, #ffffff55); animation: shine 1.4s var(--ease) infinite; right: 0; } /* a running stage */
-  @keyframes shine { 0% { opacity: .2; } 50% { opacity: 1; } 100% { opacity: .2; } }
-  .agents { list-style: none; margin: 0 0 8px; padding: 0 0 0 5.6rem; }
-  .agents li { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto auto 4.2rem; gap: 8px; align-items: center; font-size: 11.5px; padding: 2px 0; color: var(--tx2); }
-  .agents .sw { width: 8px; height: 8px; border-radius: 2px; }
-  .chev { color: var(--mute); font-size: 10px; display: inline-block; transition: transform .2s; }
-  [aria-expanded="true"] .chev { transform: rotate(90deg); }
-  /* size bands */
-  .band { font: 600 10px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; border-radius: 4px; padding: 3px 6px; border: 1px solid; white-space: nowrap; justify-self: start; }
-  .band.b-small { color: var(--tx2); border-color: var(--b2); }
-  .band.b-normal { color: #86efac; border-color: #22c55e66; background: #22c55e14; }
-  .band.b-big { color: #fcd58a; border-color: #f5a52466; background: #f5a52414; }
-  .band.b-over { color: var(--bad-tx); border-color: #ef444477; background: #ef44441a; }
-  .band.b-none { color: var(--mute); border-color: var(--b1); }
-  .scale { margin-top: 12px; }
-  .scalewrap { position: relative; }
-  .zones { position: relative; display: flex; height: 8px; border-radius: 4px; overflow: hidden; gap: 2px; }
-  .zones i { display: block; height: 100%; }
-  .zones .z-small { background: #2e2e35; } .zones .z-normal { background: #22c55e55; } .zones .z-big { background: #f5a52455; } .zones .z-over { background: #ef444455; }
-  .needle { position: absolute; top: -4px; width: 3px; height: 16px; border-radius: 2px; background: var(--tx); box-shadow: 0 0 0 2px var(--s1); margin-left: -1px; }
-  .ticks { position: relative; height: 16px; font: 10px var(--mono); color: var(--mute); }
-  .ticks span { position: absolute; top: 3px; padding-left: 4px; border-left: 1px solid var(--b2); white-space: nowrap; }
-  .why { font-size: 11.5px; color: var(--tx2); margin-top: 2px; }
-  /* Now block (panel header) and the card's live rows */
-  .now { margin-top: 12px; border: 1px solid #8b5cf633; border-radius: 9px; background: var(--bg); padding: 8px 10px 4px; box-shadow: 0 10px 28px -18px #8b5cf6aa; }
-  .now h4 { margin: 0 0 4px; font: 500 10.5px/1.4 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--ac2); }
-  .now ul { list-style: none; margin: 0; padding: 0; }
-  .nrow { padding: 6px 0; border-top: 1px solid var(--b1); }
-  .nrow:first-child { border-top: 0; }
-  .nrow.enter, .lrow.enter { animation: enter .35s var(--ease); }
-  .n1 { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
-  .n1 b { font-weight: 600; font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .n1 .meta { font: 10.5px var(--mono); color: var(--mute); white-space: nowrap; font-variant-numeric: tabular-nums; }
-  .n1 .meta em { font-style: normal; color: var(--ac2); }
-  .n2 { margin: 2px 0 0 18px; font-size: 11.5px; color: var(--tx2); display: flex; gap: 6px; align-items: baseline; min-width: 0; }
-  .n2 code { font: 11px var(--mono); color: var(--tx); background: none; border: 0; padding: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
-  .verb { color: var(--yes-tx); white-space: nowrap; }
-  .verb.v-read { color: var(--tx2); } .verb.v-check { color: var(--you); }
-  .dot.chk { background: var(--you); }
-  .nowidle { padding: 6px 0; color: var(--mute); font-size: 12px; }
-  .card > .lrows { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--b1); display: grid; gap: 3px; }
-  .lrow { display: grid; grid-template-columns: 7px minmax(0, 1fr) auto; gap: 7px; align-items: center; font-size: 11.5px; }
-  .lrow .what { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--tx2); }
-  .lrow .what b { font-weight: 600; color: var(--tx); }
-  .lrow .what .verb { margin-left: 4px; }
-  .lrow .what code { font: 11px var(--mono); color: var(--tx); }
-  .lrow .t { font: 10.5px var(--mono); color: var(--mute); font-variant-numeric: tabular-nums; }
-  .lmore { font-size: 11px; color: var(--mute); padding-left: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  /* plan pills (top bar) and their popover */
-  .meter { display: flex; gap: 6px; }
-  .pill { display: grid; gap: 3px; border: 1px solid var(--b1); background: var(--s1); border-radius: 8px; padding: 5px 9px; min-width: 9.5rem; transition: border-color .2s; }
-  .pill:hover, .pill[aria-expanded="true"] { border-color: var(--b2); }
-  .pill .l1 { display: flex; justify-content: space-between; gap: 8px; font-size: 11.5px; }
-  .pill .l1 b { font: 600 11.5px var(--mono); }
-  .pill .q { height: 4px; border-radius: 2px; background: var(--s3); overflow: hidden; }
-  .pill .q i { display: block; height: 100%; border-radius: 2px; }
-  .pill .l2 { font: 10px var(--mono); color: var(--mute); }
-  .pw { position: relative; }
-  .pop { position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: 30rem; max-width: calc(100vw - 2rem); background: var(--s1); border: 1px solid var(--b2); border-radius: 10px; padding: 12px 14px; box-shadow: 0 16px 40px -20px #000; } /* floats under its pill: the board does not move */
-  .pop[hidden] { display: none; }
-  .pop .legend li { grid-template-columns: 10px 7rem minmax(0, 1fr) 4rem 3.2rem; }
-  .pop .track { height: 10px; }
-  /* To-do: the acceptance criteria with a progress bar, one row each */
-  .todohead { display: flex; justify-content: space-between; align-items: baseline; margin-top: 4px; }
-  .todohead h3 { margin: 0; font-size: 12.5px; font-weight: 600; }
-  .prog { height: 4px; border-radius: 2px; background: var(--b1); overflow: hidden; margin: 6px 0 4px; }
-  .prog i { display: block; height: 100%; background: var(--ok); }
-  .tabbody ul.crit li { display: grid; grid-template-columns: 18px 1fr; column-gap: 8px; align-items: start; }
-  .tabbody ul.crit li > .si { width: 16px; height: 16px; margin-top: 1px; } /* criteria and team tasks: the same status icon, list size */
-  .cb b { color: var(--tx); } .cb + .hint { grid-column: 2; }
-  .hint { font: 11px var(--mono); color: var(--mute); }
-  .warn { border: 1px solid #f5a52466; background: #f5a5240f; color: #fcd34d; border-radius: 6px; padding: 5px 9px; font-weight: 500; }
-  .md { font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; }
-  .md > * + *, .md details > * + * { margin-top: 10px; }
-  .md h3, .md h4, .md h5, .md h6 { margin: 18px 0 0; font-size: 14px; font-weight: 600; padding-bottom: 4px; border-bottom: 1px solid var(--b1); }
-  .md h5, .md h6 { font-size: 13px; border: 0; }
-  .md ul, .md ol { margin: 0; padding-left: 20px; } .md li + li { margin-top: 3px; }
-  .md blockquote { margin: 0; padding-left: 10px; border-left: 3px solid var(--b2); color: var(--tx2); }
-  .md hr { border: 0; border-top: 1px solid var(--b1); }
-  .md details { border: 1px solid var(--b1); border-radius: 7px; padding: 6px 10px; background: var(--s1); }
-  .md summary { cursor: pointer; font-weight: 500; } .md details[open] > summary { margin-bottom: 6px; }
-  .tablewrap { overflow-x: auto; }
-  .md table { border-collapse: collapse; font-size: 12px; min-width: 100%; }
-  .md th, .md td { border: 1px solid var(--b2); padding: 5px 8px; text-align: left; vertical-align: top; }
-  .md th { background: var(--s2); font-weight: 600; }
-  .md img { display: block; max-width: 100%; max-height: 360px; height: auto; border: 1px solid var(--b2); border-radius: 6px; background: #fff; margin: 4px 0; }
+  #runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 8px; padding: 10px 12px; align-content: start; }
+  .run, .card { display: block; width: 100%; text-align: left; font-weight: 400; background: var(--s2); border: 1px solid var(--edge); border-radius: 9px; padding: 8px 11px; min-height: 0; } .run:hover, .card:hover { background: #352d36; }
+  .run[aria-pressed="true"] { background: var(--s3); color: inherit; border-color: var(--gold); } .need { border-color: #8a5a40; } .card.need { background: #412e2b; }
+  .run > span, .run small, .card > span { display: block; } .run .row { display: flex; flex-wrap: nowrap; font-weight: 600; } .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .run .pips { display: flex; gap: 3px; margin: 7px 0 5px; } .pips i { flex: 1; height: 4px; border-radius: 2px; background: #4b4049; } .pips .on { background: var(--sage); } .pips .cur { background: var(--gold); } .need .pips .cur { background: var(--coral); }
 
-  @media (max-width: 900px) { #panel { position: fixed; right: 0; top: 0; max-height: 100vh; height: 100vh; width: min(28rem, 100vw); border-radius: 0; z-index: 3; } }
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
+  aside { padding: 12px 14px; background: #262128; border-left: 1px solid var(--edge); grid-row: span 3; min-width: 0; overflow-wrap: anywhere; }
+  .sum { display: flex; gap: 12px; flex-wrap: wrap; margin: 4px 0 10px; font-size: 13px; color: var(--mute); } .sum b { color: var(--tx); }
+  .list > * { margin-bottom: 7px; }
+  .card .top { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; } .card b { font-size: 15px; } .card small { display: block; } .since { font: 12px var(--mono); color: var(--mute); align-self: start; }
+  .portrait { width: 44px; height: 49px; image-rendering: pixelated; flex: none; }
+  .card .now, .now { display: flex; gap: 7px; align-items: baseline; margin-top: 5px; min-width: 0; } .now code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--violet); align-self: center; } .dot.still { background: #7b6b74; }
+  .v-edit { color: var(--teal); } .v-test { color: var(--gold); } .v-read { color: #d3c6cd; }
+  .card .foot, .foot { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin-top: 3px; font-size: 13px; color: var(--mute); } .foot > :first-child { flex: 1; } .item { font: 600 12px var(--mono); color: var(--tx); margin-right: 6px; }
+  .boxes { display: flex; gap: 3px; align-items: center; font: 12px var(--mono); white-space: nowrap; }
+  .st { width: 13px; height: 13px; border-radius: 4px; border: 1.5px solid #7b6b74; display: inline-grid; place-items: center; font: 700 10px/1 var(--mono); flex: none; color: #231f26; }
+  .st.doing { border-color: var(--gold); background: linear-gradient(90deg, var(--gold) 50%, transparent 50%); } .st.claimed { border-color: var(--violet); background: var(--violet); } .st.met { border-color: var(--sage); background: var(--sage); } .st.open { border-color: #ffab93; background: #ffab93; }
+  .job { border: 1px solid #6d5a86; border-radius: 9px; background: #241f2b; padding: 9px 12px; margin: 12px 0; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  .items li { display: grid; grid-template-columns: 14px 54px minmax(0, 1fr) auto; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--edge); font-size: 13.5px; } .items .st { margin-top: 3px; } .items code { line-height: 20px; font-weight: 600; } .items li.doing { background: var(--s3); margin: 0 -6px; padding: 6px; border-radius: 6px; }
+  .log { max-height: 330px; overflow: auto; border: 1px solid var(--edge); border-radius: 8px; background: #1f1b22; scrollbar-color: #655159 transparent; }
+  .log li { display: grid; grid-template-columns: 62px 52px minmax(0, 1fr); gap: 8px; padding: 5px 10px; border-bottom: 1px solid #322b33; font-size: 13px; align-items: baseline; } .log time { font: 12px var(--mono); color: var(--mute); } .log .id { font: 12px var(--mono); color: var(--violet); }
+  .log li.in { animation: in .28s var(--ease); } @keyframes in { from { opacity: 0; transform: translateY(-6px); } }
+  .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; } .legend span { display: flex; gap: 5px; align-items: center; }
+
+  #find { display: flex; gap: 8px; padding: 10px 12px 0; border-top: 1px solid var(--edge); } #find input { flex: 1; min-width: 0; cursor: text; } .ambient #find { display: none; }
+  .tabs { margin: 14px 0 8px; gap: 2px; } .tabs button { padding: 5px 10px; } #ask:empty { display: none; }
+  .state-pass, .state-done, .state-met, .state-merged { color: var(--sage); } .state-fail, .state-failed, .state-open, .state-blocked { color: #ffab93; } .state-running { color: var(--gold); }
+  .lines li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--edge); font-size: 13.5px; }
+  .num { text-align: right; font-family: var(--mono); white-space: nowrap; }
+  .plan { margin-top: 10px; font-size: 13px; } .quota { display: block; height: 5px; border-radius: 3px; background: #4b4049; overflow: hidden; margin: 5px 0; } .quota i { display: block; height: 100%; background: var(--sage); } .quota .high { background: var(--gold); } .quota .full { background: #ffab93; }
+  .md { overflow-wrap: anywhere; } .md p, .md li { color: var(--tx); } .md ul, .md ol { padding-left: 20px; margin: 6px 0; } .md ul { list-style: disc; } .md h3, .md h4 { border-bottom: 1px solid var(--edge); padding-bottom: 4px; } .md img { display: block; max-width: 100%; max-height: 360px; border-radius: 6px; margin: 6px 0; } .md blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--edge); } .md summary { cursor: pointer; } .md hr { border: 0; border-top: 1px solid var(--edge); } .tablewrap { overflow-x: auto; }
+
+  footer { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 6px 14px; background: var(--s1); border-top: 1px solid var(--edge); } footer button { display: flex; align-items: center; gap: 4px; padding: 2px 8px; background: none; border-color: transparent; } footer .portrait { width: 34px; height: 38px; } footer button.idle { color: var(--mute); font-weight: 400; } footer button[aria-pressed="true"] { background: var(--s3); color: inherit; }
+
+  dialog { border: 1px solid #6b5751; border-radius: 14px; padding: 18px 20px; color: inherit; background: #27232a; width: min(620px, 96%); max-height: 88vh; overflow: auto; overflow-wrap: anywhere; } dialog::backdrop { background: #100d15aa; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; } th { text-align: left; font-weight: 400; color: var(--mute); } th, td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--edge); vertical-align: top; }
+  label { display: block; margin: 12px 0; } label input, label select { display: block; width: 100%; margin-top: 5px; min-height: 42px; }
+  pre { white-space: pre-wrap; font: 12.5px/1.5 var(--mono); background: #1f1b22; border: 1px solid var(--edge); border-radius: 8px; padding: 10px; margin: 8px 0; }
+  .ask { border-bottom: 1px solid var(--edge); padding-bottom: 12px; }
+
+  @media (max-width: 940px) { main { display: block; } aside { border-left: 0; } #room { height: clamp(350px, 78vw, 620px); } button { min-height: 44px; } .tag { min-height: 34px; } .run, .card { min-height: 44px; } }
+  @media (max-width: 540px) { h1 { font-size: 20px; } .tag { font-size: 11px; max-width: 180px; } .bar { inset: auto 6px 6px; } .bar .group { gap: 3px; } .bar button, .bar select { padding: 6px 8px; font-size: 13px; } dialog { padding: 14px; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
 <body>
-<header class="top">
-  <h1><i>A</i>Ardhan</h1>
-  <nav id="filters" aria-label="Filter runs by column"></nav>
-  <div class="meter" id="meter" role="group" aria-label="Plan use"></div>
-  <div class="tools">
-    <a href="/office">Office</a>
-    <select id="project" aria-label="Project"></select>
-    <input id="search" type="search" placeholder="Search ( / )" aria-label="Search runs" autocomplete="off">
-    <span class="muted small" id="updated">Loading…</span>
-  </div>
+<header class="row">
+  <div><h1>Ardhan</h1><span class="sub" id="updated">Loading…</span></div>
+  <nav class="group" aria-label="View"><button id="live" class="quiet">Live crew</button><button id="ambient" class="quiet">Ambient</button><button id="shelf" class="quiet">Finished runs</button></nav>
+  <div class="group"><button id="needs">Needs you</button><button id="settings">Settings</button></div>
 </header>
-<div class="pop" id="pop" hidden></div>
 <p id="status" role="alert"></p>
-<div class="layout">
-  <main id="board" aria-live="polite">Loading…</main>
-  <aside id="panel" hidden tabindex="-1" aria-label="Run details"></aside>
-</div>
+<main>
+  <section id="room" aria-label="Office">
+    <canvas id="floor" tabindex="0" aria-label="The office. Every coworker is also in the crew bar below. Arrow keys pan, plus and minus zoom, 0 fits."></canvas>
+    <div id="tags"></div>
+    <div id="tip" hidden></div>
+    <div class="bar">
+      <div class="group"><button id="out" aria-label="Zoom out">−</button><button id="fit" title="Fit the office">100%</button><button id="in" aria-label="Zoom in">+</button><button id="motion">Pause art</button></div>
+      <select id="light" aria-label="Atmosphere"><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="sunset">Sunset</option><option value="rain">Rainy evening</option><option value="midnight">Midnight</option></select>
+    </div>
+  </section>
+  <aside id="panel" aria-label="Live crew"></aside>
+  <div id="find"><input id="search" type="search" placeholder="Search runs ( / )" aria-label="Search runs" autocomplete="off"><select id="project" aria-label="Project"></select></div>
+  <section id="runs" aria-label="Runs"></section>
+</main>
+<footer id="crew" aria-label="Crew"></footer>
+<dialog id="dialog" aria-labelledby="dialog-title"></dialog>
 <script>
 (() => {
   const $ = (id) => document.getElementById(id)
-  const boardEl = $('board'), panelEl = $('panel'), filtersEl = $('filters'), projectEl = $('project'), searchEl = $('search'), updated = $('updated'), status = $('status'), meterEl = $('meter'), popEl = $('pop')
-  const EMPTY = 'Nothing running. A plain request in chat is enough: /ardhan run <goal or ticket ref>. It starts when nothing is open (assumptions come with their sources), else it asks you first.'
-  const COLS = [['plan', 'Plan'], ['build', 'Build'], ['review', 'Review'], ['answer', 'Needs answer'], ['approve', 'Needs approval'], ['done', 'Shipped']]
-  const TABS = [['tokens', 'Tokens'], ['todo', 'To-do'], ['timeline', 'Timeline'], ['files', 'Files'], ['review', 'Review'], ['ship', 'Ship']]
+  const room = $('room'), floor = $('floor'), g = floor.getContext('2d'), panel = $('panel'), dialog = $('dialog'), light = $('light'), tip = $('tip'), tags = $('tags')
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 
-  // `at` is the board's clock (what every elapsed time is measured against); `tok` the Tokens tab's New / Cached / All; `open` the stages
-  // whose agents are listed (`run|stage`); `plans` the pills' data and `pop` the provider whose popover is open
-  const st = { runs: [], loaded: false, filter: 'all', project: '', query: '', sel: null, tab: null, boardSig: '', panelSig: '', projectSig: '', meterSig: '', at: 0, plans: [], pop: null, tok: 'new', open: new Set() }
+  // ---- the crew: a name, a species and a scarf are only looks, kept in this browser; the roles are Ardhan's ----
+  const SPECIES = ['Owl', 'Cat', 'Rabbit', 'Fox', 'Panda', 'Bear', 'Dog', 'Frog', 'Raccoon'] // the rows of cast.png
+  const SCARVES = { None: null, Berry: '#f18284', Sage: '#7cdbaf', Honey: '#ffe28c' }
+  const CREW = [
+    { name: 'Orbit', does: 'Plans', roles: ['planner'], at: [496, 304] },
+    { name: 'Bolt', does: 'Builds and repairs', roles: ['implementer', 'repairer'], at: [396, 574] },
+    { name: 'Bloom', does: 'Reviews UI and UX', roles: ['ui-reviewer', 'ux-reviewer'], at: [478, 616] },
+    { name: 'Flux', does: 'Finds root causes', roles: ['debugger'], at: [536, 700] },
+    { name: 'Pip', does: 'Runs the real tests', roles: ['tester'], at: [618, 742] },
+    { name: 'Prism', does: 'Reviews code', roles: ['reviewer', 'task-reviewer'], at: [880, 640], flip: true },
+    { name: 'Aegis', does: 'Security reviews and audits', roles: ['security-reviewer', 'auditor'], at: [924, 549], flip: true },
+    { name: 'Echo', does: 'Everything else', roles: [], at: [308, 525] },
+    { name: 'Vega', does: 'Cross-checks', roles: ['cross-check'], at: [535, 333] },
+  ]
+  const crewOf = (role) => { const i = CREW.findIndex((c) => c.roles.includes(role)); return i < 0 ? 7 : i }
+  const KEY = 'ardhan-office'
+  let looks = CREW.map((c, i) => ({ name: c.name, species: i, scarf: 'None' }))
+  try { // what another version or a hand edit left there is used only where it fits
+    const saved = JSON.parse(localStorage.getItem(KEY)) ?? {}
+    looks = looks.map((d, i) => { const s = saved.looks?.[i] ?? {}; return { name: typeof s.name === 'string' && s.name.trim() ? s.name.slice(0, 18) : d.name, species: SPECIES[s.species] ? s.species : d.species, scarf: Object.hasOwn(SCARVES, s.scarf) ? s.scarf : d.scarf } })
+    if ([...light.options].some((o) => o.value === saved.light)) light.value = saved.light
+    else light.value = 'afternoon'
+  } catch { light.value = 'afternoon' }
+  const remember = () => { try { localStorage.setItem(KEY, JSON.stringify({ looks, light: light.value })) } catch { /* private window: the looks last until the page closes */ } }
+
+  // `skew`: this clock minus the board's, so elapsed times stay right between two polls
+  const st = { runs: [], loaded: false, view: 'live', who: null, run: null, tab: null, project: '', query: '', plans: [], filter: 'all', paused: reduced.matches, skew: 0 }
 
   // ---- DOM: every piece of text goes in as a text node, so data never becomes markup ----
   const el = (tag, attrs, ...kids) => {
     const n = document.createElement(tag)
-    for (const [k, v] of Object.entries(attrs ?? {})) if (v != null && v !== false) n.setAttribute(k, v === true ? '' : v)
-    for (const k of kids.flat(Infinity)) if (k != null && k !== false && k !== '') n.append(typeof k === 'string' ? document.createTextNode(k) : k)
+    for (const [k, v] of Object.entries(attrs ?? {})) {
+      if (typeof v === 'function') n.addEventListener(k, v)
+      else if (v != null && v !== false) n.setAttribute(k, v === true ? '' : v)
+    }
+    for (const k of kids.flat(Infinity)) if (k != null && k !== false && k !== '') n.append(typeof k === 'object' ? k : String(k))
     return n
   }
-  // Lucide icons (lucide.dev, ISC licence: the set shadcn/ui uses), inlined so the page stays one file and loads nothing
-  const SVG_NS = 'http://www.w3.org/2000/svg'
-  // the paths are copied from the Lucide source (lucide-static icons/<name>.svg), never drawn by hand
-  const RING = ['circle', { cx: '12', cy: '12', r: '10' }]
-  const SQUARE = ['rect', { width: '18', height: '18', x: '3', y: '3', rx: '2' }]
-  const paths = (...ds) => ds.map((x) => ['path', { d: x }])
-  const ICONS = {
-    'loader-circle': paths('M21 12a9 9 0 1 1-6.219-8.56'),
-    'circle-check': [RING, ...paths('m16 9-5.5 5.5L8 12')],
-    'circle-x': [RING, ...paths('m15 9-6 6', 'm9 9 6 6')],
-    'circle-alert': [RING, ['line', { x1: '12', x2: '12', y1: '8', y2: '12' }], ['line', { x1: '12', x2: '12.01', y1: '16', y2: '16' }]],
-    'circle-pause': [RING, ['line', { x1: '10', x2: '10', y1: '15', y2: '9' }], ['line', { x1: '14', x2: '14', y1: '15', y2: '9' }]],
-    'circle-minus': [RING, ...paths('M8 12h8')],
-    ban: [RING, ...paths('M4.929 4.929 19.07 19.071')],
-    circle: [RING],
-    'circle-dashed': paths('M10.1 2.182a10 10 0 0 1 3.8 0', 'M13.9 21.818a10 10 0 0 1-3.8 0', 'M17.609 3.721a10 10 0 0 1 2.69 2.7', 'M2.182 13.9a10 10 0 0 1 0-3.8',
-      'M20.279 17.609a10 10 0 0 1-2.7 2.69', 'M21.818 10.1a10 10 0 0 1 0 3.8', 'M3.721 6.391a10 10 0 0 1 2.7-2.69', 'M6.391 20.279a10 10 0 0 1-2.69-2.7'),
-    'rotate-ccw': paths('M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8', 'M3 3v5h5'),
-    'triangle-alert': paths('m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3', 'M12 9v4', 'M12 17h.01'),
-    image: [SQUARE, ['circle', { cx: '9', cy: '9', r: '2' }], ...paths('m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21')],
-    x: paths('M18 6 6 18', 'm6 6 12 12'),
-    'chevron-right': paths('m9 18 6-6-6-6'),
-    check: paths('M20 6 9 17l-5-5'),
-    square: [SQUARE],
-    'square-check': [SQUARE, ...paths('m16 9-5.5 5.5L8 12')],
+  /** Keep `box` equal to `items`: a node lives as long as its key, so focus, scroll and a click in progress survive an update. */
+  function sync(box, items, key, make, fill) {
+    const old = new Map([...box.children].map((n) => [n.dataset.key, n]))
+    const nodes = items.map((x) => {
+      const k = String(key(x))
+      const n = old.get(k) ?? make(x)
+      n.dataset.key = k
+      const kids = fill(x, n).flat(Infinity).filter((c) => c != null && c !== false && c !== '')
+      const sig = JSON.stringify(kids.map(text))
+      if (n.sig !== sig) { n.sig = sig; n.replaceChildren(...kids); portraits(n) }
+      return n
+    })
+    if (nodes.length === box.children.length && nodes.every((n, i) => n === box.children[i])) return
+    const focused = box.contains(document.activeElement) ? document.activeElement : null
+    box.replaceChildren(...nodes)
+    if (focused?.isConnected) focused.focus({ preventScroll: true })
   }
-  const svgEl = (tag, attrs) => { const n = document.createElementNS(SVG_NS, tag); for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v); return n }
-  const svg = (name) => { const s = svgEl('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' }); s.append(...ICONS[name].map(([t, a]) => svgEl(t, a))); return s }
-  const ico = (name) => el('span', { class: 'ico' }, svg(name)) // an icon inside a line of text; the text next to it says what it means
-  // one status icon for every state on the page (chips, criteria, tasks, timeline steps): its shape, colour and motion come from the state
-  const STATE_ICON = { running: 'loader-circle', pass: 'circle-check', done: 'circle-check', merged: 'circle-check', met: 'circle-check',
-    fail: 'circle-x', failed: 'circle-x', stopped: 'circle-x', open: 'circle-alert', blocked: 'ban', paused: 'circle-pause', skipped: 'circle-minus',
-    waiting: 'circle-dashed', pending: 'circle-dashed', todo: 'circle' }
-  // `label` names the state for a screen reader; pass '' when the parent already says it all (the icon is then only decoration)
-  const stateIcon = (state, label = state, extra = '', title = null) => {
-    const s = Object.hasOwn(STATE_ICON, state) ? state : 'pending'
-    return el('span', { class: `si s-${s}${extra ? ` ${extra}` : ''}`, role: label ? 'img' : null, 'aria-label': label || null, title }, svg(STATE_ICON[s]))
-  }
-  const txt = (v) => String(v ?? '')
-  const p = (cls, text) => el('p', { class: cls }, text)
+  const text = (n) => (typeof n === 'string' ? n : n.outerHTML)
 
   const pad = (n) => String(n).padStart(2, '0')
-  const clock = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}` } // local wall clock
-  const span = (ms) => {
-    const m = Math.round(ms / 60000)
-    return m < 1 ? '<1m' : m < 60 ? `${m}m` : `${Math.floor(m / 60)}h${pad(m % 60)}m`
+  const clock = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` }
+  const now = () => Date.now() - st.skew
+  const since = (ms) => { const s = Math.max(0, Math.floor((now() - ms) / 1000)); return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m${pad(s % 60)}s` : `${Math.floor(s / 3600)}h${pad(Math.floor(s / 60) % 60)}m` }
+
+  // ---- what the board says ----
+  const QUIET = 10 * 60_000 // no new action for this long is worth a look
+  const open = () => st.runs.filter((r) => r.column !== 'done')
+  const needy = () => open().filter((r) => r.wait)
+  /** Every worker that runs now: `{ run, row, who }`, in the order of the runs and their steps, so a card stays where it is. */
+  const jobs = () => open().flatMap((run) => (run.now ?? []).filter((row) => row.role).map((row) => ({ run, row, who: crewOf(row.role) })))
+  const newest = (list) => list.reduce((a, b) => (!a || lastAt(b.row) > lastAt(a.row) ? b : a), null)
+  const lastAt = (row) => row.log?.at(-1)?.at ?? row.startedAt ?? 0
+  const shown = (r) => !st.project || r.project === st.project
+  /** Every word of the search is in what names the run. */
+  const found = (r) => { const hay = [r.name, r.project, r.id, r.title, r.ref, r.ticket, r.wait?.ask].filter(Boolean).join(' ').toLowerCase(); return st.query.split(/\s+/).every((w) => hay.includes(w)) }
+
+  // ---- pieces ----
+  const VERB = { reading: 'read', searching: 'read', editing: 'edit', writing: 'edit', testing: 'test', running: 'test' }
+  const verb = (v) => el('span', { class: `v-${VERB[v] ?? 'read'}` }, v)
+  const portrait = (i) => el('canvas', { class: 'portrait', width: 80, height: 90, 'data-pet': i, 'aria-hidden': 'true' })
+  const nowLine = (row) => el('span', { class: 'now' }, el('i', { class: `dot${now() - lastAt(row) > QUIET ? ' still' : ''}` }), verb(row.verb), row.target && el('code', null, row.target))
+  const WORD = { todo: 'to do', doing: 'now', claimed: 'claimed', met: 'proved', open: 'not met' }
+  const mark = (state) => el('i', { class: `st ${state}`, 'aria-hidden': 'true' }, state === 'met' ? '✓' : state === 'open' ? '!' : '')
+  const doing = (row) => row.items?.find((i) => i.state === 'doing')
+  function progress(row) {
+    const items = row.items ?? []
+    if (!items.length) return null
+    const met = items.filter((i) => i.state === 'met').length, claimed = items.filter((i) => i.state === 'claimed').length
+    const words = [met && `${met} proved`, claimed && `${claimed} claimed`].filter(Boolean).join(', ') || '0 done'
+    return el('span', { class: 'boxes' }, items.length <= 8 && items.map((i) => mark(i.state)), ` ${words} of ${items.length}`)
   }
+  const quietNote = (row) => now() - lastAt(row) > QUIET && el('span', { class: 'warn' }, `no new action for ${since(lastAt(row))}`)
+
+  function fillCard({ run, row, who }) {
+    const item = doing(row)
+    return [
+      el('span', { class: 'top' }, portrait(who), el('span', null, el('b', null, looks[who].name), el('small', null, `${run.name} · ${row.label} · ${row.model}`)), el('span', { class: 'since' }, since(row.startedAt))),
+      nowLine(row),
+      el('span', { class: 'foot' }, el('span', { class: 'clip' }, quietNote(row) || (item && [el('span', { class: 'item' }, item.id), item.text])), progress(row)),
+    ]
+  }
+
+  const STAGES = [['plan'], ['build'], ['review'], ['answer', 'approve'], ['done']]
+  function fillRun(r) {
+    const at = STAGES.findIndex((s) => s.includes(r.column))
+    const labels = (r.now ?? []).map((x) => x.label).join(', ')
+    return [
+      el('span', { class: 'row' }, el('span', { class: 'clip' }, r.project), el('span', { class: 'mono' }, r.name)),
+      el('small', { class: 'clip' }, r.title),
+      el('span', { class: 'pips', role: 'img', 'aria-label': `Stage ${at + 1} of 5` }, STAGES.map((_, i) => el('i', { class: i < at ? 'on' : i === at ? 'cur' : '' }))),
+      el('small', { class: r.wait ? 'warn' : '' }, r.wait ? r.wait.ask : labels || r.stage),
+    ]
+  }
+
+  // ---- the panel ----
+  let shape = '' // which panel is built; its lists are then kept in sync
+  function drawPanel(all) {
+    const run = st.who === null && st.runs.find((r) => r.id === st.run)
+    const next = st.who !== null ? `one ${st.who}` : run ? `run ${run.id}` : 'crew'
+    if (shape !== next) { shape = next; panel.replaceChildren(...(st.who !== null ? oneFrame(st.who) : run ? runFrame(run) : crewFrame())); panel.setAttribute('aria-label', st.who !== null ? looks[st.who].name : run ? `Run ${run.name}` : 'Live crew'); portraits(panel) }
+    if (run) return fillRunView(run, all.filter((j) => j.run.id === run.id))
+    if (st.who === null) return fillCrew(all)
+    fillOne(all.filter((j) => j.who === st.who))
+  }
+  const crewFrame = () => [el('h2', null, 'Live crew'), el('div', { class: 'sum', id: 'sum' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }), el('div', { class: 'list', id: 'asks' }), el('div', { id: 'plans' })]
+  const syncCards = (list) => sync($('cards'), list, (j) => `${j.run.id}/${j.row.agent}`, (j) => el('button', { class: 'card', click: () => pickWho(j.who) }), fillCard)
+  function fillCrew(all) {
+    const list = all.filter((j) => shown(j.run)), asks = needy().filter(shown)
+    const checks = open().filter(shown).flatMap((r) => (r.now ?? []).filter((x) => !x.role).map((x) => `${r.name}: ${x.label}`))
+    sync($('sum'), [[all.length, 'working'], [needy().length, 'need you'], [new Set(open().map((r) => r.project)).size, 'projects']], (x) => x[1], () => el('span'), ([n, word]) => [el('b', null, n), ` ${word}`])
+    sync($('asks'), asks, (r) => r.id, (r) => el('button', { class: 'card need', click: () => pickRun(r.id) }), (r) => [el('b', { class: 'warn' }, `${r.name} needs you`), el('small', null, r.wait.ask)])
+    syncCards(list)
+    sync($('plans'), st.plans, (p) => p.provider, () => el('div', { class: 'plan' }), fillPlan)
+    $('none').textContent = !st.loaded ? 'Loading…' : checks.length ? `Ardhan's own checks run: ${checks.join(', ')}` : list.length || asks.length ? '' : open().length ? 'Nobody is working on this right now.' : 'The office is quiet: no open run. Start one in chat with /ardhan run <goal>.'
+  }
+  function oneFrame(i) {
+    return [
+      el('button', { class: 'quiet', click: () => pickWho(null) }, '← Back'),
+      el('div', { class: 'group' }, portrait(i), el('div', null, el('h2', null, looks[i].name), el('span', { class: 'sub' }, CREW[i].does))),
+      el('div', { id: 'jobs' }), el('p', { id: 'idle' }),
+      el('p', null, el('button', { click: () => customize(i) }, 'Change looks')),
+    ]
+  }
+  const KINDS = { all: () => true, edits: (x) => VERB[x.verb] === 'edit', tests: (x) => x.verb === 'testing' }
+  function makeJob() {
+    const box = el('section')
+    box.head = el('div', { class: 'job' })
+    box.items = el('ul', { class: 'items' })
+    box.log = el('ul', { class: 'log', tabindex: 0, 'aria-label': 'Live log, newest first' })
+    box.kinds = Object.keys(KINDS).map((k) => el('button', { class: 'quiet', click: () => { st.filter = k; render() } }, k[0].toUpperCase() + k.slice(1)))
+    box.itemsTitle = el('h3')
+    box.legend = el('small', { class: 'legend' }, ['doing', 'claimed', 'met'].map((s) => el('span', null, mark(s), { doing: 'now', claimed: 'the worker says done', met: 'a review proved it' }[s])))
+    box.append(box.head, box.itemsTitle, box.items, box.legend, el('div', { class: 'row' }, el('h3', null, 'Live log'), el('div', { class: 'group', role: 'group', 'aria-label': 'Log filter' }, box.kinds)), box.log)
+    return box
+  }
+  function fillOne(mine) {
+    const box = $('jobs'), old = new Map([...box.children].map((n) => [n.dataset.key, n]))
+    const nodes = mine.map((j) => { const k = `${j.run.id}/${j.row.agent}`; const n = old.get(k) ?? makeJob(); n.dataset.key = k; fillJob(n, j); return n })
+    if (nodes.length !== box.children.length || nodes.some((n) => !n.isConnected)) box.replaceChildren(...nodes)
+    $('idle').textContent = mine.length ? '' : `${looks[st.who].name} has no work right now.`
+  }
+  function fillJob(box, { run, row }) {
+    sync(box.head, [row], () => 'head', () => el('div'), () => [
+      el('div', { class: 'mono' }, `${run.project} · ${run.name} · ${row.label}`), nowLine(row),
+      el('div', { class: 'foot' }, el('span', null, quietNote(row) || `last action ${since(lastAt(row))} ago`), el('span', null, `${row.model} · ${row.effort}${row.rate == null ? '' : ` · ${amount(row.rate)}/min`}`)),
+    ])
+    const items = row.items ?? []
+    box.itemsTitle.textContent = row.role === 'tester' ? 'Real-test cases' : /^T\d/.test(items[0]?.id ?? '') ? 'Done-when lines' : 'Acceptance criteria'
+    for (const n of [box.itemsTitle, box.items, box.legend]) n.hidden = !items.length
+    sync(box.items, items, (i) => i.id, () => el('li'), (i, n) => { n.className = i.state; return [mark(i.state), el('code', null, i.id), el('span', null, i.text), el('small', null, WORD[i.state])] })
+    for (const [i, k] of Object.keys(KINDS).entries()) box.kinds[i].setAttribute('aria-pressed', st.filter === k)
+    const log = (row.log ?? []).filter(KINDS[st.filter]).reverse()
+    const y = box.log.scrollTop, before = box.log.scrollHeight, first = !box.log.children.length || box.kind !== st.filter
+    box.kind = st.filter
+    sync(box.log, log.length ? log : [{ at: 0, verb: '' }], (x) => `${x.at} ${x.verb} ${x.target}`, () => el('li', { class: first ? '' : 'in' }),
+      (x) => (x.at ? [el('time', null, clock(x.at)), el('span', { class: 'id' }, x.item ?? ''), el('span', null, verb(x.verb), ' ', x.target && el('code', null, x.target))] : ['Nothing yet.']))
+    if (y > 4 && !first) box.log.scrollTop = y + box.log.scrollHeight - before // a reader who scrolled down keeps the place
+  }
+
   // the only places a link or an image may point: http(s) for links, /proof/ (this server) for images and the report
   const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : null)
   const safeLocal = (u) => (/^\/proof\/[^/\\]/.test(u) && !/\\|(^|\/)\.\.?(\/|$)|%2e|%5c/i.test(u) ? u : null)
@@ -365,18 +310,18 @@
   const INLINE = new RegExp(String.raw`\`([^\`]+)\`|!\[([^\]]*)\]` + DEST + String.raw`|\[([^\]]+)\]` + DEST + String.raw`|\*\*([^*]+)\*\*|\*([^*\s][^*]*)\*|<br\s*\/?>`, 'gi')
   // the forge project of the open run (https://host/group/project from its MR link): an /uploads/ file we do not have is opened there
   let uploadBase = null
-  const forgeBase = (mr) => { const m = /^(https:\/\/[^/?#\s]+\/[^?#\s]*?)\/-\/merge_requests\/\d+(?:[/?#].*)?$/i.exec(txt(mr)); return m ? m[1] : null }
+  const forgeBase = (mr) => { const m = /^(https:\/\/[^/?#\s]+\/[^?#\s]*?)\/-\/merge_requests\/\d+(?:[/?#].*)?$/i.exec(String(mr ?? '')); return m ? m[1] : null }
 
   /**
    * An image shows only from a /proof/ path: a run's `images` map turns its /uploads/ paths into those. Anything else (an
    * /uploads/ file we do not have, an http(s) address the page may not load from) becomes a link, never an image.
    */
   function image(alt, url, images) {
-    const local = safeLocal(Object.hasOwn(images, url) ? txt(images[url]) : url)
+    const local = safeLocal(Object.hasOwn(images, url) ? String(images[url]) : url)
     if (local) return el('img', { src: local, alt, loading: 'lazy' })
     // `..` and `\` never go into a link built from a path: it must stay under the project's /uploads/
     const href = safeUrl(url) ?? (uploadBase && /^\/uploads\/[^\\]+$/.test(url) && !/(^|\/)\.\.?(\/|$)|%2e|%5c/i.test(url) ? uploadBase + url : null)
-    return el('a', href ? { href, target: '_blank', rel: 'noopener noreferrer' } : { title: 'Image not available on this machine' }, ico('image'), ` ${alt || 'image'}`)
+    return el('a', href ? { href, target: '_blank', rel: 'noopener noreferrer' } : { title: 'Image not available on this machine' }, `Image: ${alt || 'not on this machine'}`)
   }
   function inline(text, images) {
     const out = []
@@ -455,528 +400,312 @@
         }
         out.push(el(ordered ? 'ol' : 'ul', null, items.map((t) => {
           const box = /^\[([ xX])\]\s*/.exec(t) // a task-list item: a Lucide square, checked or not
-          return el('li', null, box && el('span', { class: 'ico', role: 'img', 'aria-label': box[1] === ' ' ? 'not done' : 'done' }, svg(box[1] === ' ' ? 'square' : 'square-check')), box && ' ', inline(box ? t.slice(box[0].length) : t, images))
+          return el('li', null, box && (box[1] === ' ' ? '☐ ' : '☑ '), inline(box ? t.slice(box[0].length) : t, images))
         })))
       } else { para.push(line.trim()); i++ }
     }
     flush()
     return out
   }
-  const markdown = (src, images) => el('div', { class: 'md' }, blocks(txt(src), images ?? {}))
 
-  // ---- copy ----
-  function fallbackCopy(text) {
-    const box = el('textarea', { class: 'copybox', readonly: true, 'aria-hidden': 'true', tabindex: '-1' })
-    box.value = text
-    try {
-      document.body.append(box)
-      box.select()
-      return document.execCommand('copy') === true
-    } catch { return false } finally { box.remove() }
+  const markdown = (src, images) => el('div', { class: 'md' }, blocks(String(src ?? ''), images ?? {}))
+
+  // ---- one run: the ask, who works on it and its tabs ----
+  const amount = (n) => (n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(1)}k` : String(Math.round(n || 0)))
+  const took = (ms) => (ms < 60_000 ? '<1m' : ms < 3600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3600_000)}h${pad(Math.round((ms % 3600_000) / 60_000) % 60)}m`)
+  const state = (s, word = s) => el('span', { class: `state-${/^\w+$/.test(s) ? s : 'other'}` }, word)
+  const lines = (list) => el('ul', { class: 'lines' }, list.map(([what, ...side]) => el('li', null, el('span', null, what), el('span', null, side))))
+  const toDo = (r) => [
+    r.criteria?.length > 0 && [el('h3', null, `Acceptance criteria · ${r.criteria.filter((c) => c.state === 'met').length} of ${r.criteria.length} met`),
+      el('ul', { class: 'items' }, r.criteria.map((c) => el('li', null, mark(c.state), el('code', null, c.id), el('span', null, c.text), el('small', null, { met: 'met', open: 'not met' }[c.state] ?? 'to check', c.round && ` · R${c.round}`))))],
+    r.tasks?.length > 0 && [el('h3', null, 'Tasks'), lines(r.tasks.map((t) => [`${t.id} ${t.title}`, state(t.state)]))],
+    !r.criteria?.length && !r.tasks?.length && el('p', null, 'No criteria or tasks yet.')]
+  const timeline = (r) => (r.steps?.length ? lines(r.steps.map((s) => [`${s.task ? `${s.task} ` : ''}${s.label}${s.round ? ` · round ${s.round}` : ''}`, state(s.state), s.startedAt && ` ${clock(s.startedAt).slice(0, 5)}`, s.startedAt && s.endedAt && ` · ${took(s.endedAt - s.startedAt)}`])) : el('p', null, 'No steps yet.'))
+  const files = (r) => (r.files?.length ? lines(r.files.map((f) => [el('code', null, f.path), f.lines != null && `${f.lines} lines`])) : el('p', null, 'No files changed yet.'))
+  function review(r) {
+    if (r.draft) return [el('p', null, `Verdict: ${r.draft.verdict}${Object.entries(r.draft.counts ?? {}).map(([k, v]) => ` · ${k} ${v}`).join('')}`), !r.draft.prepared && el('p', { class: 'warn' }, 'Ardhan has not prepared this draft yet.'), markdown(r.draft.markdown, r.images)]
+    const rounds = (r.rounds ?? []).filter((x) => x.chips.length)
+    return rounds.length ? rounds.map((x) => [el('h3', null, `Round ${x.round}${x.criteria ? ` · ${x.criteria.met} of ${x.criteria.total} criteria met` : ''}`), lines(x.chips.map((c) => [c.label, state(c.state), c.open > 0 && ` · ${c.open} open`, c.repaired && ' · repaired later']))]) : el('p', null, 'No review yet.')
   }
-  async function copy(text, note) {
-    let ok = false
-    try { const c = globalThis.navigator?.clipboard; if (c?.writeText) { await c.writeText(text); ok = true } } catch { /* the fallback below */ }
-    if (!ok) ok = fallbackCopy(text)
-    note.replaceChildren(...(ok ? [ico('check'), ' Copied'] : ['Could not copy: select the message and copy it']))
-    setTimeout(() => { note.textContent = '' }, 4000)
+  function ship(r) {
+    const v = r.preview, c = v?.proofCounts
+    if (!v) return el('p', null, r.wait && r.kind !== 'review' && /^(ready|ship)$/.test(r.stage) ? 'No preview prepared yet: ask Ardhan to show the preview first.' : 'Nothing to ship yet.')
+    return [el('h3', null, v.title), el('p', null, v.reviewer ? `Reviewer: ${v.reviewer}` : v.noReviewer ? 'No reviewer, as you chose.' : 'No reviewer set.'),
+      !v.prepared && el('p', { class: 'warn' }, 'Not prepared yet: ask Ardhan to show the preview first.'), [v.localPathWarning, v.noReviewerWarning].map((w) => w && el('p', { class: 'warn' }, w)),
+      c && el('p', null, `Real test: ${c.pass} pass · ${c.fail} fail · ${c['not-run']} not run`), v.proofPage && safeLocal(v.proofPage) && el('p', null, link(safeLocal(v.proofPage), 'Open the proof page')),
+      markdown(v.body, r.images), v.commits && [el('h3', null, 'Commits'), el('pre', null, v.commits)], v.stat && [el('h3', null, 'Changed files'), el('pre', null, v.stat)]]
   }
-
-  // ---- cards ----
-  // What the last render showed, so one-shot motion runs only on a real change: a run (by id) → its stage, a chip (`run|round|lane`)
-  // → its state, a criterion (`run|id`) → its state, a running step (`run|label|startedAt`) → seen, a bar (`run|m|model`, `run|s|stage`) → its
-  // share of the run. `loaded` is false until the first render is over (an empty board is a render too),
-  // so a run that shows up later on an empty board is new, and the first load animates nothing. A run not seen before pops nothing.
-  const prev = { loaded: false, runs: new Map(), cols: new Map(), chips: new Map(), crit: new Map(), nowRows: new Set(), bars: new Map() }
-  const seen = (r) => !reduced() && prev.runs.has(r.id)
-  function remember() {
-    prev.loaded = true
-    prev.runs = new Map(st.runs.map((r) => [r.id, r.stage]))
-    prev.cols = new Map(st.runs.map((r) => [r.id, r.column]))
-    prev.chips = new Map(st.runs.flatMap((r) => (r.rounds ?? []).flatMap((x) => x.chips.map((c) => [`${r.id}|${x.round}|${c.lane}`, c.state]))))
-    prev.crit = new Map(st.runs.flatMap((r) => (r.criteria ?? []).map((c) => [`${r.id}|${c.id}`, c.state])))
-    prev.nowRows = new Set(st.runs.flatMap((r) => (r.now ?? []).map((x) => rowKey(r, x))))
-    prev.bars = new Map(st.runs.flatMap(barsOf))
-  }
-
-  // ---- usage: the Now rows, the Tokens tab and the plan pills. src/board.js computes every number; this only draws them ----
-  const MIN = 60000
-  const fmt = (n) => { n = Number.isFinite(n) ? n : 0; return n >= 1e6 ? `${(n / 1e6).toFixed(2)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(n >= 1e5 ? 0 : 1)}k` : String(Math.round(n)) }
-  const pc = (v, of) => (of > 0 ? Math.round((1000 * v) / of) / 10 : 0) // percent of `of`, one decimal
-  const MODEL_COLORS = ['opus', 'sonnet', 'haiku', 'gpt'] // anything else is grey; only these keys ever reach a style
-  const mcol = (k) => (MODEL_COLORS.includes(k) ? `var(--m-${k})` : 'var(--tx3)')
-
-  // a running step: one row in the Now block and on the card. Its enter class goes on only when the run was seen before and the step was not
-  const rowKey = (r, x) => `${r.id}|${x.label}|${x.startedAt}`
-  const fresh = (r, x) => seen(r) && !prev.nowRows.has(rowKey(r, x))
-  const elapsed = (x) => (Number.isFinite(x.startedAt) ? span(Math.max(0, st.at - x.startedAt)) : null)
-  const verbCls = (x) => (x.verb === 'engine check' ? 'v-check' : x.verb === 'reading' || x.verb === 'searching' ? 'v-read' : null)
-  const verb = (x) => el('span', { class: ['verb', verbCls(x)].filter(Boolean).join(' ') }, txt(x.verb))
-  const rowDot = (x) => el('span', { class: `dot ${x.verb === 'engine check' ? 'chk' : 'run'}`, 'aria-hidden': 'true' })
-  const NOW_MAX = 4, CARD_ROWS = 2
-  const FILE_VERBS = ['reading', 'searching', 'editing', 'writing']
-  // the card shows the file name of a file tool and the program of a shell command, in its text and its tooltip; the panel keeps the path and the subcommand
-  const cardTarget = (x) => (FILE_VERBS.includes(x.verb) ? txt(x.target).split('/').pop() : x.verb === 'running' ? txt(x.target).split(' ')[0] : txt(x.target))
-
-  function nowRow(r, x) {
-    const who = x.model ? `${txt(x.model)} · ${txt(x.effort)}` : ''
-    return el('li', { class: `nrow${fresh(r, x) ? ' enter' : ''}`, 'data-k': rowKey(r, x) },
-      el('div', { class: 'n1' }, rowDot(x), el('b', null, txt(x.label)),
-        el('span', { class: 'meta' }, [who, elapsed(x)].filter(Boolean).join(' · '), x.model && [' · ', el('em', null, `▲ ${x.rate == null ? '–' : fmt(x.rate)}/min`)])),
-      el('div', { class: 'n2' }, verb(x), x.target && el('code', { title: txt(x.target) }, txt(x.target))))
-  }
-  // replaces the single NOW line: one row per step working now, four at most
-  const nowBlock = (r) => el('div', { class: 'now', 'aria-live': 'polite' }, el('h4', null, `Now · ${r.now.length} working`),
-    el('ul', null, r.now.slice(0, NOW_MAX).map((x) => nowRow(r, x)), r.now.length > NOW_MAX && el('li', { class: 'nowidle' }, `+${r.now.length - NOW_MAX} more`)))
-  // the card's live rows: two at most, then the names of the rest
-  const liveRows = (r) => el('span', { class: 'lrows' },
-    r.now.slice(0, CARD_ROWS).map((x) => el('span', { class: `lrow${fresh(r, x) ? ' enter' : ''}` }, rowDot(x),
-      el('span', { class: 'what', title: `${txt(x.label)} · ${txt(x.verb)} ${cardTarget(x)}`.trim() }, el('b', null, txt(x.label)), ' ', verb(x), x.target && [' ', el('code', null, cardTarget(x))]),
-      el('span', { class: 't' }, elapsed(x)))),
-    r.now.length > CARD_ROWS && el('span', { class: 'lmore' }, `+${r.now.length - CARD_ROWS} more · ${r.now.slice(CARD_ROWS).map((x) => txt(x.label)).join(', ')}`))
-
-  // ---- the Tokens tab ----
-  const VIEWS = [['new', 'New'], ['cached', 'Cached'], ['all', 'All']]
-  const UNIT = { new: 'new tokens', cached: 'cached tokens', all: 'tokens, new + cached' }
-  const BAND_LABEL = { small: 'Small', normal: 'Normal', big: 'Big', over: 'Over' }
-  const view = (x) => x[st.tok] // new, cached and all come from the board; the page adds nothing up
-  // every bar of a run in the open view, as `[key, percent of the run]`: what grow() compares with the last render
-  const barsOf = (r) => {
+  const BANDS = { small: 'small', normal: 'normal', big: 'big', over: 'unusually big' }
+  function tokens(r) {
     const u = r.usage
-    if (!u?.totals) return []
-    const total = view(u.totals)
-    return [...(u.models ?? []).map((m) => [`${r.id}|m|${m.id}`, pc(view(m), total)]), ...(u.stages ?? []).map((s) => [`${r.id}|s|${s.name}`, pc(view(s), total)])]
+    if (!u?.stages?.length) return el('p', null, 'No tokens recorded yet.')
+    const size = (b) => (Object.hasOwn(BANDS, b?.name ?? '') ? BANDS[b.name] : '')
+    const row = (what, x, side = '') => el('tr', null, el('td', null, what), el('td', { class: 'num' }, amount(x.new)), el('td', { class: 'num' }, amount(x.cached)), el('td', null, side))
+    const table = (head, side, rows) => el('div', { class: 'tablewrap' }, el('table', null, el('tr', null, [head, 'New', 'Cached', side].map((h) => el('th', { scope: 'col' }, h))), rows))
+    return [el('p', null, `${amount(u.totals.new)} new · ${amount(u.totals.cached)} cached${u.rate == null ? '' : ` · ${amount(u.rate)} new per minute`}`),
+      el('p', null, u.band ? `A ${size(u.band)} run: ${u.band.fewer} of your ${u.band.n} finished runs of the last 30 days used fewer new tokens.` : 'Fewer than 10 finished runs to compare with.'),
+      table('Model', 'Share', u.models.map((m) => row(m.name, m, `${m.pct}%`))), el('h3', null, 'By stage'),
+      table('Stage', 'Size', u.stages.map((s) => [row(el('b', null, s.name), s, size(s.band)), s.agents.map((a) => row(`${a.role}${a.task ? ` ${a.task}` : ''} · ${a.model}${a.effort ? ` · ${a.effort}` : ''}`, a, a.status))]))]
   }
-  // a bar that changed since the last render grows from where it was (from nothing when it is new to a run seen before); nothing otherwise
-  function grow(r, node, key, prop, to, unit = '') {
-    const was = prev.bars.get(key) ?? 0
-    if (seen(r) && was !== to && node.animate) node.animate([{ [prop]: `${was}${unit}` }, { [prop]: `${to}${unit}` }], EASE)
-  }
-  const bandChip = (b, title) => el('span', { class: `band b-${b && Object.hasOwn(BAND_LABEL, b.name) ? b.name : 'none'}`, title }, b && Object.hasOwn(BAND_LABEL, b.name) ? BAND_LABEL[b.name] : 'No baseline')
-  const bandTitle = (what, b) => (b ? `${what} in finished runs: p25 ${fmt(b.p25)} · p75 ${fmt(b.p75)} · p95 ${fmt(b.p95)} (${b.n} runs)` : 'Fewer than 10 finished runs to compare with')
-
-  // the scale: Small, Normal, Big and Over zones, a needle where the run is, the three limits, and where that stands among your runs
-  function scale(b, total, working) {
-    const max = b.p95 * 1.5 || 1 // the Over zone gets half the width of p95
-    const at = (v) => Math.min(100, (100 * v) / max)
-    const zones = [['small', 0, b.p25], ['normal', b.p25, b.p75], ['big', b.p75, b.p95], ['over', b.p95, max]]
-    // a label is about 20% of the scale wide: a tick that close to the one before goes on the next line down, so no two labels overlap
-    const ticks = [['Normal', b.p25], ['Big', b.p75], ['Over', b.p95]]
-    const ends = [] // where the last label on each line starts
-    const lines = ticks.map(([, v]) => { let i = ends.findIndex((e) => at(v) - e >= 20); if (i < 0) i = ends.length; ends[i] = at(v); return i })
-    return el('div', { class: 'scale' },
-      el('div', { class: 'scalewrap' }, el('div', { class: 'zones' }, zones.map(([z, from, to]) => el('i', { class: `z-${z}`, style: `flex-grow:${to - from}`, title: `${BAND_LABEL[z]}: ${fmt(from)}${z === 'over' ? '+' : `–${fmt(to)}`}` }))), el('span', { class: 'needle', style: `left:${at(total)}%` })),
-      el('div', { class: 'ticks', style: `height:${Math.max(...lines) * 14 + 16}px` }, ticks.map(([n, v], k) => el('span', { style: `left:${at(v)}%;top:${3 + lines[k] * 14}px` }, `${n} ${fmt(v)}`))),
-      el('div', { class: 'why' }, `${working ? 'So far: more' : 'More'} than ${Math.round((100 * b.fewer) / b.n)}% of your ${b.n} finished runs used fewer new tokens`))
-  }
-
-  function agentRow(a, colors) {
-    const none = a.status === 'running' && !a.new && !a.cached // working, and nothing counted yet
-    return el('li', null, el('span', { class: 'sw', style: `background:${mcol(colors.get(a.model))}` }),
-      el('span', null, `${txt(a.role)}${a.task ? ` ${txt(a.task)}` : ''} · ${txt(a.model)}${a.effort ? ` · ${txt(a.effort)}` : ''}`),
-      el('span', { class: 'small muted' }, txt(a.status)),
-      el('span', { class: 'small muted' }, a.status === 'running' ? `▲ ${a.rate == null ? '–' : fmt(a.rate)}/min` : ''),
-      el('span', { class: 'num' }, none ? '–' : fmt(view(a))))
+  const TABS = { todo: ['To-do', toDo], timeline: ['Timeline', timeline], files: ['Files', files], review: ['Review', review], ship: ['Ship', ship], usage: ['Tokens', tokens] }
+  const tabsOf = (r) => (r.kind === 'audit' ? ['timeline', 'usage'] : Object.keys(TABS)) // an audit has nothing to review or ship
+  const firstTab = (r) => (r.kind === 'audit' ? 'timeline' : r.kind === 'review' && (r.draft || r.wait) ? 'review' : r.preview || (r.wait && /^(ready|ship)$/.test(r.stage)) ? 'ship' : 'todo')
+  const runFrame = (r) => [el('button', { class: 'quiet', click: () => pickRun(null) }, '← Live crew'), el('div', { id: 'head' }), el('div', { id: 'ask' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }),
+    el('div', { class: 'group tabs', id: 'tabs', role: 'group', 'aria-label': 'Run details' }, tabsOf(r).map((t) => el('button', { class: 'quiet', 'data-tab': t, click: () => { st.tab = t; render() } }, TABS[t][0]))), el('div', { id: 'body' })]
+  function fillRunView(r, list) {
+    const tab = st.tab ?? firstTab(r), mr = safeUrl(String(r.mr ?? r.preview?.mr ?? ''))
+    uploadBase = forgeBase(mr)
+    sync($('head'), [r], () => 'head', () => el('div'), () => [el('h2', null, `${r.name}${r.ref ? ` · ${r.ref}` : ''}`), el('p', null, r.title), el('small', null, `${r.project} · ${r.id}${r.repairs > 0 ? ` · ${r.repairs} repair${r.repairs === 1 ? '' : 's'}` : ''} `, mr && link(mr, 'Open the MR'))])
+    sync($('ask'), r.wait ? [r.wait] : [], () => 'ask', () => el('div', { class: 'job' }), askBox)
+    syncCards(list)
+    const checks = (r.now ?? []).filter((x) => !x.role).map((x) => x.label)
+    $('none').textContent = checks.length ? `Ardhan's own checks run: ${checks.join(', ')}` : r.wait || list.length ? '' : r.live
+    for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.tab === tab)
+    sync($('body'), [tab], (t) => t, () => el('div'), (t) => [TABS[t][1](r)])
   }
 
-  function stageRow(r, s, total, colors) {
-    const key = `${r.id}|${s.name}`
-    const open = st.open.has(key)
-    const running = s.agents.some((a) => a.status === 'running')
-    const w = pc(view(s), total)
-    const fill = el('div', { class: `fill${running ? ' on' : ''}`, style: `width:${w}%` }, s.models.map((m) => el('i', { style: `background:${mcol(m.color)};flex-grow:${view(m)}`, title: txt(m.name) })))
-    grow(r, fill, `${r.id}|s|${s.name}`, 'width', w, '%')
-    const btn = el('button', { type: 'button', class: 'srow', 'aria-expanded': String(open) },
-      el('span', { class: 'sname' }, el('span', { class: 'chev' }, ico('chevron-right')), el('span', { class: `dot${running ? ' run' : ''}`, 'aria-hidden': 'true' }), txt(s.name)),
-      el('div', { class: 'track' }, fill), el('span', { class: 'num' }, running && !s.new && !s.cached ? '–' : fmt(view(s))), el('span', { class: 'pct' }, `${Math.round(w)}%`),
-      st.tok === 'new' && (s.band || s.new > 0) ? bandChip(s.band, bandTitle(txt(s.name), s.band)) : el('span'))
-    btn.addEventListener('click', () => { if (open) st.open.delete(key); else st.open.add(key); render() })
-    return el('li', null, btn, open && el('ul', { class: 'agents' }, s.agents.map((a) => agentRow(a, colors))))
+  const LIMITS = { five_hour: ['5-hour', 5], Session: ['session', 5], seven_day: ['weekly', 168], Weekly: ['weekly', 168] } // a quota window: its name here and its length in hours
+  /** A subscription: its new tokens of the last 24 hours by model, and how much of its limits is used (the bar is the longest window). */
+  function fillPlan(p) {
+    const w = p.windows ?? [], of = (x) => (Object.hasOwn(LIMITS, x.name) ? LIMITS[x.name] : [x.name, 0])
+    const long = w.reduce((a, x) => (a && of(a)[1] > of(x)[1] ? a : x), null), used = clamp(long?.usedPercent ?? 0, 0, 100), old = p.at ? now() - p.at : 0
+    return [el('div', { class: 'row' }, el('b', null, p.name), el('span', null, `${amount(p.new)} new in 24 h`)),
+      long && el('span', { class: 'quota' }, el('i', { class: used >= 80 ? 'full' : used >= 60 ? 'high' : '', style: `width:${used}%` })),
+      el('small', null, [w.length ? w.map((x) => `${of(x)[0]} ${x.usedPercent}% used`).join(' · ') : 'limits unknown', old >= 7200_000 && `checked ${Math.round(old / 3600_000)} h ago`, ...(p.models ?? []).filter((m) => m.pct > 0).map((m) => `${m.name} ${m.pct}%`)].filter(Boolean).join(' · '))]
   }
 
-  function tokensTab(r) {
-    const u = r.usage
-    if (!u?.totals || !u.stages?.length) return [empty('No tokens recorded yet.')]
-    const total = view(u.totals)
-    const isNew = st.tok === 'new'
-    const working = u.stages.flatMap((s) => s.agents).filter((a) => a.status === 'running')
-    const live = !r.wait && r.column !== 'done' // the run is still working, also between two agents: its numbers are "so far"
-    const colors = new Map(u.models.map((m) => [m.name, m.color]))
-    const seg = el('div', { class: 'seg', role: 'group', 'aria-label': 'Which tokens' }, VIEWS.map(([k, label]) => {
-      const b = el('button', { type: 'button', 'aria-pressed': String(k === st.tok) }, label)
-      b.addEventListener('click', () => { st.tok = k; render() })
-      return b
-    }))
-    const strip = el('div', { class: 'strip', role: 'img', 'aria-label': 'Share of tokens by model' }, u.models.filter((m) => view(m) > 0).map((m) => {
-      const i = el('i', { style: `background:${mcol(m.color)};flex-grow:${pc(view(m), total)}`, title: txt(m.name) })
-      grow(r, i, `${r.id}|m|${m.id}`, 'flexGrow', pc(view(m), total))
-      return i
-    }))
-    return [
-      el('div', { class: 'total' }, el('span', { class: 'big' }, fmt(total)), el('span', { class: 'unit' }, UNIT[st.tok]),
-        isNew && (u.band || u.totals.new > 0) && bandChip(u.band, bandTitle('This run', u.band)), seg),
-      el('div', { class: 'sides small muted' }, isNew ? `+ ${fmt(u.totals.cached)} cached reads` : `new: ${fmt(u.totals.new)}`,
-        isNew && working.length > 0 && el('span', { class: 'rate' }, `▲ ${u.rate == null ? '–' : fmt(u.rate)}/min · ${working.length} agent${working.length === 1 ? '' : 's'} working`)),
-      isNew && u.band && scale(u.band, u.totals.new, live),
-      el('h3', { class: 'sech' }, el('span', null, 'By model'), el('span', null, '% of run')),
-      strip,
-      el('ul', { class: 'legend' }, u.models.map((m) => el('li', null, el('span', { class: 'sw', style: `background:${mcol(m.color)}` }),
-        el('span', null, txt(m.name), m.plan && el('span', { class: 'plan' }, txt(m.plan))), el('span', { class: 'num' }, fmt(view(m))),
-        el('span', { class: 'pct' }, `${isNew ? m.pct : Math.round(pc(view(m), total))}%`)))),
-      el('h3', { class: 'sech' }, el('span', null, 'By stage'), el('span', null, 'click a row')),
-      el('ul', { class: 'stages' }, u.stages.map((s) => stageRow(r, s, total, colors))),
-    ]
-  }
-
-  // ---- the plan pills: new tokens over the last 24 hours and the plan's quota windows ----
-  const LIMIT = { five_hour: '5-hour', seven_day: 'weekly', Session: 'session', Weekly: 'weekly' }
-  const limit = (n) => Object.hasOwn(LIMIT, n) ? LIMIT[n] : txt(n)
-  const qColor = (v) => (v >= 80 ? 'var(--bad)' : v >= 60 ? 'var(--you)' : 'var(--ok)')
-  const HOUR = 3600000
-  const LIMIT_HOURS = { five_hour: 5, Session: 5, seven_day: 168, Weekly: 168 } // how long a window is: the pill graphs the longest, whatever the order
-  const hours = (n) => (Object.hasOwn(LIMIT_HOURS, n) ? LIMIT_HOURS[n] : 0)
-  const longest = (w) => w.reduce((a, x) => (a && hours(a.name) > hours(x.name) ? a : x), null)
-  const ageMs = (p) => (Number.isFinite(p.at) ? Math.max(0, st.at - p.at) : null) // since the quota file was written
-  const hoursOld = (p) => (ageMs(p) == null ? null : Math.round(ageMs(p) / HOUR)) // for the words
-  const stale = (p) => ageMs(p) >= 2 * HOUR // from the raw time: 90 minutes rounds to 2 h but is not yet old
-  const popover = (p) => {
-    const w = p.windows ?? [], ago = hoursOld(p), max = Math.max(1, ...(p.models ?? []).map((m) => m.new))
-    return [
-      el('div', null, el('b', null, txt(p.name)), el('span', { class: 'muted' }, ' · last 24 hours')),
-      el('div', { class: 'small muted' }, `New tokens across ${p.runs} runs, split by model. % is each model's share of this plan's total.`),
-      el('ul', { class: 'legend', style: 'margin-top:8px' }, (p.models ?? []).map((m) => el('li', null, el('span', { class: 'sw', style: `background:${mcol(m.color)}` }), el('span', null, txt(m.name)),
-        el('div', { class: 'track' }, el('div', { class: 'fill', style: `width:${(100 * m.new) / max}%;background:${mcol(m.color)}` })), el('span', { class: 'num' }, fmt(m.new)), el('span', { class: 'pct' }, `${m.pct}%`)))),
-      el('div', { class: 'small muted', style: 'margin-top:8px' }, (w.length ? `Plan used: ${w.map((x) => `${x.usedPercent}% of the ${limit(x.name)} limit`).join(' · ')}` : 'Plan use unknown') + (ago != null ? ` · checked ${ago} h ago${stale(p) ? ', may be out of date' : ''}` : '')),
-    ]
-  }
-  function renderMeter() {
-    const sig = JSON.stringify([st.plans, st.pop, st.plans.map((p) => [hoursOld(p), stale(p)])])
-    if (sig === st.meterSig) return
-    st.meterSig = sig
-    const kept = document.activeElement?.getAttribute?.('data-plan') // a keyboard user keeps their place across a redraw
-    const pills = st.plans.map((p) => {
-      const w = p.windows ?? [], long = longest(w)
-      const b = el('button', { type: 'button', class: 'pill', 'data-plan': p.provider, 'aria-expanded': String(st.pop === p.provider) },
-        el('span', { class: 'l1' }, el('span', null, txt(p.name)), el('b', null, fmt(p.new))),
-        el('span', { class: 'q', title: long ? `${long.usedPercent}% of the ${limit(long.name)} limit used` : 'plan use unknown' }, el('i', { style: `width:${long?.usedPercent ?? 0}%;background:${qColor(long?.usedPercent ?? 0)}` })),
-        el('span', { class: 'l2' }, (w.map((x) => `${limit(x.name)} ${x.usedPercent}%`).join(' · ') || 'plan use unknown') + (stale(p) ? ` · ${hoursOld(p)} h old` : '')))
-      b.addEventListener('click', () => { st.pop = st.pop === p.provider ? null : p.provider; render() })
-      return b
-    })
-    const open = st.plans.find((p) => p.provider === st.pop)
-    const wraps = pills.map((b) => el('span', { class: 'pw' }, b)) // the popover hangs off the wrapper of the pill that opened it
-    meterEl.replaceChildren(...wraps)
-    if (!open) { st.pop = null; popEl.remove(); popEl.setAttribute('hidden', ''); popEl.replaceChildren() } else {
-      popEl.replaceChildren(...popover(open)); popEl.removeAttribute('hidden')
-      wraps[st.plans.indexOf(open)].append(popEl)
-    }
-    if (kept) pills.find((b) => b.getAttribute('data-plan') === kept)?.focus()
-  }
-
-  const chip = (c, r, round) => {
-    const state = ['running', 'pass', 'fail', 'skipped'].includes(c.state) ? c.state : 'waiting'
-    const pop = (state === 'pass' || state === 'fail') && seen(r) && ![undefined, c.state].includes(prev.chips.get(`${r.id}|${round}|${c.lane}`)) // only a dot seen before that turns green or red pops: a first appearance never does
-    return el('span', { class: `chip chip-${state}`, title: `${c.label}: ${c.state}${c.open ? `, ${c.open} open` : ''}${c.repaired ? ', repaired later' : ''}` },
-      stateIcon(state, state, pop ? 'pop' : ''), txt(c.label), c.open > 0 && el('b', { class: 'n' }, String(c.open)), c.repaired && el('span', { class: 'rep ico', role: 'img', 'aria-label': 'repaired later' }, svg('rotate-ccw')))
-  }
-  const criteria = (x) => (x.criteria ? `${x.criteria.met}/${x.criteria.total} criteria${x.criteria.open.length ? ` (open: ${x.criteria.open.join(', ')})` : ''}` : null)
-  // the card shows a round's chips; the Review tab adds the round's criteria line
-  const roundRow = (r, x, withCriteria) => el('span', { class: 'round' }, el('span', { class: 'rn' }, `R${x.round}`), x.chips.map((c) => chip(c, r, x.round)), withCriteria && criteria(x) && el('span', { class: 'muted' }, criteria(x)))
-  const rounds = (r) => (r.rounds ?? []).filter((x) => x.chips.length || x.criteria)
-
-  const metOf = (cs) => cs.filter((c) => c.state === 'met').length
-  const turnedMet = (r, c) => c.state === 'met' && seen(r) && prev.crit.has(`${r.id}|${c.id}`) && prev.crit.get(`${r.id}|${c.id}`) !== 'met' // a box ticks when a known criterion becomes met; a new one never does
-  const meter = (r) => {
-    const cs = r.criteria ?? []
-    if (!cs.length) return null
-    const met = metOf(cs)
-    return el('span', { class: 'acm', role: 'img', 'aria-label': `Acceptance criteria: ${met} of ${cs.length} met` },
-      el('span', { class: 'acb', 'aria-hidden': 'true' }, cs.map((c) => stateIcon(c.state === 'met' || c.state === 'open' ? c.state : 'todo', '', turnedMet(r, c) ? 'tick' : '', `${txt(c.id)}: ${txt(c.state)}`))),
-      el('span', { class: 'acn' }, `${met}/${cs.length}`))
-  }
-
-  // five pips: filled up to the stage the run is at. A blocked or paused run stopped in the work: Review once it has a review round, else
-  // Build; its current pip is coloured by the wait (red blocked, teal paused) and the label says why it stands. A stage the board does not know fills none.
-  const STAGES = ['Plan', 'Build', 'Review', 'Approve', 'Shipped']
-  const STAGE_AT = { plan: 0, approve: 0, implement: 1, checks: 1, repair: 1, review: 2, ready: 3, ship: 3, done: 4 }
-  const stageAt = (r) => STAGE_AT[r.stage] ?? (r.stage === 'blocked' || r.stage === 'paused' ? ((r.rounds ?? []).length ? 2 : 1) : -1)
-  const pips = (r) => {
-    const at = stageAt(r)
-    const why = r.stage in STAGE_AT ? '' : ` (${txt(r.stage)})`
-    return el('span', { class: 'pips', role: 'img', 'aria-label': at < 0 ? `Stage: ${txt(r.stage)}` : `Stage ${at + 1} of 5: ${STAGES[at]}${why}` },
-      STAGES.map((_, i) => el('i', { class: i <= at ? (i === at && r.column !== 'done' ? 'on cur' : 'on') : null })))
-  }
-
-  // the dot says what the run is doing; the words on the card say it too, so the colour is never the only signal
-  const dotOf = (r) => (r.wait ? (r.stage === 'blocked' ? 'fail' : r.wait.kind === 'answer' ? 'you' : 'yes') : r.column === 'done' ? 'done' : 'run')
-  function card(r) {
-    const w = r.wait
-    const flash = seen(r) && prev.runs.get(r.id) !== r.stage
-    const cls = ['card', w ? `wait-${w.kind}` : r.column === 'done' ? '' : 'working', r.stage === 'blocked' && 'blocked', flash && 'flash'].filter(Boolean).join(' ')
-    // the run id is only in the tooltip, here, the panel and the messages to copy
-    return el('button', { type: 'button', class: cls, title: r.id, 'data-run': r.id, 'aria-pressed': String(r.id === st.sel) },
-      el('span', null, el('span', { class: `dot ${dotOf(r)}`, 'aria-hidden': 'true' }), el('span', { class: 'name' }, txt(r.name)), r.ref && el('span', { class: 'ref' }, r.ref),
-        r.followUp && el('span', { class: 'tag', title: 'Follows an earlier run on the same work' }, 'follow-up'),
-        r.repairs > 0 && el('span', { class: 'tag', title: `${r.repairs} repair round${r.repairs === 1 ? '' : 's'}` }, ico('rotate-ccw'), ` ${r.repairs}`)),
-      el('span', { class: 'title' }, txt(r.title)),
-      el('span', { class: 'muted small' }, txt(r.project)),
-      isAudit(r) ? null : pips(r), // the pips are the stages of a change
-      rounds(r).filter((x) => x.chips.length).map((x) => roundRow(r, x, false)),
-      meter(r),
-      !w && (r.column !== 'done' && r.now?.length ? liveRows(r) : el('span', { class: 'live' }, `${txt(r.live)}${r.column === 'done' ? ` · ${clock(r.updatedAt)}` : ''}`)),
-      w && el('span', { class: `wait wait-${w.kind}` }, `${w.kind === 'answer' ? 'Needs your answer' : 'Only needs a yes'} · ${txt(w.ask)}`),
-      w && r.at > 0 && el('span', { class: 'muted small' }, `since ${clock(r.at)}`))
-  }
-
-  // ---- side panel ----
-  // by what the run waits for, not by what it carries: a READY run from before the engine prepared previews, or one whose
-  // preparation failed, still waits to ship and has no preview
-  const isReview = (r) => r.kind === 'review'
-  const isAudit = (r) => r.kind === 'audit'
-  const tabsOf = (r) => (isAudit(r) ? TABS.filter(([key]) => key === 'tokens' || key === 'timeline') : TABS) // nothing to review or ship
-  // an audit ships nothing: the last column is named Done while it holds one
-  const colLabel = (c, label, rs) => (c === 'done' && rs.some((r) => r.column === c && isAudit(r)) ? 'Done' : label)
-  const defaultTab = (r) => (isReview(r) ? (r.draft || r.wait ? 'review' : 'tokens') : r.preview || (r.wait && (r.stage === 'ready' || r.stage === 'ship')) ? 'ship' : r.draft ? 'review' : 'tokens')
-  const empty = (t) => p('muted', t)
-  const counts = (c) => Object.entries(c ?? {}).map(([k, v]) => `${k} ${v}`).join(' · ')
-
-  const HINT = (c) => (c.state === 'met' ? (c.round ? `met · R${c.round}` : 'met') : c.state === 'open' ? (c.round ? `open after R${c.round}` : 'open') : 'not checked yet')
-  const critList = (r, cs) => {
-    const met = metOf(cs)
-    return el('section', { class: 'todo', 'aria-label': 'Acceptance criteria' },
-      el('div', { class: 'todohead' }, el('h3', null, 'Acceptance criteria'), el('span', { class: 'acn' }, `${met}/${cs.length}`)),
-      el('div', { class: 'prog', role: 'progressbar', 'aria-label': 'Criteria met', 'aria-valuemin': '0', 'aria-valuemax': String(cs.length), 'aria-valuenow': String(met) }, el('i', { style: `width:${Math.round((100 * met) / cs.length)}%` })),
-      el('ul', { class: 'plain crit', 'aria-label': 'Acceptance criteria' }, cs.map((c) => {
-        const state = c.state === 'met' || c.state === 'open' ? c.state : 'todo'
-        return el('li', { class: `item crit-${state}` },
-          stateIcon(state, state === 'todo' ? 'not checked yet' : state, turnedMet(r, c) ? 'pop' : ''),
-          el('span', { class: 'cb' }, el('b', null, txt(c.id)), ` ${txt(c.text)}`),
-          el('span', { class: 'hint' }, HINT({ ...c, state })))
-      })))
-  }
-  // a team task uses the same status icon: checked when merged, spinning while it runs, a cross, ban or pause when it stopped, dashed before it starts
-  const taskRow = (t) => {
-    const state = Object.hasOwn(STATE_ICON, t.state) ? t.state : 'pending'
-    return el('li', { class: 'item' },
-      stateIcon(state),
-      el('span', { class: 'cb' }, el('b', null, txt(t.id)), ` ${txt(t.title)}`),
-      el('span', { class: 'hint' }, txt(t.state ?? 'pending')))
-  }
-  const todoTab = (r) => {
-    const cs = r.criteria ?? []
-    const tasks = r.tasks?.length ? el('ul', { class: 'plain crit', 'aria-label': 'Tasks' }, r.tasks.map(taskRow)) : null
-    return cs.length || tasks ? [cs.length ? critList(r, cs) : null, tasks] : [empty('No tasks or acceptance criteria recorded yet.')]
-  }
-  const timelineTab = (r) => (r.steps?.length
-    ? el('ol', { class: 'plain', 'aria-label': 'Steps' }, r.steps.map((s) => el('li', { class: 'item' }, stateIcon(s.state, txt(s.state ?? 'pending')),
-      `${s.task ? `${s.task} ` : ''}${txt(s.label)}${s.round ? ` (round ${s.round})` : ''} `,
-      el('span', { class: 'muted' }, [s.state, s.startedAt && `${clock(s.startedAt)}${s.endedAt ? `–${clock(s.endedAt)} · ${span(s.endedAt - s.startedAt)}` : ''}`].filter(Boolean).join(' · ')))))
-    : empty('No steps yet.'))
-  const filesTab = (r) => (r.files?.length
-    ? el('ul', { class: 'plain', 'aria-label': 'Files' }, r.files.map((f) => el('li', { class: 'item' }, el('code', null, f.path), f.lines != null && el('span', { class: 'muted' }, ` ${f.lines} lines`))))
-    : empty('No files changed yet.'))
-  const reviewTab = (r) => {
-    if (r.draft) {
-      return [p('', `Verdict: ${txt(r.draft.verdict)}${r.draft.counts ? ` · ${counts(r.draft.counts)}` : ''}`), !r.draft.prepared && p('warn', 'The engine has not prepared this draft yet.'), markdown(r.draft.markdown, r.images)]
-    }
-    const rows = rounds(r)
-    return rows.length ? rows.map((x) => roundRow(r, x, true)) : [empty(r.kind === 'review' ? 'No review draft yet.' : 'No review round yet.')]
-  }
-  const shipTab = (r) => {
-    const v = r.preview
-    if (!v) return [empty(r.wait && !isReview(r) && (r.stage === 'ready' || r.stage === 'ship') ? 'No preview prepared yet: ask Ardhan to show the preview first.' : 'Nothing to ship yet.')]
-    const c = v.proofCounts
-    return [
-      p('', el('strong', null, txt(v.title))),
-      p('', v.reviewer ? `Reviewer: ${v.reviewer}` : v.noReviewer ? 'No reviewer, as you chose.' : 'No reviewer set.'),
-      v.mr && safeUrl(v.mr) && p('', link(safeUrl(v.mr), 'Open the MR')),
-      c && p('', `Real test: ${c.pass} pass · ${c.fail} fail · ${c['not-run']} not run`),
-      v.proofPage && safeLocal(v.proofPage) && p('', link(safeLocal(v.proofPage), 'Open the proof page')),
-      p('muted small', v.prepared ? 'Prepared by Ardhan.' : 'Not prepared yet: ask Ardhan to show the preview first.'),
-      v.localPathWarning && p('warn', [ico('triangle-alert'), ` ${txt(v.localPathWarning)}`]),
-      v.noReviewerWarning && p('warn', [ico('triangle-alert'), ` ${txt(v.noReviewerWarning)}`]),
-      markdown(v.body, r.images),
-      v.commits && el('pre', null, txt(v.commits)),
-      v.stat && el('pre', null, txt(v.stat)),
-    ]
-  }
-  const TAB_BODY = { tokens: tokensTab, todo: todoTab, timeline: timelineTab, files: filesTab, review: reviewTab, ship: shipTab }
-
-  function askBox(w) {
-    const note = el('span', { class: 'copied', role: 'status' })
-    const btn = el('button', { type: 'button', class: 'copy' }, 'Copy message')
-    btn.addEventListener('click', () => copy(w.message, note))
-    return el('section', { class: 'ask', 'data-kind': w.kind, 'aria-label': 'What Ardhan needs from you' },
-      p('kind', w.kind === 'answer' ? 'Needs your answer' : 'Only needs a yes'),
-      el('h3', null, txt(w.ask)),
-      p('', txt(w.does)),
-      w.questions?.length > 0 && el('ol', null, w.questions.map((q) => el('li', null, txt(q)))),
-      p('muted small', 'Paste this into the chat:'),
-      el('pre', null, txt(w.message)),
-      btn, note)
-  }
-
-  function renderPanel(r) {
-    const tab = tabsOf(r).some(([key]) => key === st.tab) ? st.tab : defaultTab(r)
-    uploadBase = forgeBase(r.mr ?? r.preview?.mr)
-    const close = el('button', { type: 'button', class: 'close', 'aria-label': 'Close details' }, 'Close ', ico('x'))
-    close.addEventListener('click', closePanel)
-    const body = el('div', { class: 'tabbody', role: 'tabpanel' }, TAB_BODY[tab](r))
-    const tabs = el('div', { class: 'tabs', role: 'tablist' }, tabsOf(r).map(([key, label]) => {
-      const b = el('button', { type: 'button', class: 'tab', role: 'tab', 'aria-selected': String(key === tab) }, label)
-      b.addEventListener('click', () => { st.tab = key; render() })
-      return b
-    }))
-    panelEl.replaceChildren(...[ // replaceChildren would print a `false` as text
-      el('div', { class: 'phead' }, el('h2', null, `${txt(r.name)}${r.ref ? ` · ${r.ref}` : ''}`), close),
-      p('muted small', `${txt(r.project)} · ${r.id} · ${txt(r.title)}`),
-      r.mr && safeUrl(r.mr) && p('small', link(safeUrl(r.mr), 'Open the MR')),
-      r.wait ? askBox(r.wait) : r.now?.length ? nowBlock(r) : p('', txt(r.live)), // a run between steps, or a finished one, keeps its one line
-      tabs, body].filter(Boolean))
-  }
-
-  // ---- filters, project, board ----
-  const query = () => st.query.trim().toLowerCase()
-  const hay = (r) => [r.name, r.project, r.id, r.title, r.ref, r.ticket, r.live, r.wait?.ask].filter(Boolean).join(' ').toLowerCase()
-  const known = (r) => COLS.some(([c]) => c === r.column)
-  const inScope = () => st.runs.filter((r) => known(r) && (!st.project || r.project === st.project) && (!query() || hay(r).includes(query())))
-
-  const filterBtns = new Map()
-  for (const [key, label] of [['all', 'All'], ...COLS]) {
-    const b = el('button', { type: 'button', class: 'filter', 'aria-pressed': 'false' }, label, el('b', null, '0'))
-    b.addEventListener('click', () => { st.filter = key; render() })
-    filterBtns.set(key, { b, label })
-    filtersEl.append(b)
-  }
-
-  function renderFilters(scope) {
-    for (const [key, { b, label }] of filterBtns) {
-      b.setAttribute('aria-pressed', String(st.filter === key))
-      b.replaceChildren(document.createTextNode(colLabel(key, label, scope)), el('b', null, String(key === 'all' ? scope.length : scope.filter((r) => r.column === key).length)))
-    }
-  }
-
-  function renderProjects() {
-    const names = [...new Set(st.runs.map((r) => r.project).filter(Boolean))].sort()
-    if (st.project && !names.includes(st.project)) st.project = ''
-    const sig = JSON.stringify(names)
-    if (sig !== st.projectSig) {
-      st.projectSig = sig
-      projectEl.replaceChildren(el('option', { value: '' }, 'All projects'), ...names.map((n) => el('option', { value: n }, n)))
-    }
-    projectEl.value = st.project
-  }
-
-  const cardEls = new Map()
-  function renderBoard(scope) {
-    const sig = JSON.stringify([st.filter, st.sel, Math.floor(st.at / MIN), scope]) // the minute: the elapsed time on a live row
-    if (sig === st.boardSig) return
-    st.boardSig = sig
-    const kept = document.activeElement?.getAttribute?.('data-run') // a keyboard user keeps their place across a redraw
-    const before = new Map([...cardEls].map(([id, c]) => [id, c.getBoundingClientRect?.()]))
-    cardEls.clear()
-    if (!st.runs.length) return boardEl.replaceChildren(p('muted', EMPTY))
-    if (!scope.length) return boardEl.replaceChildren(p('muted', 'No run matches. Esc clears the search.'))
-    boardEl.replaceChildren(...COLS.filter(([c]) => st.filter === 'all' || st.filter === c).map(([c, label]) => {
-      const rs = scope.filter((r) => r.column === c)
-      const name = colLabel(c, label, rs)
-      return el('section', { class: `col col-${c}`, 'aria-label': name }, el('h2', null, name, el('span', { class: 'muted' }, String(rs.length))),
-        el('ul', null, rs.map((r) => {
-          const b = card(r)
-          b.addEventListener('click', () => { st.sel = st.sel === r.id ? null : r.id; st.tab = null; render() })
-          cardEls.set(r.id, b)
-          return el('li', null, b)
-        })))
-    }))
-    if (kept) cardEls.get(kept)?.focus()
-    glide(before)
-  }
-
-  // A new card fades up and a card that changed column glides from where it was (one that stays in its column never slides); none of it under prefers-reduced-motion (the CSS rule cannot stop Element.animate).
-  const reduced = () => globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches !== false
-  const EASE = { duration: 520, easing: 'cubic-bezier(.22,1,.36,1)' }
-  function glide(before) {
-    if (!prev.loaded || reduced()) return // the first render animates nothing; an empty board that fills later is not a first render
-    const colOf = new Map(st.runs.map((r) => [r.id, r.column]))
-    for (const [id, c] of cardEls) {
-      const was = before.get(id), now = c.getBoundingClientRect?.()
-      if (!c.animate || !now) continue
-      if (!prev.runs.has(id)) c.animate([{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], EASE)
-      else if (was && prev.cols.get(id) !== colOf.get(id) && (was.left !== now.left || was.top !== now.top)) c.animate([{ transform: `translate(${was.left - now.left}px,${was.top - now.top}px)` }, { transform: 'none' }], EASE)
-    }
-  }
-
-  // what a render shows is remembered only after the cards AND the panel are drawn: both compare with the render before
+  // ---- everything else on the page ----
   function render() {
+    const all = jobs(), asks = needy()
+    document.querySelector('main').classList.toggle('ambient', st.view === 'ambient')
+    $('live').setAttribute('aria-pressed', st.view === 'live')
+    $('ambient').setAttribute('aria-pressed', st.view === 'ambient')
+    $('needs').textContent = `Needs you · ${asks.length}`
+    $('motion').textContent = st.paused ? 'Play art' : 'Pause art'
+    drawPanel(all)
+    const names = [...new Set(st.runs.map((r) => r.project).filter(Boolean))].sort()
+    if (!names.includes(st.project)) st.project = ''
+    sync($('project'), ['', ...names], (n) => n, (n) => el('option', { value: n }), (n) => [n || 'All projects'])
+    $('project').value = st.project
+    // a search also finds finished runs; without one they are on the bookshelf
+    sync($('runs'), st.runs.filter((r) => shown(r) && (st.query ? found(r) : r.column !== 'done')), (r) => r.id, (r) => el('button', { click: () => pickRun(st.run === r.id ? null : r.id) }), (r, n) => { n.className = `run${r.wait ? ' need' : ''}`; n.setAttribute('aria-pressed', st.run === r.id); return fillRun(r) })
+    sync($('crew'), CREW.map((_, i) => i), (i) => i, (i) => el('button', { click: () => pickWho(i) }), (i, n) => {
+      const jobsOf = all.filter((j) => j.who === i).length
+      n.className = jobsOf ? '' : 'idle'; n.setAttribute('aria-pressed', st.who === i)
+      return [portrait(i), looks[i].name + (jobsOf > 1 ? ` ×${jobsOf}` : ''), el('small', null, jobsOf ? '' : 'idle')]
+    })
+    const talk = newest(st.who === null ? all : all.filter((j) => j.who === st.who))
+    const list = [asks.length && { key: 'needs', at: [481, 170], go: needsYou, kids: [el('span', { class: 'warn' }, `Needs you · ${asks.length}`)] },
+      talk && { key: 'talk', who: talk.who, go: () => pickWho((st.who === null ? newest(jobs())?.who : st.who) ?? null), kids: [el('b', null, looks[talk.who].name), ` ${talk.row.verb} ${(talk.row.target ?? '').split('/').pop()}`] }].filter(Boolean)
+    sync(tags, list, (t) => t.key, (t) => el('button', { class: 'tag', click: t.go }), (t, n) => { n.place = () => t.at ?? [place(t.who)[0], place(t.who)[1] - 92]; return t.kids })
     draw()
-    remember()
   }
+  function pickWho(i) { st.who = i; if (st.view === 'ambient') st.view = 'live'; cam.follow = i; cam.zoom = i === null ? 1 : 1.85; if (i === null) fit(); render() }
+  function pickRun(id) { st.run = id; st.who = null; st.tab = null; if (st.view === 'ambient') st.view = 'live'; dialog.close(); fit(); render() }
+
+  // ---- dialogs ----
+  function show(title, ...kids) {
+    dialog.replaceChildren(el('div', { class: 'row' }, el('h2', { id: 'dialog-title' }, title), el('button', { class: 'quiet', click: () => dialog.close() }, 'Close')), ...kids.flat(Infinity).filter(Boolean))
+    if (!dialog.open) dialog.showModal()
+    dialog.scrollTop = 0
+    portraits(dialog)
+  }
+  /** What a waiting run needs from the user, and the message to paste. */
+  function askBox(w) {
+    const copy = el('button', { click: async () => { try { await navigator.clipboard.writeText(w.message); copy.textContent = 'Copied' } catch { copy.textContent = 'Select the text and copy it' } } }, 'Copy message')
+    return [el('h3', { class: 'warn' }, w.ask), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), el('pre', null, w.message), copy]
+  }
+  const details = (r) => el('button', { class: 'quiet', click: () => pickRun(r.id) }, 'Open details')
+  const needsYou = () => show('Needs you', needy().map((r) => el('div', { class: 'ask' }, el('p', null, `${r.project} · ${r.name} · ${r.title}`), askBox(r.wait), details(r))),
+    el('p', null, needy().length ? 'This page only shows. Paste the message in your chat to answer or approve.' : 'Nothing waits for you.'))
+  function shelf() {
+    const done = st.runs.filter((r) => r.column === 'done')
+    show('Finished runs', done.map((r) => el('div', { class: 'ask' }, el('h3', null, `${r.project} · ${r.name}`), el('p', null, `${r.title} · ${clock(r.updatedAt).slice(0, 5)}, ${new Date(r.updatedAt).toLocaleDateString()}`), details(r))), !done.length && el('p', null, 'No finished run yet.'))
+  }
+  async function settings() {
+    show('Settings', el('p', null, 'Loading…'))
+    let s
+    try { const res = await fetch('/api/settings', { cache: 'no-store' }); if (!res.ok) throw new Error(); s = await res.json() } catch { return dialog.open && show('Settings', el('p', { class: 'warn' }, 'The settings could not be read. Check ~/.ardhan/config.json.'), lookList()) }
+    if (!dialog.open) return // closed while it loaded
+    show('Settings', el('p', null, 'What new runs use. Shown only: this page changes no Ardhan setting. A worker keeps the model it started with.'),
+      el('h3', null, 'Next cross-check'), el('p', null, `${s.crossCheck.model ?? 'no model'} · ${s.crossCheck.reason}`),
+      el('h3', null, `Model per role (${s.source})`),
+      el('table', null, el('tr', null, ['Role', 'Set to', 'Model now', 'Effort'].map((h) => el('th', { scope: 'col' }, h))), s.roles.map((r) => el('tr', null, el('td', null, r.role), el('td', null, el('code', null, r.spec), r.changed && ' (yours)'), el('td', { class: r.error ? 'warn' : '' }, r.model ?? r.error), el('td', null, r.effort ?? '')))),
+      el('h3', null, 'Project rules'),
+      s.projects.length ? el('table', null, el('tr', null, ['Project', 'Max rounds', 'Cross-check', 'Lessons'].map((h) => el('th', { scope: 'col' }, h))), s.projects.map((p) => el('tr', null, el('td', null, p.name), p.error ? el('td', { colspan: 3, class: 'warn' }, p.error) : [el('td', null, p.maxRounds), el('td', null, String(p.crossCheck)), el('td', null, p.lessons ? 'on' : 'off')]))) : el('p', null, 'No project has a run yet.'),
+      lookList())
+  }
+  const lookList = () => [el('h3', null, 'Coworkers (looks, saved in this browser)'), el('div', { class: 'group' }, CREW.map((_, i) => el('button', { class: 'group', click: () => customize(i) }, portrait(i), looks[i].name)))]
+  function customize(i) {
+    const draft = { ...looks[i] }
+    const pet = portrait(i), err = el('p', { class: 'warn', role: 'alert' })
+    const again = () => { pet.look = draft; portraits(dialog) }
+    const pick = (label, options, value, set) => el('label', null, label, el('select', { change: (e) => { set(e.target.value); again() } }, options.map((o) => el('option', { selected: o === value }, o))))
+    const input = el('input', { maxlength: 18, value: draft.name, 'aria-label': 'Name' })
+    show('Change looks', el('div', { class: 'group' }, pet, el('span', null, CREW[i].does)), el('label', null, 'Name', input),
+      pick('Animal', SPECIES, SPECIES[draft.species], (v) => { draft.species = SPECIES.indexOf(v) }), pick('Scarf', Object.keys(SCARVES), draft.scarf, (v) => { draft.scarf = v }),
+      el('p', null, 'Looks only: the role and the model stay the same.'), err,
+      el('div', { class: 'group' }, el('button', { click: () => {
+        const name = input.value.trim()
+        if (!name || looks.some((l, j) => j !== i && l.name.toLowerCase() === name.toLowerCase())) { err.textContent = 'Use a name no other coworker has.'; return }
+        looks[i] = { ...draft, name }; remember(); dialog.close(); refresh()
+      } }, 'Save'), el('button', { class: 'quiet', click: () => { looks[i] = { name: CREW[i].name, species: i, scarf: 'None' }; remember(); dialog.close(); refresh() } }, 'Back to default')))
+  }
+  function refresh() { shape = ''; for (const n of [$('crew'), $('runs'), tags]) n.replaceChildren(); render() }
+
+  // ---- the art: decorative, except that only a coworker with recorded work moves ----
+  const art = Object.fromEntries(['cast', 'day', 'rain', 'rail-day', 'rail-rain'].map((n) => { const i = new Image(); i.src = `/office/${n}.png`; return [n, i] }))
+  let drawn = false
+  const W0 = 1280, H0 = 920, FRAMES = 240, STILL = [2, 0, 0, 7, 0, 0, 0, 0, 0]
+  const cam = { x: W0 / 2, y: H0 / 2, zoom: 1, follow: null, scale: 1, ox: 0, oy: 0 }
+  let phase = 57
+  const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
+  const ease = (x) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t) }
+  const frame = () => Math.floor(phase) % FRAMES
+  // the pose that faces the viewer: animals at a desk turn round only for a moment of their loop
+  const facing = (k) => { if (k < 1 || k > 4) return STILL[k]; for (let j = 0; j < 120; j++) if (Math.sin((j * Math.PI) / 30 + k) >= 0.9) return j; return 0 }
+  /** Where a coworker is now: only Vega walks, to Prism and back, and only while a cross-check runs. */
+  function place(i) {
+    if (i !== 8 || !busy.has(8)) return CREW[i].at
+    const f = frame(), m = Math.min(f, FRAMES - f), a = ease((m - 5) / 22), b = clamp((m - 27) / 65, 0, 1), c = ease((m - 92) / 19)
+    return [535 + 3 * a + 182 * b + 77 * c, 333 + 40 * a + 221 * b + 31 * c]
+  }
+  function sprite(ctx, look, x, y, j, flip) {
+    ctx.save()
+    ctx.translate(x, y)
+    if (flip) ctx.scale(-1, 1)
+    ctx.drawImage(art.cast, (j % 40) * 80, (look.species * 3 + Math.floor(j / 40)) * 90, 80, 90, -40, -78, 80, 90)
+    if (SCARVES[look.scarf]) { ctx.fillStyle = SCARVES[look.scarf]; ctx.fillRect(-13, -22, 21, 4); ctx.fillRect(-11, -19, 5, 8) }
+    ctx.restore()
+  }
+  function portraits(box) {
+    if (!drawn) return
+    for (const c of box.querySelectorAll('.portrait')) { const ctx = c.getContext('2d'), look = c.look ?? looks[c.dataset.pet]; ctx.clearRect(0, 0, 80, 90); sprite(ctx, look, 40, 78, facing(look.species)) }
+  }
+  let busy = new Set()
+  const PANES = [[298, 370, -1], [298, 298, -1], [254, 392, -1], [254, 320, -1], [196, 422, -1], [196, 350, -1], [152, 444, -1], [152, 372, -1], [864, 306, 1], [864, 236, 1], [902, 324, 1], [902, 254, 1]]
+  const TINT = { morning: '#fff2bb20', afternoon: '#ffffff00', sunset: '#ff6d292c', rain: '#ffffff00', midnight: '#1426504a' }
   function draw() {
-    renderProjects()
-    renderMeter()
-    const scope = inScope()
-    renderFilters(scope)
-    renderBoard(scope)
-    const r = st.runs.find((x) => x.id === st.sel)
-    if (!r) { st.sel = null; st.panelSig = ''; panelEl.setAttribute('hidden', ''); return panelEl.replaceChildren() }
-    const sig = JSON.stringify([r, st.tab, st.tok, [...st.open], r.now?.length ? Math.floor(st.at / MIN) : 0])
-    if (sig === st.panelSig) return
-    const opening = panelEl.getAttribute('hidden') != null
-    const top = panelEl.scrollTop // a redraw while you read keeps your place
-    st.panelSig = sig
-    renderPanel(r)
-    panelEl.removeAttribute('hidden')
-    if (opening) panelEl.focus()
-    else panelEl.scrollTop = top
-  }
-
-  function closePanel() {
-    const id = st.sel
-    st.sel = null
-    render()
-    cardEls.get(id)?.focus()
-  }
-
-  projectEl.addEventListener('change', () => { st.project = projectEl.value; render() })
-  searchEl.addEventListener('input', () => { st.query = searchEl.value; render() })
-  document.addEventListener('click', (e) => { if (st.pop && !e.target?.closest?.('.pw')) { st.pop = null; render() } }) // outside the open popover and its pill
-  document.addEventListener('keydown', (e) => {
-    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '')
-    if (e.key === '/' && !typing && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); searchEl.focus() }
-    else if (e.key === 'Escape') {
-      if (searchEl.value) { searchEl.value = ''; st.query = ''; render() } // the search first, then a popover, the panel on the last Esc
-      else if (st.pop) { st.pop = null; render() }
-      else if (st.sel) closePanel()
+    const W = room.clientWidth, H = room.clientHeight, f = frame()
+    busy = new Set(jobs().map((j) => j.who))
+    if (!drawn || !W) return
+    const s = Math.min(W / W0, (H - 52) / H0) * cam.zoom // 52: the control bar stays clear of the art
+    if (cam.follow !== null) { const [x, y] = place(cam.follow); cam.x = x; cam.y = y - 30 }
+    const edge = (size, view, c) => (view >= size * s ? (view - size * s) / 2 : clamp(view / 2 - c * s, view - size * s, 0))
+    Object.assign(cam, { scale: s, ox: edge(W0, W, cam.x), oy: edge(H0, H - 52, cam.y) })
+    const ratio = Math.min(2, devicePixelRatio), w = Math.round(W * ratio), h = Math.round(H * ratio)
+    if (floor.width !== w || floor.height !== h) { floor.width = w; floor.height = h }
+    g.setTransform(s * ratio, 0, 0, s * ratio, cam.ox * ratio, cam.oy * ratio)
+    const night = light.value === 'rain' || light.value === 'midnight', back = night ? art.rain : art.day
+    const all = [-cam.ox / s - 1, -cam.oy / s - 1, W / s + 2, H / s + 2]
+    g.drawImage(back, 0, 0, 1, 1, ...all) // the art's own backdrop colour, past its edges
+    g.drawImage(back, 0, 0)
+    g.fillStyle = TINT[light.value]
+    g.fillRect(...all)
+    if (light.value === 'rain') { g.fillStyle = '#d7eeff80'; for (const [x, y, d] of PANES) for (let i = 0; i < 12; i++) g.fillRect(x + d * (3 + i * 2), y - 48 + (((f * ((i % 3) + 2)) / FRAMES + i * 0.618) % 1) * 36 + i, 1, 4) }
+    CREW.forEach((c, i) => {
+      const [x, y] = place(i), on = busy.has(i)
+      if (st.who === i) { g.strokeStyle = '#ffe8a1'; g.lineWidth = 3; g.beginPath(); g.ellipse(x, y, 31, 11, 0, 0, 7); g.stroke() }
+      g.globalAlpha = on ? 1 : 0.8
+      sprite(g, looks[i], x, y, on ? Math.floor(f / 2) : facing(looks[i].species), on && (c.flip || (i === 8 && f >= 134)))
+      g.globalAlpha = 1
+      if (!on) { g.fillStyle = night ? '#fff2da' : '#5a3a2c'; g.font = '700 13px Georgia'; g.fillText('z', x + 17, y - 60); g.font = '700 10px Georgia'; g.fillText('z', x + 26, y - 69) }
+    })
+    g.drawImage(night ? art['rail-rain'] : art['rail-day'], 0, 0)
+    for (const n of tags.children) {
+      const [x, y] = n.place(), px = cam.ox + x * s, py = cam.oy + y * s, half = n.offsetWidth / 2 + 3
+      n.style.left = `${clamp(px, half, Math.max(half, W - half))}px`
+      n.style.top = `${clamp(py, 18, H - 70)}px`
     }
+    $('fit').textContent = `${Math.round(cam.zoom * 100)}%`
+  }
+  function fit() { Object.assign(cam, { x: W0 / 2, y: H0 / 2, zoom: 1, follow: null }); draw() }
+  const middle = () => { cam.x = (room.clientWidth / 2 - cam.ox) / cam.scale; cam.y = ((room.clientHeight - 52) / 2 - cam.oy) / cam.scale; cam.follow = null }
+  function zoom(rate, px = room.clientWidth / 2, py = (room.clientHeight - 52) / 2) {
+    middle()
+    const next = clamp(cam.zoom * rate, 1, 3.5), k = cam.zoom / next, x = (px - cam.ox) / cam.scale, y = (py - cam.oy) / cam.scale
+    cam.x = x + (cam.x - x) * k; cam.y = y + (cam.y - y) * k; cam.zoom = next
+    draw()
+  }
+
+  /** What is under a point of the art: a coworker, your desk or the bookshelf. */
+  function hit(px, py) {
+    const spots = [...CREW.map((_, i) => { const mine = jobs().filter((j) => j.who === i); return { at: [place(i)[0], place(i)[1] - 32], r: 36, go: () => pickWho(i), title: `${looks[i].name} · ${mine.length ? mine.map((j) => `${j.run.name} · ${j.row.verb} ${j.row.target}`).join(' / ') : 'idle'}` } }),
+      { at: [585, 218], r: 59, go: needsYou, title: `Your desk · ${needy().length} waiting` }, { at: [1057, 290], r: 59, go: shelf, title: 'Bookshelf · finished runs' }]
+    return spots.map((s) => ({ ...s, d: Math.hypot(px - cam.ox - s.at[0] * cam.scale, py - cam.oy - s.at[1] * cam.scale) })).filter((s) => s.d <= Math.max(16, s.r * cam.scale)).sort((a, b) => a.d - b.d)[0]
+  }
+  let drag = null
+  floor.addEventListener('pointerdown', (e) => { if (e.button !== 0) return; floor.setPointerCapture(e.pointerId); tip.hidden = true; drag = { x: e.offsetX, y: e.offsetY, ox: cam.ox, oy: cam.oy, moved: false, hit: hit(e.offsetX, e.offsetY) } })
+  floor.addEventListener('pointermove', (e) => {
+    if (drag) {
+      const dx = e.offsetX - drag.x, dy = e.offsetY - drag.y
+      drag.moved ||= Math.hypot(dx, dy) > 5
+      if (drag.moved) { cam.follow = null; cam.x = (room.clientWidth / 2 - drag.ox - dx) / cam.scale; cam.y = ((room.clientHeight - 52) / 2 - drag.oy - dy) / cam.scale; draw() }
+      return
+    }
+    const h = hit(e.offsetX, e.offsetY)
+    floor.style.cursor = h ? 'pointer' : 'grab'
+    tip.hidden = !h
+    if (h) { tip.textContent = h.title; tip.style.left = `${clamp(e.offsetX + 12, 0, Math.max(0, room.clientWidth - tip.offsetWidth - 6))}px`; tip.style.top = `${Math.max(0, e.offsetY - tip.offsetHeight - 12)}px` }
+  })
+  floor.addEventListener('pointerup', () => { const d = drag; drag = null; if (d && !d.moved) d.hit?.go() })
+  floor.addEventListener('pointercancel', () => { drag = null })
+  floor.addEventListener('pointerleave', () => { tip.hidden = true })
+  floor.addEventListener('wheel', (e) => { if (e.ctrlKey) return; e.preventDefault(); zoom(e.deltaY > 0 ? 0.9 : 1.1, e.offsetX, e.offsetY) }, { passive: false })
+  floor.addEventListener('keydown', (e) => {
+    const move = { ArrowUp: [0, -1], ArrowDown: [0, 1], ArrowLeft: [-1, 0], ArrowRight: [1, 0] }[e.key]
+    if (move) { middle(); cam.x += (move[0] * 45) / cam.scale; cam.y += (move[1] * 45) / cam.scale; draw() }
+    else if (e.key === '+') zoom(1.25); else if (e.key === '-') zoom(0.8); else if (e.key === '0') fit(); else return
+    e.preventDefault()
   })
 
-  // ---- polling ----
-  const fail = (msg) => {
-    status.textContent = msg
-    if (!st.loaded) boardEl.replaceChildren()
+  $('live').addEventListener('click', () => { st.view = 'live'; st.run = null; pickWho(null) })
+  $('ambient').addEventListener('click', () => { st.view = 'ambient'; st.who = null; fit(); render() })
+  $('needs').addEventListener('click', needsYou)
+  $('shelf').addEventListener('click', shelf)
+  $('search').addEventListener('input', () => { st.query = $('search').value.trim().toLowerCase(); render() })
+  $('project').addEventListener('change', () => { st.project = $('project').value; render() })
+  document.addEventListener('keydown', (e) => {
+    if (dialog.open || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.key === '/' && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName ?? '')) { e.preventDefault(); $('search').focus() }
+  })
+  $('settings').addEventListener('click', settings)
+  $('in').addEventListener('click', () => zoom(1.25))
+  $('out').addEventListener('click', () => zoom(0.8))
+  $('fit').addEventListener('click', fit)
+  $('motion').addEventListener('click', () => { st.paused = !st.paused; render() })
+  light.addEventListener('change', () => { remember(); draw() })
+  reduced.addEventListener('change', () => { if (reduced.matches) { st.paused = true; render() } })
+  new ResizeObserver(draw).observe(room)
+
+  let last = 0
+  function animate(t) {
+    if (!st.paused && !document.hidden && drawn && t - last >= 49) { phase = (phase + Math.min(2, (t - last) / 50)) % FRAMES; last = t; draw() } else if (st.paused) last = t
+    requestAnimationFrame(animate)
   }
+  requestAnimationFrame(animate)
+  Promise.all(Object.values(art).map((i) => i.decode())).then(() => { drawn = true; portraits(document); draw() }, () => { $('floor').hidden = true; tags.hidden = true }) // no art: the crew cards still tell everything
+
+  // ---- polling, as the board does it ----
   async function load() {
-    let b
     try {
       const res = await fetch('/api/board', { cache: 'no-store' })
       if (!res.ok) throw new Error(String(res.status))
-      b = await res.json()
+      const b = await res.json()
       if (!Array.isArray(b?.runs)) throw new Error('no runs')
-    } catch { return fail('Ardhan board is not reachable') }
-    try {
       st.runs = b.runs
-      st.plans = Array.isArray(b.plans) ? b.plans.filter((x) => x && typeof x === 'object') : [] // an older server sends none
-      st.at = Number.isFinite(b.at) ? b.at : Date.now()
+      st.plans = Array.isArray(b.plans) ? b.plans.filter((x) => x && typeof x === 'object') : []
+      st.skew = Number.isFinite(b.at) ? Date.now() - b.at : 0
       st.loaded = true
-      status.textContent = ''
-      updated.textContent = `Updated ${clock(b.at)}`
+      if (!st.runs.some((r) => r.id === st.run)) st.run = null // it left the list
+      $('status').textContent = ''
+      $('updated').textContent = `Updated ${clock(b.at)}`
       render()
-    } catch { fail('Ardhan board could not draw this update') }
+    } catch { $('status').textContent = `Ardhan is not reachable. ${st.loaded ? 'What you see is the last update.' : 'Start it with: ardhan ui'}` }
   }
-  async function tick() {
-    await load()
-    setTimeout(tick, 3000) // after the answer, so slow replies never pile up or arrive out of order
-  }
+  async function tick() { await load(); setTimeout(tick, 3000) } // after the answer, so slow replies never pile up
+  setInterval(() => { if (st.loaded && !document.hidden) render() }, 1000) // the elapsed times
+  render()
   tick()
 })()
 </script>

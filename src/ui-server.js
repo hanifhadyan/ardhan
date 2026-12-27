@@ -1,7 +1,7 @@
-// `ardhan ui`: the run board as a local web page. Read-only: GET / (ui/index.html), GET /office (ui/office.html, the same data as an
-// animated office) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path) and
+// `ardhan ui`: every run as an animated office on a local web page. Read-only: GET / (ui/index.html) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path) and
 // GET /proof/<run>/<file> (a run's proof images and its report page), nothing else. Binds 127.0.0.1 only and checks Host,
 // so a web page on another origin cannot read it through DNS rebinding. Approvals, ship and stop stay in the chat.
+import { alive } from './proc.js'
 import { createServer } from 'node:http'
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
@@ -14,7 +14,6 @@ import { projectConfig } from './checks.js'
 import { RUN_DEFAULTS } from './engine.js'
 
 const PAGE = new URL('../ui/index.html', import.meta.url)
-const OFFICE = new URL('../ui/office.html', import.meta.url)
 // the office's artwork: these names only, so no request path ever reaches the disk
 const ART = new Map(['cast', 'day', 'rain', 'rail-day', 'rail-rain'].map((n) => [`/office/${n}.png`, new URL(`../ui/office/${n}.png`, import.meta.url)]))
 const HEADERS = {
@@ -57,6 +56,7 @@ const READERS = {
     const map = JSON.parse(readFileSync(join(proofDir(id), 'uploads.json'), 'utf8'))
     return map && typeof map === 'object' && !Array.isArray(map) ? map : undefined
   },
+  alive,
   exists: (id, rel) => proofFile(id, String(rel).split('/')) !== null,
   quota: () => {
     const file = JSON.parse(readFileSync(join(hostHome(), 'quota.json'), 'utf8'))
@@ -127,8 +127,7 @@ export function startUi({ store, port = 7311, settle }) {
     let path
     try { path = new URL(req.url, 'http://x').pathname } catch { return text(400, 'Bad request\n') } // e.g. `//[`
     try {
-      if (path === '/') return send(200, 'text/html; charset=utf-8', readFileSync(PAGE))
-      if (path === '/office') return send(200, 'text/html; charset=utf-8', readFileSync(OFFICE))
+      if (path === '/' || path === '/office') return send(200, 'text/html; charset=utf-8', readFileSync(PAGE)) // /office: where the page was first
       if (ART.has(path)) return send(200, 'image/png', readFileSync(ART.get(path)))
       if (path === '/api/settings') return send(200, 'application/json; charset=utf-8', JSON.stringify(settingsView(store)))
       if (path === '/api/board') {

@@ -462,6 +462,9 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
   const you = lines.at(-1)
   const rounds = r.kind ? [] : roundsOf(r)
   const waiting = needsYou(r)
+  // its engine died without ending the run (a crash, a restart): its steps and agents still read "running", but nobody works on it
+  const stopped = !waiting && r.stage !== 'done' && Boolean(r.executor?.pid) && !r.executor.endedAt && read(readers.alive, r.executor.pid) === false
+  const usage = usageEntry(r, now, baseline)
   // the engine's rule: an earlier finished review (it saved a draft) of the same MR, whichever clone it ran from (mrKey: host, project, number)
   const key = r.kind === 'review' ? mrKey(r.mr?.url) : null
   const older = Boolean(key) && runs.some((o) => o.id !== r.id && o.kind === 'review' && o.review?.sha256 && o.createdAt < r.createdAt && mrKey(o.mr?.url) === key)
@@ -473,16 +476,17 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
     ref: mr?.ref ?? null,
     followUp: Boolean(r.continues) || older,
     repairs: repairsOf(r),
-    live: lines[0].replace(/^▶ NOW\s+/, ''),
+    live: stopped ? 'Stopped: its engine is gone' : lines[0].replace(/^▶ NOW\s+/, ''),
     you,
     ...(waiting && { at: r.ready?.at ?? r.paused?.at ?? r.stageAt ?? r.updatedAt, why: why(r), wait: waitOf(r, { name, mr, you, panel }) }),
+    ...(stopped && { at: r.updatedAt, wait: { kind: 'yes', ask: 'Stopped: its engine is gone', questions: [], does: 'Continues the run from its last saved step.', message: `Ardhan, resume ${name} (${r.id}${mr ? `, ${mr.word} ${mr.ref}` : ''}).` } }),
     rounds,
     criteria: criteriaOf(r),
     steps: (r.steps ?? []).slice(-MAX_STEPS).map((s) => ({ key: s.key, label: s.label, state: s.state, ...(s.round && { round: s.round }), ...(s.task && { task: s.task }), startedAt: s.startedAt ?? null, endedAt: s.endedAt ?? null })),
     files: Object.entries(r.files && typeof r.files === 'object' ? r.files : {}).slice(0, MAX_FILES).map(([path, f]) => ({ path, lines: f?.lines ?? null })),
     tasks: (r.tasks ?? []).map((t) => ({ id: t.id, state: t.state ?? 'pending', title: String(t.title ?? '').slice(0, 100) })),
-    usage: usageEntry(r, now, baseline),
-    now: waiting || r.stage === 'done' ? [] : nowRows(r, now),
+    usage: stopped && usage ? { ...usage, rate: null } : usage,
+    now: waiting || stopped || r.stage === 'done' ? [] : nowRows(r, now),
     ...panel,
   }
 }
@@ -491,8 +495,8 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
  * `limit` caps each list (default 5: at most five things at once). Runs are newest first within each group; recent
  * runs by when they finished, not when they started. `runs` is the flow board's list: every unfinished run and the
  * 10 newest done ones, each in one column. `readers` ({ draft(id) → { markdown }, uploads(id) → { <proof file>: '/uploads/…' },
- * exists(id, <proof file>) → boolean, quota() → { <provider>: { windows, at } } }) are the caller's reads from disk: with none, nothing
- * is read, a review run has no draft and the plans have no quota windows.
+ * exists(id, <proof file>) → boolean, quota() → { <provider>: { windows, at } }, alive(pid) → boolean }) are the caller's reads from disk: with none, nothing
+ * is read, a review run has no draft, the plans have no quota windows and a dead engine is not noticed.
  * @returns {{ at: number, needsYou: object[], running: object[], recent: object[], runs: object[], plans: object[] }}
  */
 export function board(store, { now = Date.now(), limit = 5, readers = {} } = {}) {
