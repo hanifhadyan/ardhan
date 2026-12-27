@@ -21,8 +21,8 @@ marks the MR ready only after you say yes.
 ## Install
 
 ```bash
-git clone https://github.com/hanifhadyan/ardhan.git agent-ardhan
-cd agent-ardhan
+git clone https://github.com/hanifhadyan/ardhan.git
+cd ardhan
 node bin/ardhan.mjs install all      # or: hermes | claude-code | codex; --dry-run to preview, --uninstall to undo
 ```
 

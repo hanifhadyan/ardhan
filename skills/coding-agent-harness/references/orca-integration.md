@@ -59,7 +59,7 @@ Do not adopt (say why when proposing a plan):
 
 1. Local, version-matched first: `orca-ide --help`, `orca-ide skills list`, `orca-ide skills get orca-cli --full`, `orca-ide skills get orchestration --full`, `orca-ide <group> --help`. Save each to `$TMPDIR/orca/` and read the files, not the chat.
 2. Web docs: `curl -sL https://orca.dev/llms.txt` (index) and `https://orca.dev/sitemap.xml` (about 60 `/docs` pages). Fetch all pages in parallel with Python `urllib`, cut to `<main>`, strip tags, save one file per page, then list title + first line per file and read only the pages that matter (worktrees, cli_reference, orchestration, automations, worktree-checkpoints, review_github, mobile, notifications). The GitHub README: `curl -sL https://raw.githubusercontent.com/stablyai/orca/main/README.md`.
-3. Live state before a plan: `orca-ide worktree ps --json` (cards, comments, orphans), `orca-ide repo list --json` (visibility per repo), `orca-ide agent hooks status --json`, `orca-ide jira connection --json`, and `git log HEAD..origin/main` in agent-ardhan.
+3. Live state before a plan: `orca-ide worktree ps --json` (cards, comments, orphans), `orca-ide repo list --json` (visibility per repo), `orca-ide agent hooks status --json`, `orca-ide jira connection --json`, and `git log HEAD..origin/main` in ardhan.
 
 ## Reaching the user's other device through Orca
 

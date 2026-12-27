@@ -13,8 +13,8 @@ for an ordinary run.
   Say which numbers are measured, which are reasoned, and how small the sample is.
 - **Advice, not agreement.** Give a verdict and an order, say what you would not build, and when a later result shows
   an earlier recommendation of yours was wrong, say so and withdraw it.
-- **Ardhan work follows real friction.** The goal of a run on agent-ardhan names the client run (any repo other than
-  agent-ardhan) or MR that showed the friction. When a proposed Ardhan run has no client run behind it, say so and ask
+- **Ardhan work follows real friction.** The goal of a run on ardhan names the client run (any repo other than
+  ardhan) or MR that showed the friction. When a proposed Ardhan run has no client run behind it, say so and ask
   before planning it. When the user directly asks to build it anyway, that ask is the go: say once in the reply (and in the goal) that no
   client run backs it, then plan.
 - **Whole-codebase review is an extra tool, not the daily flow.** The per-feature run stays the default. The audit runs
@@ -29,13 +29,13 @@ for an ordinary run.
   feature that has not fired on a client run is not "covered" yet (procedure step 7 below).
   The current plan and tally are the newest `next-plan-*.md` in `~/.ardhan/specs/`.
   Name the client run by its run id and MR number, not by its ticket key: a ticket-shaped key anywhere in the goal
-  text names the agent-ardhan run after the client ticket (an `A-<client ticket>-N` id for board work), which misleads every
+  text names the ardhan run after the client ticket (an `A-<client ticket>-N` id for board work), which misleads every
   later status line. If it happens anyway, tell the user once that the id is cosmetic and check the branch and repo.
-- Before proposing any Ardhan change, list the open agent-ardhan runs and PRs (`ardhan list`, `gh pr list`) and read
+- Before proposing any Ardhan change, list the open ardhan runs and PRs (`ardhan list`, `gh pr list`) and read
   their specs and changed files (`gh pr view N --json files`): the lever you are about to propose is often already in
   flight, and a second run on the same files collides and plans against stale code. A lever whose files an open PR
   touches is gated on that PR's merge in the plan file.
-- Turning a client run's retro into Ardhan proposals: also read `docs/plans/*.md` in `~/agent-ardhan` (plans are often
+- Turning a client run's retro into Ardhan proposals: also read `docs/plans/*.md` in `~/ardhan` (plans are often
   untracked there) and the waiting or READY run's `spec.text`, then sort each finding as covered, partly covered (name
   the gap), new, or weak (another lane already catches it, only later). Check each in-flight lane against the client
   surface that produced the finding: a fixed screenshot size or browser in a tester brief can miss an extension popup
@@ -47,7 +47,7 @@ for an ordinary run.
 - Investigations and trials change nothing in Ardhan's code; say so, and clean up everything a trial created
   (profiles, containers, background processes, scratch folders) before reporting.
 - Explanations for the user: verdict first, short sections, numbered next steps, one decision asked at the end.
-- Relaying round-1 findings of an agent-ardhan run: sort them into new defects in this change, gaps the change
+- Relaying round-1 findings of an ardhan run: sort them into new defects in this change, gaps the change
   inherited from a shared helper (`git log -S` shows the helper predates the run), and low-value edge cases. Offer
   narrowing (stop, then resume with a note that limits the repair to the first group and sends the rest to Risks) in
   the same message that announces the repair round, with "narrow it" as the ready-to-send reply. Why: the repairer
@@ -78,7 +78,7 @@ Read each source's first and last date before comparing them. `usage.input` incl
 Classify outcomes before calling a run failed: a run that reached READY and was then cancelled is usually replaced by
 a follow-up run on the same MR, and a note "MR merged on the forge" or "MR ready:" counts as shipped even without
 `ship`. Split every rate at the latest fix date: totals over all runs mix failures already fixed with current
-results and point at the wrong lever. `~/agent-ardhan/skills/ardhan-run-ops/scripts/run-outcomes.py --split YYYY-MM-DD` applies both rules.
+results and point at the wrong lever. `~/ardhan/skills/ardhan-run-ops/scripts/run-outcomes.py --split YYYY-MM-DD` applies both rules.
 
 Useful ratios: runs READY in round 1; rounds per run; no-change rounds; runs the user sent back with a note; open
 items by kind (`ac:`, `review:`, `cross:`, `check:`); time per role; the slowest check per round. Many open `ac:`
@@ -88,21 +88,21 @@ items while every check passes means criteria nobody could prove (a database, a 
 
 Answer only after these steps; a first answer from totals or from reading the code had to be withdrawn.
 
-1. `python3 ~/agent-ardhan/skills/ardhan-run-ops/scripts/run-outcomes.py --split <date of the last
-   big fix merge>`: client vs agent-ardhan, shipped / ready-not-shipped / blocked / cancelled-before-build, no-change
+1. `python3 ~/ardhan/skills/ardhan-run-ops/scripts/run-outcomes.py --split <date of the last
+   big fix merge>`: client vs ardhan, shipped / ready-not-shipped / blocked / cancelled-before-build, no-change
    rounds, new tokens per shipped run, and medians of plan, build and READY to ship.
-2. List the open agent-ardhan runs and PRs and their files (standing decision above).
+2. List the open ardhan runs and PRs and their files (standing decision above).
 3. Read the newest token audit in `~/.ardhan/specs/` for the chat-side cost the run records miss, and the newest
    `next-plan-*.md`: report each of its two-week targets as on track, missed or not yet measurable.
 4. Find the friction behind the totals with a per-run listing after the split (scratch script over the run records):
    id, repo, stage, rounds, new tokens, plan-to-start minutes, every `corrections[]` entry and `blocked.reason`.
    - A chain of `-2`, `-3` ids where the earlier ones are `cancelled` with a `stop` at stage `approve` is a plan that
      was redone: print each one's `## Open questions` from `spec.text`. Echoed goal or code facts point at
-     `validSource` (see `~/agent-ardhan/skills/ardhan-run-ops/references/judging-specs.md`); repeated identical questions mean a wasted planner call.
+     `validSource` (see `~/ardhan/skills/ardhan-run-ops/references/judging-specs.md`); repeated identical questions mean a wasted planner call.
    - Several user `note` corrections after READY on one run is rework the first pass missed (often UI polish).
-   - Check the standing decisions were followed, not only measured: every agent-ardhan goal must name
+   - Check the standing decisions were followed, not only measured: every ardhan goal must name
      a client run or say that none backs it (`re.findall` over `goal`).
-   - "Do we keep going back into repair?": `~/agent-ardhan/skills/ardhan-run-ops/scripts/repair-loops.py --since <date>` (round-1 rate, rounds, items that
+   - "Do we keep going back into repair?": `~/ardhan/skills/ardhan-run-ops/scripts/repair-loops.py --since <date>` (round-1 rate, rounds, items that
      came back after a repair, item kinds, worst runs). Before naming a lever from the worst runs, read each one's
      `~/.ardhan/logs/<RUN>.log` for what really looped and `git log -S '<key function or log string>' -- src` for a
      fix that already landed: `len(history)` also counts no-op re-checks, re-reviews and rounds after a resume, and
@@ -124,7 +124,7 @@ Answer only after these steps; a first answer from totals or from reading the co
    `~/.ardhan/lessons/_ardhan-self.json` to `~/.ardhan/backups/` first, sets `fix = {...fix, gaveUp: true, retiredAt:
    <ms>, retiredWhy: '<reason> (user, <date>)'}` on the exact ids (assert the count), then re-read `ardhan self`: each
    must show `gave up`. There is no CLI verb to retire one. Check that the retirement sticks: the retro offers the model only the
-   issues in `known` (`grep -n 'const known' ~/agent-ardhan/src/engine.js`); where that filter drops `gaveUp`, a
+   issues in `known` (`grep -n 'const known' ~/ardhan/src/engine.js`); where that filter drops `gaveUp`, a
    repeat is filed under a new id and fires after all. On such an install, re-read `ardhan self` after each retro for
    a reworded copy and retire it too, and fix the filter (given-up issues stay known, only `merged` ones leave).
 6. Mine the user's repeated asks and corrections of the last 14 days from the host's session store (on Hermes:
@@ -133,7 +133,7 @@ Answer only after these steps; a first answer from totals or from reading the co
 7. Verdict first, then the cost centres in order (tool work vs client work, the slowest stage on shipped client runs),
    then at most three levers, each mapped to an open PR ("already in flight") or a new run, and what not to build.
    Write the plan with its two-week check into `~/.ardhan/specs/next-plan-<date>.md`. Apply the chat-side fixes
-   (skill text: Ardhan's skills in `~/agent-ardhan/skills`, others under `~/.hermes/skills`) in the same turn; code changes in `~/agent-ardhan` wait for the user's yes
+   (skill text: Ardhan's skills in `~/ardhan/skills`, others under `~/.hermes/skills`) in the same turn; code changes in `~/ardhan` wait for the user's yes
    and end the reply as one decision. After the yes, set the plan file's Status line to what was done (PR link,
    backup path), so the next audit reads the state from the file.
 
@@ -142,7 +142,7 @@ Answer only after these steps; a first answer from totals or from reading the co
 1. Look for an earlier audit first: `~/.ardhan/specs/` (token and skill plan files hold baselines, a tally and the
    number of runs each comparison waits for). Continue that tally in the same file; do not start a second one.
 2. Take the cut point from the merge of the change being judged (`git log --merges --first-parent --format='%h %ct %s'`
-   in `~/agent-ardhan`) and split the build runs by `execStartedAt` (ms). Leave out `kind` `review` and `resolve` and
+   in `~/ardhan`) and split the build runs by `execStartedAt` (ms). Leave out `kind` `review` and `resolve` and
    runs with an empty `history`.
 3. Per side, report in one table: runs READY in round 1, mean rounds, new tokens per run (median and mean), step time
    per run, blocked runs. Step time comes from `steps[]` (`endedAt - startedAt`, grouped by the part of `key` before
@@ -167,14 +167,14 @@ When the user asks to plan several levers at once:
   kind, on which repos) into the plan file. Say this once. If the user asks for the spec anyway, plan it: put the
   evidence and its limits in the goal and ask the planner to carry the limits into Risks.
 - A first-pass-quality goal quotes the kinds of `cross:` items from the user's product repos, not from runs on
-  `agent-ardhan` itself, and names what the implementer brief already asks (`grep -n "Before you finish" src/briefs.js`)
+  `ardhan` itself, and names what the implementer brief already asks (`grep -n "Before you finish" src/briefs.js`)
   so the planner extends that line or one core skill instead of adding a step.
 - A long goal with backticks and quotes goes in a scratch file and is passed as `"$(cat <file>)"`; several planners
   can run in the background at once.
 - Give the start order with the reason (a faster check suite first, because every later run pays that check in
   each round). A run whose criterion is a wall-time limit on a check must run while no other run is checking: a
   second suite beside it pushes the time over the limit. Approve it at once after the yes and queue its start behind
-  the running one (`~/agent-ardhan/skills/ardhan-run-ops/references/parallel-runs.md`); tell the user it starts by itself, also when the first run ends
+  the running one (`~/ardhan/skills/ardhan-run-ops/references/parallel-runs.md`); tell the user it starts by itself, also when the first run ends
   blocked.
 - When the user's yes was to "approve and start", start the run then, even if you had suggested a later start; say
   in one line what the earlier start costs.
@@ -191,7 +191,7 @@ Use to test "would agent X do better with Y" without a real run, no Ardhan code 
    `files` keys (what the run really changed), `spec.text` (the original spec), `usage` (whole-run tokens, to size
    the role's share).
 3. `git worktree add --detach <scratch>/wt-<id> <baseCommit>` per run (the record's own worktree is usually removed).
-4. A scratch `.mjs` imports the real brief builder (`plannerBrief` etc. from `~/agent-ardhan/src/briefs.js`), with no
+4. A scratch `.mjs` imports the real brief builder (`plannerBrief` etc. from `~/ardhan/src/briefs.js`), with no
    lessons, skills or ticket so variants stay equal, and spawns the same argv `buildCommand` uses, with `cwd` = the
    worktree and `--usage-file <tag>.usage.json`. Variants differ only in toolset and one appended prompt line. Run the
    variants in parallel (read-only roles); expect ~2-4 minutes each on Opus high.
@@ -208,7 +208,7 @@ Use to test "would agent X do better with Y" without a real run, no Ardhan code 
    caught, partly (flagged as a question or out of scope) or missed, plus whether the severity matched. Leave out
    findings no code reading can reach (merge order, ops settings) and say which.
 8. Old vs new prompt of a change still on a run branch: in one scratch `.mjs`, `await import()` the brief builder from
-   `~/agent-ardhan/src/briefs.js` (old) and from the run worktree's `src/briefs.js` (new); everything else equal.
+   `~/ardhan/src/briefs.js` (old) and from the run worktree's `src/briefs.js` (new); everything else equal.
    - Use the spec of the run that built the replayed head. A spec from an earlier phase (the head already has a later
      follow-up's changes) makes both prompts spend findings on spec drift and hides the difference.
    - A follow-up replay passes `followUp.open` texts taken from an old run record; their wording came from the old
@@ -234,7 +234,7 @@ rated too low (auth and token-handling issues the human called blocker or high) 
 the run records: `reviewPrompt` had no severity rubric (security and contract defects landed in MINOR, which never
 blocks), follow-up rounds and the MR Reviewer guide kept only the last round's MINORs (an early finding vanished),
 a MAJOR trust gap was "fixed" by a README edit, and the run reviewer had no lens list while the MR reviewer did.
-All four were addressed in one change (`grep -n reviewedMinor ~/agent-ardhan/src/engine.js` shows whether it is
+All four were addressed in one change (`grep -n reviewedMinor ~/ardhan/src/engine.js` shows whether it is
 installed). Replayed against the human findings: carrying open MINORs is a proven gain (the lost early finding now
 reaches status and the Reviewer guide); the severity rubric and lens list found the same findings as the old prompt
 with fewer tokens, so they are not a measured recall gain. The "doc-only fix does not resolve a code defect" rule does
@@ -259,7 +259,7 @@ Free and done first; a replay costs ~1M tokens per variant.
 
 The user's decisions, with the full mapping and phases in `~/.ardhan/specs/run-skills-plan.md`:
 
-- Run skills are bundled in `agent-ardhan` (`skills/run/`), in three tiers: core by role, stack by repo and scope
+- Run skills are bundled in `ardhan` (`skills/run/`), in three tiers: core by role, stack by repo and scope
   paths, design only on UI work with Ardhan picking one. Chat-only skills stay out of the repo, on the user's device.
 - A bundled skill is a merged, shortened version (the user's copy plus the best upstream source), not a plain copy,
   with its sources named and a third-party notices file. Cut while merging: every bundled skill is paid in every brief.
@@ -331,7 +331,7 @@ Procedure for "which skills or which ideas from repo X would improve Ardhan":
    (`history[].items` in each run record, prefixed `ac:`, `cross:`, `review:`, `check:`; `counts` is empty once a run finishes, so it undercounts) and the share of runs
    READY in round 1. A skill or pattern that targets none of the large kinds is not worth its tokens.
 2. Check that skills reach the agents at all. Replay the selection over the saved specs: import the selection
-   function from `~/agent-ardhan/src/` in a scratch `.mjs`, feed it each run's `goal` and `spec.text` per role, and
+   function from `~/ardhan/src/` in a scratch `.mjs`, feed it each run's `goal` and `spec.text` per role, and
    count what each role gets. Compare the folder the selector scans with the folder the host's agents load from, and
    read the toolsets each role starts with in `buildCommand` (`src/cli-agents.js`).
 3. For an outside repo, clone it shallow into the scratch folder (`web_extract` may refuse GitHub; `gh api` and
@@ -468,7 +468,7 @@ first" or "wdyt". Nothing is planned or edited until they say so; read-only grep
    each new role its own `DEFAULT_ROLES` entry and name the extra parallel load against the Claude plan's quota.
 8. Outside source files a plan goal tells the run to merge (upstream skill texts): fetch each from its upstream at a
    pinned commit into `~/.ardhan/upstream/<topic>/` (commit in the file name) and give the absolute path, the full
-   40-character commit and licence in the goal (`~/agent-ardhan/skills/ardhan-run-ops/references/judging-specs.md`, "Inputs from outside the repo"). Not the scratch dir (pruned when idle, and re-plans outlast it), not uncommitted repo files
+   40-character commit and licence in the goal (`~/ardhan/skills/ardhan-run-ops/references/judging-specs.md`, "Inputs from outside the repo"). Not the scratch dir (pruned when idle, and re-plans outlast it), not uncommitted repo files
    (the worktree starts from origin), and not an installed copy under `~/.hermes/skills` (it can differ from the
    upstream the notices cite; see the pinned-commit rule above).
 9. When the user asks for the flow difference "in an artifact", write one self-contained HTML file to
@@ -481,9 +481,9 @@ first" or "wdyt". Nothing is planned or edited until they say so; read-only grep
 The engine is one checkout shared by every host (`ardhan install <host> --dry-run` shows the links and hooks), so a
 difference almost never comes from the install. Trace it in this order:
 
-1. Skills first. Every host loads `ardhan` and this skill from `~/agent-ardhan/skills/` (`ardhan install` links both),
+1. Skills first. Every host loads `ardhan` and this skill from `~/ardhan/skills/` (`ardhan install` links both),
    and Claude Code also reads `hosts/claude-code/commands/ardhan.md`. Check that the host's links exist
-   (`ardhan install <host> --dry-run`) and that the device's checkout is current (`git -C ~/agent-ardhan status -sb`).
+   (`ardhan install <host> --dry-run`) and that the device's checkout is current (`git -C ~/ardhan status -sb`).
    Then grep for a rule that lives in a host-only place (a Hermes-only skill, memory, `SOUL.md`, `CLAUDE.md`): that is
    the usual cause, and the shared text may say the opposite.
 2. Then the `--host` branches in code: `defaultHarness` in `src/cli-agents.js` (Hermes runs role agents through
@@ -500,7 +500,7 @@ contradicts it, then ship it as in SKILL.md, "One copy, every host and device" (
 `test/skill-doc.test.mjs` asserts skill wording). Hermes tool names here map to the other hosts through SKILL.md,
 "Tool names".
 
-## Leftover review MINORs on agent-ardhan
+## Leftover review MINORs on ardhan
 
 Use when the user hands over leftover review notes on Ardhan's own code ("take a look at these minors").
 

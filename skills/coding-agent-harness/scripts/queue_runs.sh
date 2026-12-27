@@ -2,8 +2,8 @@
 # Start approved Ardhan runs one after another: the next starts when the previous one ends (READY or not).
 # Usage: queue_runs.sh <RUN> [<RUN> ...]      (each run must already be approved)
 # Run it with terminal(background=true, notify=true, heartbeat=300); it prints one line per start and end.
-# Env: ARDHAN_BIN (default ~/agent-ardhan/bin/ardhan.mjs), ARDHAN_HOST (default hermes).
-BIN="${ARDHAN_BIN:-$HOME/agent-ardhan/bin/ardhan.mjs}"
+# Env: ARDHAN_BIN (default ~/ardhan/bin/ardhan.mjs), ARDHAN_HOST (default hermes).
+BIN="${ARDHAN_BIN:-$HOME/ardhan/bin/ardhan.mjs}"
 HOST="${ARDHAN_HOST:-hermes}"
 A="node $BIN"
 stage() {

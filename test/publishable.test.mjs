@@ -14,6 +14,9 @@ const HOME_PATH = /(?:(?<![\w>.-])\/home\/|(?<![\w>.-])\/Users\/|\b[A-Z]:[\\/]+U
 const TOKEN = /\bgh[pousr]_[A-Za-z0-9]{36}|\bgithub_pat_\w{50}|\bglpat-[\w-]{20}|\bsk-(?:ant|proj)-[\w-]{20}|\bAKIA[0-9A-Z]{16}\b|\bxox[bp]-\d{8}|\b\d{8,10}:AA[\w-]{33}/
 const TERMS = [join(homedir(), '.ardhan', 'private', 'terms.txt'), join(homedir(), '.hermes', 'setup-sync-terms.txt')].filter((p) => existsSync(p))
 
+// the address people clone this repository from holds the account's name on purpose
+const CLONE_URL = /https:\/\/github\.com\/[\w-]+\/ardhan\.git\b/g
+
 /** `file:line` of every match in a file's path or text. The matched text stays out of the message: a test log can be public too. */
 function hits(pattern) {
   const ls = spawnSync('git', ['ls-files', '-z', '-co', '--exclude-standard'], { cwd: root, encoding: 'utf8' })
@@ -22,7 +25,7 @@ function hits(pattern) {
   assert.ok(files.length > 50, 'the file list was read')
   return files.flatMap((f) => {
     const text = readFileSync(join(root, f), 'utf8')
-    return [...(pattern.test(f) ? [`${f} (its path)`] : []), ...(text.includes('\0') ? [] : text.split('\n').flatMap((l, i) => (pattern.test(l) ? [`${f}:${i + 1}`] : [])))]
+    return [...(pattern.test(f) ? [`${f} (its path)`] : []), ...(text.includes('\0') ? [] : text.split('\n').flatMap((l, i) => (pattern.test(l.replace(CLONE_URL, '')) ? [`${f}:${i + 1}`] : [])))]
   })
 }
 

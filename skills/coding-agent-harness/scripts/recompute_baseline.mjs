@@ -14,7 +14,7 @@ import { spawnSync } from 'node:child_process'
 import { homedir } from 'node:os'
 import { basename, join } from 'node:path'
 
-const ARDHAN = process.env.ARDHAN_REPO || join(homedir(), 'agent-ardhan')
+const ARDHAN = process.env.ARDHAN_REPO || join(homedir(), 'ardhan')
 const { runChecks, baseRecord } = await import(join(ARDHAN, 'src/runner.js'))
 
 const args = process.argv.slice(2)

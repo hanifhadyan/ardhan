@@ -764,8 +764,8 @@ automatic check runs on DSH's `agent/turn-stopping` event, the agent gets an `ar
 tab shows the run, and state lives in `~/.dsh/ardhan`.
 
 ```bash
-git clone https://github.com/hanifhadyan/ardhan.git agent-ardhan
-cd agent-ardhan
+git clone https://github.com/hanifhadyan/ardhan.git
+cd ardhan
 node install.mjs              # adds the plugin to your dsh "web" profile and links the global skill
 node install.mjs --sync-models   # also allow Ardhan's role models for subagents
 node install.mjs --rtk           # also install RTK if missing (winget / brew)

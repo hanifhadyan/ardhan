@@ -5,7 +5,7 @@ description: Use when changing, judging or improving Ardhan itself.
 
 # Coding-agent harness (Ardhan)
 
-Changing, judging and improving the user's orchestration harness, Ardhan (`~/agent-ardhan`, JS; core in `src/engine.js`, `src/runner.js`, host coupling in `src/agents.js`, `src/host.js`, `src/cli-agents.js`). Running and relaying a run is `ardhan` plus `ardhan-run-ops`; this skill is for work on Ardhan itself.
+Changing, judging and improving the user's orchestration harness, Ardhan (`~/ardhan`, JS; core in `src/engine.js`, `src/runner.js`, host coupling in `src/agents.js`, `src/host.js`, `src/cli-agents.js`). Running and relaying a run is `ardhan` plus `ardhan-run-ops`; this skill is for work on Ardhan itself.
 
 ## Read first
 
@@ -51,16 +51,17 @@ Run `ardhan status <RUN>` right before `ship-preview`, not only when the test st
 
 When a repair rewrites tests that failed on base (common on Windows), read the whole diff before relaying. Accept platform portability (normalise CRLF before comparing, set `TEMP`/`TMP` as well as `TMPDIR`, `path.sep`, a folder junction for a folder symlink, a skip ONLY on the `EPERM` a missing symlink privilege gives, with the reason printed). Flag as weakening: a removed assertion, a widened expected value, a skip without a narrow condition, or a swallowed error. Count the failures on base first (`--test-name-pattern` on both trees) so you can say how many the edit fixed.
 
-## Keep agent-ardhan publishable
+## Keep ardhan publishable
 
-The repo is written to be public (release steps: `docs/plans/going-public.md` in the repo). Ardhan never installs the user's persona: `ardhan install` links only the CLI, hooks and three skills, and role agents start with `--ignore-rules`, so `SOUL.md`, memory and `USER.md` never enter it. Do not add client project names, the owner's identity or home paths to tracked files (code comments, tests, docs, skills); use placeholders (`my-app`, `PROJ-12`, `~`). A plan doc that lists what to scrub names the categories, not the client names. A rule that binds only this user (their projects, reviewers, health, schedule, a decision for their own installs) goes in `~/.ardhan/private/preferences.md`, never in a skill. `test/publishable.test.mjs` fails on a home path, an access token or any name in `~/.ardhan/private/terms.txt`; add each new client, colleague or host to that file the day it first comes up. The name check is skipped on a device without `terms.txt`, so read the test output for "skipped" before you trust a pass.
+The repo is written to be public (rules: `docs/publishing.md` in the repo). Ardhan never installs the user's persona: `ardhan install` links only the CLI, hooks and three skills, and role agents start with `--ignore-rules`, so `SOUL.md`, memory and `USER.md` never enter it. Do not add client project names, the owner's identity or home paths to tracked files (code comments, tests, docs, skills); use placeholders (`my-app`, `PROJ-12`, `~`). A plan doc that lists what to scrub names the categories, not the client names. A rule that binds only this user (their projects, reviewers, health, schedule, a decision for their own installs) goes in `~/.ardhan/private/preferences.md`, never in a skill. `test/publishable.test.mjs` fails on a home path, an access token or any name in `~/.ardhan/private/terms.txt`; add each new client, colleague or host to that file the day it first comes up. The name check is skipped on a device without `terms.txt`, so read the test output for "skipped" before you trust a pass.
 
 - `~/.ardhan/private/` is not synced by git: after changing it, say that other devices need a copy (recipe: `references/orca-integration.md`, "Reaching the user's other device through Orca").
 - Removing a built-in value (a trusted host, a default that was on) changes every existing install at its next pull. In the same change, make the refusal name the setting to add, keep this device's behaviour through its local config, and list the per-device settings under "Before merge" in the PR. Find the projects that need one from the run records, not from memory.
 - Scrubbing text: keep the rule and the technical fact, replace only the example, and move an owner-only rule to the private file before deleting it. When helpers do the scrub, read their whole word-level diff yourself and carry their "moved to private" list over; a guard test finds names, not client-domain wording.
 - "Is there any company or project name left?": a passing guard proves only that the listed names are absent. Collect the names from the real projects on every device first (project folders, git remotes, ticket keys, hosts, commit authors), search files and file names for them and for their shortened forms, then add the missing ones to `terms.txt`.
 - When a release step needs someone outside the chat (a sign-off, a licence question), say in the first mention what it is, who gives it and why it applies. A bare "get the sign-off" in every report only makes the user ask what it means. State the risk once; when the user decides, do the check they asked for and do not raise it again in each report. Publishing itself still needs their explicit go.
-- Never make the working repository public: its history keeps the old text. Publish only release commits built with the steps in the plan doc: they hold a snapshot of the tree and have no private commit behind them.
+- The working repository is the public one: a pushed branch, commit message, PR body or run spec can be read by anyone at once. Read the outgoing diff and the PR text before a push, keep the `pre-push` guard of `docs/publishing.md` installed, and never add the older private repository as a remote or fetch from it: its history keeps the old text.
+- Skill lessons are written into this checkout by background reviews. Read them for names and client detail before you commit them.
 
 ## Orca integration
 
