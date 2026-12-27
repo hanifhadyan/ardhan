@@ -23,7 +23,24 @@ Audit order: grep `security|risky|secret|redact|ignore-scripts|process.env` acro
 - Install scripts are off by default (`--ignore-scripts`); only the HOME settings file can turn them on per project.
 - Checks, installs and role agents run without forge/cloud tokens; only the engine's own git/gh/glab calls keep them.
 - Prefer fixed local checks (milliseconds) over more AI reviewers. A network check (registry lookup) runs only when a manifest changed, has a short timeout, and fails open with "not checked". The user wants the security work to add little time per run.
+- `selfImprove` may stay on for a public origin, but only with the private-data guard below. Offer a guard the engine enforces before you recommend switching a wanted feature off.
 - Out of scope until asked: an OS sandbox, semgrep/gitleaks/npm audit or any new dependency.
+
+## Private data in a push nobody reads (self-fix)
+
+Check that `src/private.js` exists first: a checkout without it publishes a self-fix unguarded.
+
+1. Trace every way out before you design the guard, not only the final push: the draft branch at the start checkpoint, the PR title and body (they hold the spec), the goal text, commit messages, author addresses, file paths, test files. `publish` in `src/engine.js` sends long before `landFix` does.
+2. Close channels before you filter them: a self-fix publishes nothing until it lands, so one check in `landFix` covers everything.
+3. Redact the input, refuse the output. Redact the issue before an agent reads it; never strip finished commits, because an edit after the checks ships untested code.
+4. Leave run ids out of any text that can be published: an id is built from the project or ticket name.
+5. Read every outgoing commit, not the final diff: a name that a later commit removed is still sent. `pushBlocker` skips test files, so it does not cover names there.
+6. Fail closed: a missing, empty or invalid `terms.txt`, an unreadable log or a binary file means no push. The reason names the place, never the matched text.
+7. Add the project and ticket names from the run records to the listed terms; the hand-kept list misses some. One-word project names are too generic to derive and must be listed.
+8. Put the guard and its tests in `LOCKED` (`src/self.js`), or a self-fix can weaken it for the next one.
+9. Test one leak per channel, and run the guard read-only on the real records and the branch you want to push. A capped hit list can hide a name behind binary files: scan the text files apart and read image metadata chunks.
+
+Say the limit in the report: it finds listed names and known shapes, not a client described in other words.
 
 ## Pitfalls
 
