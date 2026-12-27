@@ -438,5 +438,6 @@ Real test: when the change has behaviour someone can run, add an optional \`## R
 ## Real test
 ### <feature or flow>
 - AC1 · <surface> · input: <what is sent or done> · expected: <what is visible>
+Keep each case on one line with all four parts, starting with one AC id, and use no other bullets in the section: a spec with a bullet of another shape is refused.
 For a change with no runnable behaviour (docs, config, a refactor with no visible effect) write no section at all.`
 }

@@ -487,7 +487,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
         if (!file.includes('## Acceptance criteria')) throw new Error('the spec file needs a "## Acceptance criteria" section')
         const sec = specSections(file) // an assumption with no source becomes a question, before the sha
         const tasks = tasksOf(sec.text) // throws, listing every problem
-        checkSpec(sec.text) // the same checks as a planner's spec: a bad Base or Branch, a bad Regression test section is refused before approval
+        checkSpec(sec.text) // the same checks as a planner's spec: a bad Base or Branch, a bad Regression test or Real test section is refused before approval
         given = { sec, tasks }
       }
       const r = h.store.save(newRun(h.store, { sessionId: a.flags.session ?? `${h.host}:cli`, repo, goal: t ? ticketGoal(t) : text, ...(t && { ticket: t }), ...(earlier && { name: nameBaseOf(h.store, earlier) }) }))

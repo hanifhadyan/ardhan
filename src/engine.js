@@ -1041,7 +1041,7 @@ export class Engine {
     const { text, assumptions, questions } = specSections(res.text.slice(res.text.indexOf('#'))) // unsourced assumptions become questions before the sha
     const title = (/^#\s+(.+)$/m.exec(text)?.[1] ?? run.goal).trim().slice(0, 100)
     const tasks = tasksOf(text) // throws, listing every problem, before the spec reaches the user
-    checkSpec(text) // a Base or Branch that is no git ref, a Regression test section with no command, no file or a path outside the repo: refused here, not after approval
+    checkSpec(text) // a Base or Branch that is no git ref, a Regression test section with no command, no file or a path outside the repo, a Real test bullet that is no case: refused here, not after approval
     const done = this.stage(runId, 'approve', { spec: { title, text, sha256: sha256(text) }, criteria: parseCriteria(text), assumptions, questions, tasks: tasks.length ? tasks : undefined, approval: null, approvalFrom: undefined }, { when: (s) => s === 'plan' })
     if (!done) throw stopped()
     return done
@@ -2248,7 +2248,7 @@ export class Engine {
             const e = prev?.cases?.[c.key]
             const had = earlierEntries.get(c.key)
             // a kept entry must still be one the proof report accepts (its media is there); else the case runs again
-            if (testerRerun(e, e?.head ? await since(e.head) : null, !acs || acs.has(idOf(c.id))) || (e.status !== 'not-run' && !(had && entryUsable(had, proof)))) { toRun.push(c); continue }
+            if (testerRerun(e, e?.head ? await since(e.head) : null, !acs || [c.id, ...(c.also ?? [])].some((id) => acs.has(idOf(id)))) || (e.status !== 'not-run' && !(had && entryUsable(had, proof)))) { toRun.push(c); continue }
             entries.set(c.key, had ?? notRunCase(c, 'its earlier evidence is gone, needs the main chat'))
             this.log({ id: runId }, e.status === 'pass' ? `test ${c.key}: passed at ${String(e.head).slice(0, 10)}, unchanged` : `test ${c.key}: not run, left to the main chat`)
           }
@@ -2278,7 +2278,7 @@ export class Engine {
               try {
                 const manifestFile = join(evidence, 'manifest.json')
                 const dbName = testDbName(runId, round, basename(evidence))
-                const text = testerPrompt({ goal: unit.goal, images: brief.images, base, files: brief.files, criteria: parseCriteria(brief.spec, { full: true }).filter((c) => toRun.some((k) => k.id === c.id)), cases: toRun, worktree: wt.path, port, dataDir, dbName, evidenceDir: evidence, proofDir: proof, style, skills: this.skillsFor(run, 'tester', { tree: wt.path }), decisions: brief.decisions, appMap: loadAppMap(run.repo) })
+                const text = testerPrompt({ goal: unit.goal, images: brief.images, base, files: brief.files, criteria: parseCriteria(brief.spec, { full: true }).filter((c) => toRun.some((k) => k.id === c.id || k.also?.includes(c.id))), cases: toRun, worktree: wt.path, port, dataDir, dbName, evidenceDir: evidence, proofDir: proof, style, skills: this.skillsFor(run, 'tester', { tree: wt.path }), decisions: brief.decisions, appMap: loadAppMap(run.repo) })
                 const checked = (res) => {
                   // a secret in its own evidence is replaced before the check, so the manifest is not thrown away for it
                   try { redactEvidence(evidence, proof, (m) => this.log({ id: runId }, m)) } catch (e) { return { res, error: `its evidence cannot be redacted (${e?.code ?? 'error'})` } }

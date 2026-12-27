@@ -99,6 +99,8 @@ flowchart LR
   "needs the main chat". The engine merges its manifest into `<proof>/manifest.json` and runs the proof report, so `mr-section.md`
   exists with no manual step. A `fail` case becomes a `test:<AC>:<n>` repair item and marks that criterion failed; `not-run` makes
   no item. A tester that gives no usable answer after one retry has every case recorded `not-run` with the reason, and the run waits on the main chat (below). The UI and UX reviewers start after the tester answers. A team task, or a spec with no cases, starts no tester.
+  A case that names several criteria (`AC5, AC7`, `AC5–AC7`) is written under the first one, with `(also proves AC7)` in its expected text. Any other
+  bullet in the section that is not a full case is refused at plan time, for a planner's spec and a `--spec-file` alike, so no case is skipped unseen.
   Later rounds re-run failed cases; a passed UI-surface case (surface names ui, browser, screen, page or mobile) re-runs when the repair
   changed any code file, any other passed case when it changed a non-UI code file. When every item the repair worked on is
   `ac:<AC>` or `test:<AC>:<n>` for an AC of the spec, such a case re-runs only if its AC is also among those items. Any other item,

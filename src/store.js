@@ -148,39 +148,72 @@ function fenceStep(line, fence) {
   return f && f[1][0] === fence[0] && f[1].length >= fence.length && !f[2].trim() ? { fence: null, marker: true } : { fence, marker: false }
 }
 
+// The section is exactly `## Real test`, outside code fences: `## Real test examples` or a fenced example is no test section.
+// → { parts: the text cut into line, line break, line, …; at: the indexes in `parts` of the section's lines }
+function realTestLines(specText) {
+  const parts = String(specText ?? '').split(/(\r?\n)/)
+  const at = []
+  let fence = null
+  let inside = false
+  for (let i = 0; i < parts.length; i += 2) {
+    const step = fenceStep(parts[i], fence)
+    fence = step.fence
+    if (step.marker || fence) continue
+    if (/^## /.test(parts[i])) inside = /^## Real test\s*$/i.test(parts[i])
+    else if (inside) at.push(i)
+  }
+  return { parts, at }
+}
+
+const REAL_TEST_CASE = /^\s*[-*]\s*(AC\d+)\s*·\s*(.+?)\s*·\s*input:\s*(.*?)\s*·\s*expected:\s*(\S.*)$/i
+
 /**
  * The spec's `## Real test` cases, in order: `- AC1 · <surface> · input: … · expected: …` bullets under `### <flow>` headings
  * (a bullet before any heading is in the flow "Real test"). Each is { id: 'AC1', n, key: 'AC1#2', flow, surface, input, expected },
- * `n` counting the cases of that AC from 1, plus `viewport: { width, height }` when the surface holds a `<w>x<h>` size (the first one).
- * An indented line goes on the expected text; a bullet of another shape is no case.
+ * `n` counting the cases of that AC from 1, plus `viewport: { width, height }` when the surface holds a `<w>x<h>` size (the first one)
+ * and `also: ['AC2']` when the case proves more criteria (see oneCriterionPerCase).
+ * An indented line goes on the expected text; a bullet of another shape is no case (checkRealTestSection refuses it in a new spec).
  */
 export function realTestCases(specText) {
-  // The section is exactly `## Real test`, outside code fences: `## Real test examples` or a fenced example is no test section.
-  const lines = []
-  let fence = null
-  let inside = false
-  for (const line of String(specText ?? '').split(/\r?\n/)) {
-    const step = fenceStep(line, fence)
-    fence = step.fence
-    if (step.marker || fence) continue
-    if (/^## /.test(line)) { inside = /^## Real test\s*$/i.test(line); continue }
-    if (inside) lines.push(line)
-  }
+  const { parts, at } = realTestLines(specText)
   const out = []
   const count = {}
   let flow = 'Real test'
-  for (const line of lines) {
+  for (const line of at.map((i) => parts[i])) {
     const h = /^###\s+(\S.*?)\s*$/.exec(line)
     if (h) { flow = h[1]; continue }
-    const m = /^\s*[-*]\s*(AC\d+)\s*·\s*(.+?)\s*·\s*input:\s*(.*?)\s*·\s*expected:\s*(\S.*)$/i.exec(line)
+    const m = REAL_TEST_CASE.exec(line)
     if (m) {
       const id = m[1].toUpperCase()
       count[id] = (count[id] ?? 0) + 1
       const size = /\b(\d{2,4})x(\d{2,4})\b/.exec(m[2])
-      out.push({ id, n: count[id], key: `${id}#${count[id]}`, flow, surface: m[2], input: m[3], expected: m[4].trim(), ...(size && { viewport: { width: +size[1], height: +size[2] } }) })
+      const also = /\(also proves (AC\d+(?:, AC\d+)*)\)$/.exec(m[4].trim())?.[1].split(', ')
+      out.push({ id, n: count[id], key: `${id}#${count[id]}`, flow, surface: m[2], input: m[3], expected: m[4].trim(), ...(size && { viewport: { width: +size[1], height: +size[2] } }), ...(also && { also }) })
     } else if (/^\s+\S/.test(line) && out.length && !/^\s*[-*]\s/.test(line)) out.at(-1).expected += ` ${line.trim()}`
   }
   return out
+}
+
+/**
+ * The spec text with each real-test bullet that names several criteria (`- AC5, AC7 · …`, `AC5/AC7`, `AC5 and AC7`, `AC5–AC7`) written
+ * under the first one, with `(also proves AC7)` at the end of its expected text. Done where the spec is made, before the sha, and not in
+ * realTestCases: a run already going keeps the case keys its proof is stored under.
+ */
+function oneCriterionPerCase(specText) {
+  const { parts, at } = realTestLines(specText)
+  for (const i of at) {
+    const m = /^(\s*[-*]\s*)(AC\d+(?:\s*(?:[,/+&–—-]|and)\s*AC\d+)+)(\s*·.*\S)\s*$/i.exec(parts[i])
+    if (!m) continue
+    const ids = []
+    for (const [, sep, digits] of m[2].matchAll(/([,/+&–—-]|and)?\s*AC(\d+)/gi)) {
+      const from = /[–—-]/.test(sep ?? '') && +digits - ids.at(-1) < 50 ? ids.at(-1) + 1 : +digits // `AC5–AC7` names AC6 too
+      for (let n = from; n <= +digits; n += 1) ids.push(n)
+    }
+    const [first, ...also] = [...new Set(ids)].map((n) => `AC${n}`)
+    const line = `${m[1]}${first}${m[3]}`
+    if (REAL_TEST_CASE.test(line)) parts[i] = also.length ? `${line} (also proves ${also.join(', ')})` : line
+  }
+  return parts.join('')
 }
 
 /** The lines of the spec's `## Regression test` section (exact heading, outside code fences); null without the section. */
@@ -275,11 +308,12 @@ function sectionParts(text) {
  * The spec's `## Assumptions` and `## Open questions` sections. An assumption keeps its place only with a source
  * (`— source: <…>`, see assumptionOf); a line with none, or one of another shape, moves into Open questions and the text is
  * rewritten (so the caller hashes the rewritten text). Only the exact heading counts (`## Open questions policy` is another
- * section), never one inside a fenced block; a section written twice is read in full.
+ * section), never one inside a fenced block; a section written twice is read in full. The text also has one criterion per real-test
+ * case (oneCriterionPerCase).
  * Returns `{ text, assumptions: [{ text, source }], questions: [string] }`.
  */
 export function specSections(specText) {
-  const text = typeof specText === 'string' ? specText : ''
+  const text = oneCriterionPerCase(typeof specText === 'string' ? specText : '')
   const parts = sectionParts(text)
   const named = (name) => parts.flatMap((p, i) => (new RegExp(`^## +${name}[ \\t]*(?:\\([^)\\n]*\\))?[ \\t]*:?[ \\t]*(?:\\n|$)`, 'i').test(p) ? [i] : []))
   const body = (part) => part.replace(/^[^\n]*\n?/, '')
@@ -354,10 +388,21 @@ export function checkRegressionSection(specText) {
   if (problems.length) throw new Error(`the spec's "## Regression test" section is not usable:\n- ${problems.join('\n- ')}`)
 }
 
+/**
+ * Refuse a spec whose `## Real test` has a list item that realTestCases does not read as a case (no AC id first, no `input:` or
+ * `expected:`, a nested bullet): the tester would never see it, and the run could turn READY without it. A lone "none" is fine.
+ */
+export function checkRealTestSection(specText) {
+  const { parts, at } = realTestLines(specText)
+  const bad = at.map((i) => parts[i]).filter((l) => /^\s*(?:[-*]|\d+[.)])\s+\S/.test(l) && !REAL_TEST_CASE.test(l) && !/^\s*[-*]\s+\(?(?:none|n\/a|nil)\.?\)?\s*$/i.test(l))
+  if (bad.length) throw new Error(`the spec's "## Real test" section has ${bad.length} list item(s) the tester would never run. Write each case on one line as "- AC1 · <surface> · input: … · expected: …", and anything else without a bullet:\n- ${bad.map((l) => JSON.stringify(l.trim().slice(0, 100))).join('\n- ')}`)
+}
+
 /** The checks a spec must pass before it is shown for approval, wherever it comes from (the planner, a spec file): throws one error naming every bad line. */
 export function checkSpec(specText) {
   checkSpecRefs(specText)
   checkRegressionSection(specText)
+  checkRealTestSection(specText)
 }
 
 /**

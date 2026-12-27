@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite, parseCriteria, realTestCases, specSections, normalizeTodos, mergeTodos, todoItem, upcomingSteps, summary, runName, newRun, Store } from '../src/store.js'
+import { atomicWrite, parseCriteria, checkSpec, realTestCases, specSections, normalizeTodos, mergeTodos, todoItem, upcomingSteps, summary, runName, newRun, Store } from '../src/store.js'
 
 test('runName: ticket key, else project-N for an issue number, else the project', () => {
   assert.equal(runName({ repo: '/p/shop-app', goal: 'x', ticket: { key: 'PROJ-97' } }), 'PROJ-97')
@@ -232,6 +232,28 @@ none
     { id: 'AC1', n: 2, key: 'AC1#2', flow: 'Login flow', surface: 'CLI', input: 'a bad password', expected: 'an error line' },
     { id: 'AC3', n: 1, key: 'AC3#1', flow: 'Other', surface: 'Swagger', input: 'empty', expected: '400' },
   ])
+})
+
+test('a real-test bullet that names several criteria is one case under the first, before the sha; a second pass changes nothing', () => {
+  const spec = (id, tail = '') => `# T\r\n## Real test\r\n- ${id} · web UI · input: i · expected: e${tail}\r\n  and f\r\n- AC6 · CLI · input: i · expected: e\r\n`
+  for (const [ids, also] of [['AC6, AC7', 'AC7'], ['AC6/AC7', 'AC7'], ['AC6 and AC7', 'AC7'], ['ac6 & ac7', 'AC7'], ['AC6–AC8', 'AC7, AC8'], ['AC6-AC8, AC10', 'AC7, AC8, AC10']]) {
+    const { text } = specSections(spec(ids))
+    assert.equal(text, spec('AC6', ` (also proves ${also})`), ids)
+    assert.equal(specSections(text).text, text)
+    assert.deepEqual(realTestCases(text).map((c) => [c.key, c.also]), [['AC6#1', also.split(', ')], ['AC6#2', undefined]])
+    assert.doesNotThrow(() => checkSpec(text))
+  }
+  for (const same of [spec('AC6'), `\`\`\`\n${spec('AC6, AC7')}\`\`\`\n`, '## Goal\n- AC1, AC2 · UI · input: i · expected: e\n']) assert.equal(specSections(same).text, same)
+  assert.deepEqual(realTestCases(spec('AC6, AC7')).map((c) => c.key), ['AC6#1'], 'an already approved spec keeps its keys')
+})
+
+test('checkSpec refuses a Real test list item that is no case, naming each one; prose, "none" and other sections pass', () => {
+  const ok = '- AC1 · UI · input: i · expected: e\n'
+  for (const bad of ['- Spec AC4 · web · input: i · expected: e', '- AC2 · HTTP DELETE /x · expected: 409', '- AC6 · CLI · input: i · expected:', '- AC5, AC6 · CLI · input: i · expected:', '  - a nested line', '- the cases of the earlier phase', '1. AC1 · UI · input: i · expected: e']) {
+    const { text } = specSections(`## Real test\n${ok}${bad}\n`)
+    assert.throws(() => checkSpec(text), (e) => e.message.includes('## Real test') && e.message.includes(JSON.stringify(bad.trim())), bad)
+  }
+  for (const good of [`## Real test\nStart the app first.\n### Flow\n${ok}  and more\n`, '## Real test\n- none\n', '## Risks\n- a risk\n', `## Real test\n\`\`\`\n- x\n\`\`\`\n${ok}`, '']) assert.doesNotThrow(() => checkSpec(good), good)
 })
 
 test('realTestCases: a case before any ### is in the flow "Real test"; no section, empty or non-string spec → []', () => {
