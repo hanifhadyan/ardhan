@@ -5,6 +5,8 @@
 // Off unless the user opts in with `"selfImprove": true` in config.json, because no human approves a fix. What keeps it safe:
 //   - LOCKED files (the approval guards, this file, the test script) cannot be changed by a self-fix; tests cannot be
 //     removed, skipped or reduced (guardDiff). A diff that breaks a rule is not landed.
+//   - Its origin may be public: nothing leaves before it lands (engine.publish skips a self-fix), the issue is redacted before an
+//     agent reads it, and every outgoing commit is searched for private names and credentials (private.js). No list of names, no self-fix.
 //   - Only a fast-forward of the default branch, never a force push; one self-fix at a time; at most MAX_LANDS_PER_DAY.
 //   - A self-fix run files no Ardhan lessons, so it never feeds itself. An issue that failed MAX_ATTEMPTS times is dropped.
 //   - `ardhan self revert ID` undoes a landed fix with revert commits.
@@ -15,6 +17,7 @@ import { tmpdir } from 'node:os'
 import { git, gitIdentity } from './proc.js'
 import { pushBlocker } from './security-checks.js'
 import { loadLessons, updateLesson, SELF } from './lessons.js'
+import { privateBlocker, privatePattern, redactPrivate } from './private.js'
 
 /** The checkout this code runs from: Ardhan's own repository. */
 export const SELF_REPO = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -22,8 +25,8 @@ export const SELF_HITS = 2
 export const MAX_ATTEMPTS = 2
 export const MAX_LANDS_PER_DAY = 3
 const DAY = 24 * 3600_000
-/** Paths a self-fix may never change: the human approval guards, the self-fix rules themselves and what runs the tests. */
-export const LOCKED = ['src/approval.js', 'src/hook.js', 'src/self.js', 'test/approval.test.mjs', 'test/hook.test.mjs', 'test/self.test.mjs', 'package.json']
+/** Paths a self-fix may never change: the human approval guards, the self-fix rules, what keeps private data in, and what runs the tests. */
+export const LOCKED = ['src/approval.js', 'src/hook.js', 'src/self.js', 'src/private.js', 'src/security-checks.js', 'test/approval.test.mjs', 'test/hook.test.mjs', 'test/self.test.mjs', 'test/security-checks.test.mjs', 'test/publishable.test.mjs', 'package.json']
 const TEST_FILE = /^test\/.*\.test\.mjs$/
 const TEST_CALL = /^\s*(?:test|it)\s*\(/
 const SKIPPED = /\b(?:test|it|describe)\.(?:skip|only|todo)\s*\(|[{,]\s*(?:skip|todo|only)\s*:\s*(?!false\b)/
@@ -36,15 +39,19 @@ export function nextIssue(lessons, now = Date.now()) {
     .sort((a, b) => b.hits - a.hits || a.at - b.at)[0] ?? null
 }
 
-/** The goal of a self-fix run: the issue (untrusted: a model wrote it from run facts) and the rules it must keep. */
-export function selfGoal(issue) {
-  return `Fix this problem in Ardhan itself (this repository is Ardhan's own code). It came back in ${issue.hits} runs (${(issue.runs ?? []).join(', ') || 'ids not kept'}):
+/**
+ * The goal of a self-fix run: the issue (untrusted: a model wrote it from run facts), redacted by `pattern` (privatePattern), and the rules it
+ * must keep. It names no run: a run id holds the name of its project or ticket.
+ */
+export function selfGoal(issue, pattern) {
+  return `Fix this problem in Ardhan itself (this repository is Ardhan's own code). It came back in ${issue.hits} runs:
 
-${issue.text}
+${redactPrivate(issue.text, pattern)}
 
 Rules for this change:
 - Find the root cause in Ardhan's code and fix it there, with a regression test in test/.
 - Do not change these files: ${LOCKED.join(', ')}. A change to any of them is refused and never lands.
+- This repository can be public. Never write the name of a project, client, person or host, a run id, a home path or a credential in code, tests, docs or commit messages; use placeholders (my-app, PROJ-12, ~). A commit that holds one never lands, also when a later commit removes it.
 - Do not remove, skip or weaken any test. The full suite (npm run test) must pass.
 - If the problem is not in Ardhan's code (for example it is the user's repository or a model's quirk), change nothing and say BLOCKED: with the reason.`
 }
@@ -93,7 +100,9 @@ export async function landFix(h, runId) {
   if (fetched.code !== 0) return fail(`fetching origin/${branch} failed: ${fetched.stderr.trim().slice(-200)}`, false)
   const tip = (await git(h.run, r.repo, ['rev-parse', `origin/${branch}`])).stdout.trim()
   if ((await git(h.run, wt.path, ['merge-base', '--is-ancestor', tip, headNow])).code !== 0) return fail(`origin/${branch} moved since the run started; the issue is tried again by a later run`, false)
-  const unsafe = await pushBlocker(h.run, wt.path, [], r.repo)
+  let pattern
+  try { pattern = privatePattern(h.store.list(Infinity)) } catch (e) { return fail(e.message, false) }
+  const unsafe = await pushBlocker(h.run, wt.path, [], r.repo) ?? await privateBlocker(h.run, wt.path, pattern)
   if (unsafe) return fail(unsafe)
   const pushed = await git(h.run, wt.path, ['push', '--quiet', 'origin', `${headNow}:refs/heads/${branch}`], { timeoutMs: 120_000, env: { GIT_TERMINAL_PROMPT: '0' } })
   if (pushed.code !== 0) return fail(`pushing to ${branch} failed: ${pushed.stderr.trim().slice(-200)}`, false)

@@ -3092,6 +3092,7 @@ export class Engine {
     try {
       const run = this.d.store.get(runId)
       if (!run?.worktree?.path || run.worktree.removed || run.paused?.reason === 'remote_diverged') return { skipped: true }
+      if (run.self) return { skipped: true } // no human reads a self-fix: its branch, spec and description stay here, and only self.js landFix pushes it
       const remote = await this.remoteOf(run)
       if (!remote?.forge) {
         if (!run.notes.some((n) => n.text === LOCAL_ONLY)) this.log(run, LOCAL_ONLY)

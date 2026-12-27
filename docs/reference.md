@@ -639,10 +639,15 @@ notification with the undo command.
 
 Rules a self-fix cannot get around:
 
-- It may not change `src/approval.js`, `src/hook.js`, `src/self.js`, their tests or `package.json`, may not delete,
+- It may not change `src/approval.js`, `src/hook.js`, `src/self.js`, `src/private.js`, `src/security-checks.js`, their tests or `package.json`, may not delete,
   skip or reduce tests, and the full suite must pass. A diff that breaks a rule is not landed.
 - Fast-forward only, never a force push. If the default branch moved during the run, nothing lands and a later run
   tries again. One self-fix at a time, at most 3 landed per day; an issue that failed twice is dropped.
+- Its origin may be public, so nothing leaves before it lands: no draft branch, no MR. The issue is redacted before an agent reads it and
+  names no run. Before the push every outgoing commit is searched (message, author address, paths and added lines, test files too) for the
+  names in `~/.ardhan/private/terms.txt`, the projects and tickets of your run records, home paths, tokens and secrets. One hit, a binary
+  file or a commit that cannot be read, and nothing is pushed. Without a usable `terms.txt` no self-fix starts. It finds listed names and known
+  shapes: a client described in other words, or a one-word project name that is not in `terms.txt`, is not found.
 - A self-fix run files no lessons about Ardhan, so it never feeds itself. The host hook refuses `ardhan self-fix`
   from a chat agent.
 

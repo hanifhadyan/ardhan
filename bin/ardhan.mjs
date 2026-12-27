@@ -73,6 +73,7 @@ import { board } from '../src/board.js'
 import { tokenSummary, usageReport, usageText } from '../src/usage.js'
 import { onPrompt, onTool, onStop, guardedCommand, takesValue } from '../src/hook.js'
 import { loadLessons, removeLesson, clearLessons, updateLesson, SELF as SELF_LESSONS } from '../src/lessons.js'
+import { privatePattern } from '../src/private.js'
 import { SELF_REPO, nextIssue, selfGoal, landFix, revertFix, selfView } from '../src/self.js'
 import { auditProblem, auditLines, AUDIT_COST, AUDIT_NEXT } from '../src/audit.js'
 import { install } from '../src/install.js'
@@ -955,18 +956,24 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       if (rest[0]) throw new Error('usage: ardhan self [revert ID]')
       const list = loadLessons(SELF_LESSONS)
       if (a.flags.json) json(list)
-      else out(`${selfView(list)}${h.config.selfImprove === true ? '' : `\n${SELF_OFF}`}`)
+      else {
+        let why = h.config.selfImprove === true ? '' : SELF_OFF
+        if (!why) try { privatePattern() } catch (e) { why = `No self-fix starts: ${e.message}.` }
+        out(`${selfView(list)}${why && `\n${why}`}`)
+      }
       return 0
     }
     case 'self-fix': { // started by startSelfFix only; the host hook refuses it from a chat agent
       if (h.config.selfImprove !== true) { out(SELF_OFF); return 0 }
       const issue = nextIssue(loadLessons(SELF_LESSONS))
       if (!issue || issue.id !== rest[0]) { out(`Issue ${rest[0]} is not the one due now (ardhan self).`); return 0 }
+      let pattern
+      try { pattern = privatePattern(h.store.list(Infinity)) } catch (e) { out(`No self-fix: ${e.message}.`); return 0 }
       let lock
       try { lock = takeLock('self-fix') } catch { out('A self-fix is already running.'); return 0 }
       let runId = null
       try {
-        const r = h.store.save(newRun(h.store, { sessionId: `${h.host}:self`, repo: SELF_REPO, goal: selfGoal(issue) }))
+        const r = h.store.save(newRun(h.store, { sessionId: `${h.host}:self`, repo: SELF_REPO, goal: selfGoal(issue, pattern) }))
         runId = r.id
         const base = await h.engine.baseBranch(r) // the default branch, never what the local checkout happens to be on
         h.store.update(r.id, (x) => { x.host = h.host; x.self = { issue: issue.id }; x.base = base })

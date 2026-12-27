@@ -3,7 +3,7 @@
 // undoes it. The user's corrections (re-plan, stop, a resume note) become facts for the retro.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { nodeRunner, git, FALLBACK_IDENTITY } from '../src/proc.js'
@@ -13,12 +13,14 @@ import { resolveRoles } from '../src/models.js'
 import { retroPrompt } from '../src/briefs.js'
 import { loadLessons, addLessons, updateLesson, factsOf, SELF } from '../src/lessons.js'
 import { nextIssue, guardDiff, landFix, revertFix, selfGoal, selfView, LOCKED, SELF_HITS, MAX_LANDS_PER_DAY } from '../src/self.js'
+import { privateBlocker, privatePattern, redactPrivate } from '../src/private.js'
 import { onTool } from '../src/hook.js'
 import { main } from '../bin/ardhan.mjs'
 
 const run = nodeRunner()
 const catalog = { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], codex: ['gpt-6.1-sol'] }
-const home = () => { process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-self-')); return process.env.ARDHAN_HOME }
+const terms = (text) => { mkdirSync(join(process.env.ARDHAN_HOME, 'private'), { recursive: true }); writeFileSync(join(process.env.ARDHAN_HOME, 'private', 'terms.txt'), text) }
+const home = () => { process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-self-')); terms('# names\nzebracorp\n'); return process.env.ARDHAN_HOME }
 const sh = async (dir, ...args) => { const r = await git(run, dir, args); assert.equal(r.code, 0, `git ${args.join(' ')}: ${r.stderr}`); return r.stdout.trim() }
 
 /** A bare origin with main (one source file, one test file) and a clone of it. */
@@ -66,9 +68,12 @@ test('nextIssue: due after SELF_HITS runs; landed, given up, tried out and the d
   assert.match(selfView([l('a', 1), l('b', 2)]), /waits for 1 more run[\s\S]*next to fix[\s\S]*a self-fix starts/)
 })
 
-test('selfGoal names the issue, its runs and the locked files', () => {
-  const g = selfGoal({ id: 'i1', text: 'Stop repair rounds after one no-op round.', hits: 2, runs: ['A-1', 'A-2'] })
-  assert.match(g, /A-1, A-2[\s\S]*no-op round[\s\S]*src\/approval\.js/)
+test('selfGoal has the redacted issue and the locked files, and names no run', () => {
+  home()
+  const text = `Stop no-op rounds, seen for ZebraCorp in ${'/ho' + 'me/zoe/work'} with password=hunter2secret and ${'sk_live_' + '4eC39HqLyjWDarjtT1zdp7dc'}.`
+  const g = selfGoal({ id: 'i1', text, hits: 2, runs: ['A-zebra-shop-1', 'A-2'] }, privatePattern())
+  assert.match(g, /in 2 runs[\s\S]*Stop no-op rounds, seen for <PRIVATE>[\s\S]*src\/approval\.js/)
+  assert.doesNotMatch(g, /zebra|A-2|zoe|hunter2|4eC39/i)
   for (const f of ['src/approval.js', 'src/hook.js', 'src/self.js', 'package.json']) assert.ok(LOCKED.includes(f))
 })
 
@@ -246,4 +251,86 @@ test('landFix: a commit that ever held a key is not pushed', async () => {
   const { h, id } = await readyRun(repo, clean, base)
   assert.match((await landFix(h, id)).reason, /^not pushed: 1 secret/)
   assert.equal(await sh(bare, 'rev-parse', 'main'), base)
+})
+
+test('privatePattern: needs a usable terms.txt, and adds the projects and tickets of the run records', () => {
+  const h = home()
+  const re = privatePattern([{ repo: 'E:\\work\\blue-heron-web' }, { repo: '/p/web' }, { repo: '/p/agent-ardhan' }, { repo: '/p/x', ticket: { key: 'QUUX-12' } }])
+  for (const s of ['ZEBRACORP', 'blue-heron-web', 'BlueHeronWeb', 'blue heron web', 'QUUX-7']) assert.ok(re.test(s), s)
+  for (const s of ['the web page', 'agent-ardhan', 'PROJ-12', 'src/engine.js']) assert.ok(!re.test(s), s)
+  assert.equal(redactPrivate('fix zebracorp and ZebraCorp', re), 'fix <PRIVATE> and <PRIVATE>')
+  for (const [text, why] of [['# only a comment\n', /no private names/], ['zebra(\n', /not a valid regular expression/], ['a*\n', /matches any text/]]) { terms(text); assert.throws(() => privatePattern(), (e) => why.test(e.message) && !e.message.includes('zebra')) }
+  rmSync(join(h, 'private'), { recursive: true })
+  assert.throws(() => privatePattern(), /no private names/)
+})
+
+test('landFix: a private name anywhere in the outgoing commits is not pushed, and the reason does not hold it', async () => {
+  const { bare, repo } = await origin()
+  const base = await sh(repo, 'rev-parse', 'HEAD')
+  const refused = async (head, where) => {
+    home()
+    const { h, id, notes } = await readyRun(repo, head, base)
+    const { landed, reason } = await landFix(h, id)
+    assert.equal(landed, false, String(where))
+    assert.match(reason, where)
+    assert.doesNotMatch(reason + notes.join(), /zebra/i)
+    assert.equal(await sh(bare, 'rev-parse', 'main'), base)
+  }
+  const three = "test('one', () => {})\ntest('two', () => {})\n"
+  await refused(await change(repo, { 'src/a.js': '// as at ZebraCorp\n' }), /src\/a\.js/)
+  await refused(await change(repo, { 'test/a.test.mjs': `${three}// zebracorp\n` }), /test\/a\.test\.mjs/) // the secret scan skips test files, this does not
+  await refused(await change(repo, { 'src/zebracorp.js': '' }), /src\/<PRIVATE>\.js/)
+  await refused(await change(repo, { 'src/a.js': `// ${'/ho' + 'me/zoe/x'}\n` }), /src\/a\.js/)
+  await refused(await change(repo, { 'src/i.png': 'a\0b' }), /src\/i\.png \(a binary file\)/)
+  const once = await change(repo, { 'src/a.js': '// zebracorp\n' })
+  await refused(await change(repo, { 'src/a.js': 'export const a = 3\n' }, once), /src\/a\.js/) // removed again: the first commit would still be sent
+  await sh(repo, 'checkout', '-q', '-B', 'msg', 'main')
+  await sh(repo, 'commit', '-q', '--allow-empty', '-m', 'fix: a', '-m', '- seen at ZebraCorp')
+  await refused(await sh(repo, 'rev-parse', 'HEAD'), /its message/)
+  await sh(repo, 'checkout', '-q', '-B', 'mail', 'main')
+  await sh(repo, '-c', 'user.email=me@zebracorp.test', 'commit', '-q', '--allow-empty', '-m', 'fix: b')
+  await refused(await sh(repo, 'rev-parse', 'HEAD'), /its author address/)
+  await sh(repo, 'checkout', '-q', 'main')
+})
+
+test('landFix: no terms.txt, nothing pushed and no attempt used; a commit log that cannot be read is refused', async () => {
+  home()
+  const { bare, repo } = await origin()
+  const base = await sh(repo, 'rev-parse', 'HEAD')
+  const { h, id } = await readyRun(repo, await change(repo, { 'src/a.js': 'export const a = 2\n' }), base)
+  terms('')
+  assert.match((await landFix(h, id)).reason, /no private names listed/)
+  assert.equal(loadLessons(SELF)[0].fix.attempts, 0)
+  assert.equal(await sh(bare, 'rev-parse', 'main'), base)
+  assert.match(await privateBlocker(async () => ({ code: 1, stdout: '', stderr: 'x' }), repo, /x/), /could not be read/)
+})
+
+test('publish: a self-fix sends no branch and opens no MR; the same run without the mark does push', async () => {
+  home()
+  const { bare, repo } = await origin()
+  const base = await sh(repo, 'rev-parse', 'HEAD')
+  const { h, id } = await readyRun(repo, await change(repo, { 'src/a.js': 'export const a = 2\n' }), base)
+  const wt = h.store.get(id).worktree.path
+  await sh(wt, 'checkout', '-q', '-b', 'self-fix-branch')
+  h.store.update(id, (x) => { x.stage = 'implement'; x.worktree.branch = 'self-fix-branch' })
+  const calls = []
+  const spy = async (argv, o) => { calls.push(argv.join(' ')); return /^(?:gh|glab)\b/.test(argv[0]) ? { code: 1, stdout: '', stderr: 'no forge here' } : run(argv, o) }
+  const engine = new Engine({ run: spy, store: h.store, roles: () => resolveRoles(catalog), remoteUrl: 'https://github.com/o/r.git' })
+  assert.deepEqual(await engine.publish(id, 'start'), { skipped: true })
+  assert.deepEqual(calls, [])
+  assert.equal(await sh(bare, 'branch', '--list', 'self-fix-branch'), '')
+  h.store.update(id, (x) => { delete x.self })
+  await engine.publish(id, 'start')
+  assert.match(await sh(bare, 'branch', '--list', 'self-fix-branch'), /self-fix-branch/)
+})
+
+test('self-fix: without a list of private names it does not start, and `ardhan self` says so', async () => {
+  const h = home()
+  writeFileSync(join(h, 'config.json'), JSON.stringify({ selfImprove: true }))
+  for (const runId of ['A-1', 'A-2']) addLessons(SELF, [{ text: 'Ardhan repeats no-op repair rounds.', runId }])
+  terms('')
+  const say = async (...argv) => { const lines = []; assert.equal(await main([...argv, '--host', 'terminal'], (s) => lines.push(s)), 0); return lines.join('\n') }
+  assert.match(await say('self-fix', loadLessons(SELF)[0].id), /^No self-fix: no private names listed/)
+  assert.match(await say('self'), /No self-fix starts: no private names listed/)
+  assert.deepEqual(new Store().list(10), [])
 })

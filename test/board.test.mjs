@@ -385,7 +385,7 @@ test('Work <n> takes n from the trailing number of the run id, not from a count 
 test('title before there is a spec: the goal\'s first line, cut with an ellipsis; a self-fix run names its issue, not the fixed opening', () => {
   const issue = 'Rescope follow-up rounds to the changed files'
   const store = storeWith([
-    run('A-s', { stage: 'plan', spec: null, self: { issue: 'x1' }, goal: selfGoal({ hits: 2, runs: ['A-1', 'A-2'], text: issue }) }),
+    run('A-s', { stage: 'plan', spec: null, self: { issue: 'x1' }, goal: selfGoal({ hits: 2, runs: ['A-1', 'A-2'], text: issue }, /zebracorp/i) }),
     run('A-l', { stage: 'plan', spec: null, goal: `${'word '.repeat(30)}\n${SECRET}` }),
     run('A-g', { stage: 'plan', spec: null }),
   ])
