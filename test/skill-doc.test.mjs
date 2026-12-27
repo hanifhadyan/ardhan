@@ -217,10 +217,10 @@ test('SKILL.md Run step and the reference describe the four reviewers, gates, mo
 // ---------------------------------------------------------------- run board v2: what the board shows, the one-message yes
 test('Reference Run board: the privacy sentence lists exactly what the board shows, the routes and img-src', () => {
   const board = reference.split(/^## Run board\n/m)[1].split(/^## /m)[0].replace(/\s+/g, ' ')
-  assert.match(board, /it shows exactly planner questions, the MR description, review drafts, finding titles, acceptance-criteria text and real-test screenshots, on this local board only/)
+  assert.match(board, /it shows exactly planner questions, the MR description, review drafts, finding titles, the text of acceptance criteria, Done-when lines and real-test cases, and real-test screenshots, on this local board only/)
   assert.match(board, /never prompts, the rest of the spec or agent output/)
   assert.doesNotMatch(board, /spec text or agent output/)
-  assert.match(board, /answers `GET \/`, `GET \/api\/board` and `GET \/proof\/<run>\/<file>` and nothing else/)
+  assert.match(board, /answers `GET \/`, `GET \/office` and its five images, `GET \/api\/board`, `GET \/api\/settings` and `GET \/proof\/<run>\/<file>` and nothing else/)
   assert.match(board, /`\/proof\/` serves only images \(`\.png \.jpg \.jpeg \.gif \.webp`\) and a run's root `index\.html`, from the real `<ARDHAN_HOME>\/proof\/<run>\/`; anything else \(.*\) is a 404 that does not name the path/)
   assert.match(board, /adds `img-src 'self'` to its `Content-Security-Policy`/)
   assert.match(board, /Needs answer.*Needs approval/)
