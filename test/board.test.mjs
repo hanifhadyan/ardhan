@@ -850,3 +850,42 @@ test('now: a shell argument is not a subcommand (echo hunter), and the legacy li
   assert.ok(!JSON.stringify(b).includes('hunter'))
   assert.match(b.running[0].now, /· Bash$/)
 })
+
+test('now: a worker row has its role, its live log and its items; its own claim is never "met"', () => {
+  const log = [{ at: NOW - 9 * S, verb: 'editing', target: 'src/a.js', item: 'AC2' }, { at: NOW - 2 * S, verb: 'testing', target: 'test/a.test.js', item: 'AC2' }]
+  const todo = (content, status) => ({ content, status })
+  const criteria = [1, 2, 3, 4].map((n) => ({ id: `AC${n}`, text: `criterion ${n}`, status: 'pending' }))
+  const r = run('A-R1', {
+    stage: 'repair', round: 2, criteria,
+    history: [{ round: 1, review: 'x', items: ['ac:AC2', 'ac:AC3', 'ac:AC4'] }],
+    steps: [step('repair', 'Repair', 'running', 30, undefined, { round: 2 })],
+    agents: [agent({ role: 'repairer', startedAt: NOW - 29 * S, activity: 'todo_list', log, todos: [todo('AC2 fix a', 'completed'), todo('AC2 test a', 'in_progress'), todo('AC3 fix b', 'completed'), todo(`${SECRET} think`, 'pending')] })],
+  })
+  const b = board(storeWith([r]), { now: NOW })
+  const [row] = byId(b)['A-R1'].now
+  assert.deepEqual([row.agent, row.role, row.verb, row.target], ['implementer-x', 'repairer', 'testing', 'test/a.test.js'])
+  assert.deepEqual(row.log, log)
+  // AC1 was met by the review; AC2 is in work again; AC3 is only claimed; AC4 is still open
+  assert.deepEqual(row.items.map((i) => [i.id, i.state]), [['AC1', 'met'], ['AC2', 'doing'], ['AC3', 'claimed'], ['AC4', 'open']])
+  assert.ok(!JSON.stringify(b).includes(SECRET), 'the text of a todo never leaves, only the state of a known item')
+})
+
+test('now: a team task lists its Done-when lines, a tester its cases, a reviewer nothing', () => {
+  const text = `## Goal\n${SECRET}\n\n## Real test\n- AC1 · web page 390x844 · input: open the cart · expected: ${SECRET}\n- AC1 · API · input: GET /cart · expected: 200\n`
+  const r = run('A-T1', {
+    stage: 'review', spec: { title: 't', text },
+    tasks: [{ id: 'T2', title: 'Cart', state: 'running', done: ['totals update', 'tests pass'] }],
+    steps: [step('implement', 'Implement', 'running', 90, undefined, { task: 'T2' }), step('tester', 'Real test', 'running', 90), step('review', 'Review', 'running', 90)],
+    agents: [
+      agent({ id: 'i', task: 'T2', todos: [{ content: 'T2.1 totals', status: 'completed' }] }),
+      agent({ id: 't', role: 'tester', todos: [{ id: 'AC1#2', content: 'the API', status: 'in_progress' }] }),
+      agent({ id: 'r', role: 'reviewer' }),
+    ],
+  })
+  const b = board(storeWith([r]), { now: NOW })
+  const [build, test_, review] = byId(b)['A-T1'].now
+  assert.deepEqual(build.items, [{ id: 'T2.1', text: 'totals update', state: 'claimed' }, { id: 'T2.2', text: 'tests pass', state: 'todo' }])
+  assert.deepEqual(test_.items, [{ id: 'AC1#1', text: 'web page 390x844 · open the cart', state: 'todo' }, { id: 'AC1#2', text: 'API · GET /cart', state: 'doing' }])
+  assert.deepEqual([review.items, review.log], [[], []])
+  assert.ok(!JSON.stringify(b).includes(SECRET))
+})

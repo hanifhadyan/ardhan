@@ -493,6 +493,9 @@ test('liveTokens rises between two store reads while the agent runs; the end wri
     await new Promise((res) => setTimeout(res, 1100))
     onLine(hermesUsage(300))
     seen.push(structuredClone(t.agentNow()))
+    await new Promise((res) => setTimeout(res, 1100))
+    onLine(JSON.stringify({ type: 'tool_use', name: 'read_file', input: { path: 'a.js' } }))
+    seen.push(structuredClone(t.agentNow()))
     return { ok: true, text: 'a', model: 'claude-sonnet-5-5', usage: { input: 320, output: 32, cacheRead: 160, cacheWrite: 0 } }
   })
   await t.go()
@@ -500,8 +503,10 @@ test('liveTokens rises between two store reads while the agent runs; the end wri
   assert.deepEqual([seen[0].liveTokens.input, seen[1].liveTokens.input], [100, 300])
   assert.ok(seen[1].liveTokens.at >= seen[0].liveTokens.at)
   assert.equal(seen[1].tokens, undefined)
+  assert.deepEqual(seen[2].log.map((x) => [x.verb, x.target]), [['reading', 'a.js']])
   const a = t.agentNow()
   assert.equal(a.liveTokens, undefined)
+  assert.equal(a.log, undefined) // the live log ends with the agent
   assert.equal(a.tokens.input, 320)
 })
 

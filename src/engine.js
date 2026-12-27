@@ -870,12 +870,12 @@ export class Engine {
     let status // what the backend's answer says; a guard failure rewrites `res` below but never turns a stop into a failure
     // What one dispatched attempt used, billed to `r.usage` under its own provider and model: the backend's usage when it is non-zero,
     // else what its stream showed (the writer's newest total, which is newer than the stored `liveTokens`). `res` is null when the
-    // backend threw. The agent's `liveTokens` go with the attempt. Returns the tokens, or undefined.
+    // backend threw. The agent's `liveTokens` and `log` go with the attempt. Returns the tokens, or undefined.
     const used = (u) => u && (u.input || u.output || u.cacheRead || u.cacheWrite)
     const bill = (r, a, res, rt) => {
       const live = this.d.onAgentLine?.finish?.(runId, id) // cancels the writer's pending write: it never lands after this
       const u = used(res?.usage) ? res.usage : live ?? a?.liveTokens ?? res?.usage
-      if (a) delete a.liveTokens
+      if (a) { delete a.liveTokens; delete a.log } // both are for the time it works; the log of every ended agent would bloat the record
       if (!u) return undefined
       r.usage.input += u.input || 0
       r.usage.output += u.output || 0

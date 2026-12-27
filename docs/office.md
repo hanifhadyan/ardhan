@@ -1,0 +1,25 @@
+# The office: decisions and roadmap
+
+`ardhan ui` serves the office at `/office` (`ui/office.html`). What it shows is described in `reference.md`.
+
+## Decisions
+
+1. It is a second view of `/api/board`, not a second control plane. It has no write route: approvals, answers and settings stay in the chat and the files.
+2. Movement means recorded work. An idle coworker is still, and Vega walks only while a cross-check runs.
+3. A worker's claim and a proof never look the same. Only a review's verdict on a criterion shows as proved.
+4. The log is made safe before it is stored and lives only as long as the worker, because every poll of the board reads every run record.
+5. Several workers of one role share one animal (`×2`) and have one card each.
+
+## Known limits
+
+- The current item comes from the worker's todo list. A worker that updates it late shows the earlier item.
+- A test command that names no file (`npm test`) shows only the command's program. Whether that test run passed is not shown: a pipe can hide the exit code.
+- A tester's cases read pass or fail only after it ends, on the board.
+- Workers under the DeepSeek Harness plugin have the current action and checklist, but no log.
+
+## Later, each its own change
+
+1. Save settings from the page: show the change first, back up the file, write it atomically and refuse when it changed meanwhile.
+2. Walking, sitting and handing over for every coworker; separate rooms when many projects run at once.
+3. A dependency view and an approval inbox bound to the exact content that was read.
+4. Schedules, ticket intake and CI triage, only through the integrations Ardhan already has.

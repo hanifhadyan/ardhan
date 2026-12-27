@@ -334,3 +334,52 @@ test('/api/board: plans carry the quota.json windows and their age, even when th
     }
   })
 })
+
+// ---- the office page, its artwork and the settings it shows ----
+
+test('/office serves the page and only its own artwork; the board links to it', async () => {
+  await withServer(emptyStore(), async (port) => {
+    const page = await get(port, { path: '/office' })
+    assert.equal(page.status, 200)
+    assert.equal(page.body, readFileSync(new URL('../ui/office.html', import.meta.url), 'utf8'))
+    assert.match(page.headers['content-security-policy'], /default-src 'none'.*connect-src 'self'/)
+    for (const name of ['cast', 'day', 'rain', 'rail-day', 'rail-rain']) {
+      const art = await get(port, { path: `/office/${name}.png` })
+      assert.deepEqual([art.status, art.headers['content-type'], art.raw.subarray(1, 4).toString()], [200, 'image/png', 'PNG'], name)
+    }
+    for (const path of ['/office/', '/office.html', '/office/x.png', '/office/%2e%2e/index.html', '/office/cast.png/x']) assert.equal((await get(port, { path })).status, 404, path)
+    assert.equal((await get(port, { path: '/api/settings', method: 'POST' })).status, 405)
+  })
+  assert.match(PAGE, /<a href="\/office">/)
+})
+
+test('/api/settings: roles with their models, the cross-check choice and each project\'s rules; no path, no other setting', async () => {
+  await withHome(async ({ home }) => {
+    const repo = mkdtempSync(join(tmpdir(), 'ardhan-repo-'))
+    const broken = mkdtempSync(join(tmpdir(), 'ardhan-broken-'))
+    for (const [dir, text] of [[repo, JSON.stringify({ maxRounds: 3, crossCheck: 'off', lessons: false, mr: { reviewer: 'private-name' } })], [broken, '{ nope']]) {
+      mkdirSync(join(dir, '.ardhan'))
+      writeFileSync(join(dir, '.ardhan', 'project.json'), text)
+    }
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ catalog: { claude: ['claude-opus-5-5', 'claude-sonnet-5-5'], codex: ['gpt-6.1-sol'] }, roles: { implementer: 'claude/opus@latest', cheap: 'claude/nothing@latest' }, notify: { command: ['private-command'] } }))
+    const store = new Store(home)
+    store.save(aRun('A-1', { repo }))
+    store.save(aRun('A-2', { repo }))
+    store.save(aRun('A-3', { repo: broken }))
+    await withServer(store, async (port) => {
+      const read = async () => { const r = await get(port, { path: '/api/settings' }); assert.equal(r.status, 200); return r.body }
+      const body = await read()
+      const s = JSON.parse(body)
+      const role = Object.fromEntries(s.roles.map((r) => [r.role, r]))
+      assert.deepEqual([role.implementer.model, role.implementer.changed, role.planner.changed, role.cheap.model, role.cheap.error], ['claude-opus-5-5', true, false, null, 'no matching model'])
+      assert.deepEqual([s.crossCheck.model, s.crossCheck.reason], ['claude-opus-5-5', 'ChatGPT quota unknown, using Claude'])
+      assert.deepEqual(s.projects.map(({ name, ...x }) => x).sort((a, b) => ('error' in a) - ('error' in b)), [{ maxRounds: 3, crossCheck: 'off', lessons: false }, { error: 'its settings file cannot be read' }])
+      assert.ok(!/private-|project\.json|[\\/]ardhan-/.test(body))
+      writeFileSync(join(home, 'quota.json'), JSON.stringify({ codex: { windows: [{ name: 'week', usedPercent: 20 }], at: Date.now() } }))
+      assert.equal(JSON.parse(await read()).crossCheck.model, 'gpt-6.1-sol')
+      writeFileSync(join(home, 'config.json'), '{ nope')
+      const bad = await get(port, { path: '/api/settings' })
+      assert.deepEqual([bad.status, bad.body], [500, '{"error":"settings unavailable"}'])
+    })
+  })
+})

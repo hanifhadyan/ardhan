@@ -2,9 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { followLines, isEnd, nowLine, reviewDraftAtEnd, shortActivity, shortModel, stepCount } from '../src/follow.js'
 import { renderReview, saveReview } from '../src/review.js'
-import { activityOf, usageOf, agentActivityWriter } from '../src/host.js'
+import { activityOf, usageOf, agentActivityWriter, testFilesOf } from '../src/host.js'
 import { Store, newRun } from '../src/store.js'
-import { mkdtempSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { proofDir } from '../src/proof-report.js'
@@ -444,4 +444,57 @@ test('a review or resolve run at `review` with a mainChat field is no wait; the 
   assert.equal(isEnd(waiting({ kind: 'review' })), false)
   assert.equal(stepCount(waiting()).total, stepCount(waiting()).at)
   assert.ok(stepCount(base({ stage: 'review' })).total > stepCount(base({ stage: 'review' })).at)
+})
+
+test('testFilesOf names only test files that exist inside a worktree, and only for a command that runs tests', () => {
+  const wt = mkdtempSync(join(tmpdir(), 'ardhan-wt-'))
+  mkdirSync(join(wt, 'web', 'src'), { recursive: true })
+  mkdirSync(join(wt, 'test'))
+  for (const f of ['test/a.test.mjs', 'test/b.test.mjs', 'web/src/c.spec.ts', 'test_d.py', 'e_test.go']) writeFileSync(join(wt, f), '')
+  const cases = [
+    ['node --test test/a.test.mjs', 'test/a.test.mjs'],
+    ['TOKEN=hunter2 npx vitest run test/a.test.mjs test/b.test.mjs', 'test/a.test.mjs +1'],
+    [`cd ${wt}/web && npx vitest src/c.spec.ts | tail -5`, 'web/src/c.spec.ts'],
+    ['python -m pytest test_d.py', 'test_d.py'],
+    ['npm test', ''],
+    ['cat test/a.test.mjs', ''],
+    ['git add test test/a.test.mjs', ''],
+    ['node --test test/hunter2.test.mjs', ''], // no such file: the word stays private
+    ['node --test ../../outside.test.mjs', ''],
+    ['', ''],
+  ]
+  for (const [command, want] of cases) assert.equal(testFilesOf(command, [wt]), want, command)
+  assert.equal(testFilesOf('node --test test/a.test.mjs', []), '')
+})
+
+test('the activity writer keeps a safe log and the todo list: every call of a burst, the item in work, no command text, at most 30 lines', async () => {
+  const wt = mkdtempSync(join(tmpdir(), 'ardhan-wt-'))
+  mkdirSync(join(wt, 'test'))
+  writeFileSync(join(wt, 'test', 'sum.test.mjs'), '')
+  const store = new Store(mkdtempSync(join(tmpdir(), 'ardhan-log-')))
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo: '/r', goal: 'g' }), worktree: { path: wt } })
+  store.update(r.id, (x) => { x.agents.push({ id: 'impl', role: 'implementer', status: 'running' }, { id: 'done', status: 'done' }) })
+  const onLine = agentActivityWriter(store)
+  // the shapes `hermes chat --format stream-json` prints
+  const use = (name, input) => onLine(r.id, 'impl', JSON.stringify({ type: 'tool_use', name, tool_call_id: 'c', input, timestamp: 1 }))
+  const impl = () => store.get(r.id).agents[0]
+  use('tool_search', { queries: ['todo'] })
+  use('todo_list', { merge: false, todos: [{ id: 'AC1', content: 'AC1 add sum', status: 'in_progress' }, { id: 'AC2', content: 'AC2 test it', status: 'pending' }] })
+  use('read_file', { path: join(wt, 'src', 'sum.js') })
+  use('read_file', { path: join(wt, 'src', 'sum.js'), offset: 200 }) // the same thing again: one line
+  use('terminal', { command: 'curl -H "Authorization: Bearer hunter2" https://x' })
+  use('todo_list', { merge: true, todos: [{ id: 'AC1', content: 'AC1 add sum', status: 'completed' }, { id: 'AC2', content: 'AC2 test it', status: 'in_progress' }] })
+  use('terminal', { command: `cd ${wt} && KEY=hunter2 node --test test/sum.test.mjs` })
+  onLine(r.id, 'done', JSON.stringify({ type: 'tool_use', name: 'read_file', input: { path: 'x' } }))
+  await new Promise((res) => setTimeout(res, 1100))
+  assert.deepEqual(impl().log.map(({ at, ...x }) => x), [
+    { verb: 'reading', target: 'src/sum.js', item: 'AC1' }, { verb: 'running', target: 'curl', item: 'AC1' }, { verb: 'testing', target: 'test/sum.test.mjs', item: 'AC2' },
+  ])
+  assert.ok(impl().log.every((x) => Number.isFinite(x.at)))
+  assert.deepEqual(impl().todos.map((t) => [t.id, t.status]), [['AC1', 'completed'], ['AC2', 'in_progress']])
+  assert.ok(!JSON.stringify(impl().log).includes('hunter2'))
+  assert.equal(store.get(r.id).agents[1].log, undefined) // an ended agent is not rewritten
+  for (let i = 0; i < 45; i++) use('write_file', { path: `f${i}.js`, content: 'x' })
+  await new Promise((res) => setTimeout(res, 1100))
+  assert.deepEqual([impl().log.length, impl().log[0].target, impl().log.at(-1).target], [30, 'f15.js', 'f44.js'])
 })

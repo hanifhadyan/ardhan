@@ -380,9 +380,30 @@ export function normalizeTodos(args) {
     const list = Array.isArray(a) ? a : a?.todos
     if (!Array.isArray(list)) return []
     return list.filter((t) => typeof t?.content === 'string' && t.content.trim())
-      .slice(0, 50).map((t) => ({ content: t.content.trim().slice(0, 300), status: TODO_STATUS.includes(t.status) ? t.status : 'pending' }))
+      .slice(0, 50).map((t) => ({ ...(t.id != null && { id: String(t.id).slice(0, 40) }), content: t.content.trim().slice(0, 300), status: TODO_STATUS.includes(t.status) ? t.status : 'pending' }))
   } catch { return [] }
 }
+
+/**
+ * An agent's todo list after one more todo call: the new list, or with `merge` (Hermes `todo_list`) the old one with the items of the
+ * same id changed and new ones added. A cancelled item leaves the list; a call that only reads, or a malformed one, changes nothing.
+ */
+export function mergeTodos(prev = [], input) {
+  if (!Array.isArray(input?.todos)) return prev
+  const sent = input.todos.filter((t) => t && typeof t === 'object')
+  if (!input.merge) return normalizeTodos({ todos: sent.filter((t) => t.status !== 'cancelled') })
+  const byId = new Map(prev.map((t, i) => [t.id ?? `#${i}`, t]))
+  for (const t of sent) {
+    if (t.id == null) continue
+    const id = String(t.id).slice(0, 40)
+    if (t.status === 'cancelled') byId.delete(id)
+    else byId.set(id, { ...byId.get(id), ...t, id })
+  }
+  return normalizeTodos({ todos: [...byId.values()] })
+}
+
+/** The spec item a todo is about, from its text or its id: `AC1`, a real-test case `AC1#2`, a task's Done-when line `T1.2`; undefined for any other step. */
+export const todoItem = (t) => /\b(?:AC\d+(?:#\d+)?|T\d+\.\d+)(?![\w#.]*\d)/i.exec(`${t?.content ?? ''} ${t?.id ?? ''}`)?.[0].toUpperCase()
 
 /**
  * What a human does about a `remote_diverged` pause, in the words every view shares. A pause for a rewound adopted branch

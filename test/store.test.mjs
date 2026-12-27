@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite, parseCriteria, realTestCases, specSections, normalizeTodos, upcomingSteps, summary, runName, newRun, Store } from '../src/store.js'
+import { atomicWrite, parseCriteria, realTestCases, specSections, normalizeTodos, mergeTodos, todoItem, upcomingSteps, summary, runName, newRun, Store } from '../src/store.js'
 
 test('runName: ticket key, else project-N for an issue number, else the project', () => {
   assert.equal(runName({ repo: '/p/shop-app', goal: 'x', ticket: { key: 'PROJ-97' } }), 'PROJ-97')
@@ -315,4 +315,19 @@ test('Store.update and Store.save survive a transient EPERM on the run file rena
   withRename(failing(lockError('EPERM'), 1, { n: 0 }), () => store.save({ ...store.get(r.id), stage: 'implement' }))
   assert.equal(store.get(r.id).stage, 'implement')
   assert.deepEqual(tmpFiles(store.runsDir), [])
+})
+
+test('mergeTodos: a new list replaces, merge changes items by id, a cancelled item leaves, a read or malformed call changes nothing', () => {
+  const list = mergeTodos([], { todos: [{ id: '1', content: 'AC1 write it', status: 'in_progress' }, { id: '2', content: 'AC2 test it', status: 'pending' }] })
+  assert.deepEqual(list, [{ id: '1', content: 'AC1 write it', status: 'in_progress' }, { id: '2', content: 'AC2 test it', status: 'pending' }])
+  const next = mergeTodos(list, { merge: true, todos: [{ id: '1', status: 'completed' }, { id: '2', status: 'cancelled' }, { id: '3', content: 'AC2 again', status: 'in_progress' }, null] })
+  assert.deepEqual(next, [{ id: '1', content: 'AC1 write it', status: 'completed' }, { id: '3', content: 'AC2 again', status: 'in_progress' }])
+  for (const read of [undefined, {}, { merge: true }, { todos: 'x' }]) assert.equal(mergeTodos(next, read), next)
+  assert.deepEqual(mergeTodos(next, { todos: [{ content: 'only this', status: 'pending' }] }), [{ content: 'only this', status: 'pending' }])
+})
+
+test('todoItem: the criterion, test case or Done-when line a todo names', () => {
+  const of = (content, id) => todoItem({ content, id })
+  assert.deepEqual([of('AC1 write the file'), of('ac2: test'), of('Run AC1#2 on a phone'), of('T1.3 commit'), of('AC10 last'), of('write it', 'AC4')], ['AC1', 'AC2', 'AC1#2', 'T1.3', 'AC10', 'AC4'])
+  for (const none of [of('read the code'), of('MAC1 address'), of('T1 task'), todoItem(undefined)]) assert.equal(none, undefined)
 })

@@ -85,3 +85,8 @@ test('a NEW failure shows only its own output block', async () => {
   assert.doesNotMatch(e, /old detail|Tests 2/)
   assert.equal(excerpt(out, ['missing']), '')
 })
+
+test('the builder and tester briefs ask for todo items that start with the id the board matches', () => {
+  assert.match(implementerBrief({ goal: 'g', worktree: '/w' }), /Start an item's text with its id when it has one \(AC1\)/)
+  assert.match(implementerBrief({ goal: 'g', worktree: '/w', spec: 's', task: { id: 'T2', title: 't', files: ['a'], done: ['x'] } }), /with its id when it has one \(T2\.1\)/)
+})

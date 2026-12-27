@@ -49,7 +49,7 @@ cross-check, ChatGPT) plan, and `glab` or `gh` for MRs. Ardhan stores no login a
 | `/ardhan clean` | Delete worktrees of finished runs. A merged run's branch is deleted on origin and locally; every other branch stays. |
 | `/ardhan models` | Which model does which role. |
 | `ardhan usage [--days N]` | Tokens used, by project, role and model. |
-| `ardhan ui` | The run board at `http://127.0.0.1:7311/`. |
+| `ardhan ui` | The run board at `http://127.0.0.1:7311/`, and the animated office at `/office`. |
 | `/ardhan audit [DOC...]` | On demand: audit the whole codebase with the dash plugin; a report, no changes. |
 
 To review a whole codebase, just ask for it, say "dash flow", or run `/ardhan audit [DOC...]` (on demand). It runs the

@@ -653,9 +653,10 @@ test('implementerBrief: round 1 of a spec with a Regression test section writes 
 test('implementerBrief: a spec without the section is byte-identical to before the regression gate', () => {
   const sha = (s) => createHash('sha256').update(s).digest('hex').slice(0, 16)
   const sty = { ponytail: true, rtk: true, caveman: 'full' }
+  const boardIds = / Start an item's text with its id when it has one \([\w.]+\): the board shows it as your progress\./ // the one sentence added since
   const cases = [[{ round: 1 }, 'cfe628b4453b1c59'], [{ round: 2, items: [{ text: 'boom' }] }, '950e912d879930d2'], [{ round: 1, task }, '9383c41a1bf1554a'], [{ round: 1, style: sty }, '808263dedb8bd0a9'],
     [{ round: 1, failurePass: true }, '05aef31072353765'], [{ round: 1, spec: undefined }, '6fed91067b8909f7']]
-  for (const [args, want] of cases) assert.equal(sha(implementerBrief({ ...base, ...args })), want, JSON.stringify(args))
+  for (const [args, want] of cases) assert.equal(sha(implementerBrief({ ...base, ...args }).replace(boardIds, '')), want, JSON.stringify(args))
 })
 
 test('reviewPrompt: one reported-data line for the regression test, in every reviewer kind; none without one', () => {
