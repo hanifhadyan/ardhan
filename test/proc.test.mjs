@@ -1,7 +1,7 @@
 // nodeRunner: an abort kills the command's whole process group; an aborted signal starts nothing.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { runChecks } from '../src/runner.js'
@@ -215,4 +215,20 @@ test('runChecks: a check runs without the parent\'s credentials', async () => {
     const { results } = await runChecks(nodeRunner(), tmpdir(), [{ name: 'env', command: cmd }])
     assert.equal(results[0].status, 'PASS')
   } finally { delete process.env.NPM_TOKEN }
+})
+
+test('git: a worktree with a path over 260 characters is removed whole (Windows stops halfway without core.longpaths)', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ardhan-long-'))
+  const repo = join(dir, 'repo')
+  const wt = join(dir, 'wt')
+  mkdirSync(repo)
+  const ok = async (args) => { const r = await git(nodeRunner(), repo, args); assert.equal(r.code, 0, r.stderr) }
+  await ok(['init', '-q'])
+  await ok(['-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-q', '--allow-empty', '-m', 'init'])
+  await ok(['worktree', 'add', '-q', '--detach', wt])
+  const deep = join(wt, ...Array(6).fill('d'.repeat(50)))
+  mkdirSync(deep, { recursive: true })
+  writeFileSync(join(deep, 'f.txt'), 'x')
+  await ok(['worktree', 'remove', '--force', wt])
+  assert.equal(existsSync(wt), false)
 })
