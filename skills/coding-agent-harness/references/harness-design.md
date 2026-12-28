@@ -68,8 +68,9 @@ The page is the animated office; the column board was removed. Rules that still 
 - A failed result reads as failed the moment it is known, never passed first. Fix the class (every lane), not only the one in the user's screenshot.
 - Trace where a state comes from before touching CSS. States come from `src/board.js`; `history[]` items exist only once the whole review round is committed, so the engine writes a live result onto the step itself (`stepEnd(..., marks)`).
 - A step or agent that reads `running` in a record proves nothing: the engine may have died. `runEntry` checks the recorded pid through `readers.alive`.
-- Board state rules are tested in `test/board.test.mjs`, the page in `test/ui-page.test.mjs` (a fake DOM), the routes in `test/ui-server.test.mjs`. The fake DOM sees no layout: open the page in a browser with the real records and walk every run and tab.
-- To see a change live, restart `ardhan ui`: the page is re-read per request, but `board.js` loads at start. Runs already executing keep the old engine code.
+- Say what happened, not which step ran: a row like `Review · round 2 · done` explains nothing. The chapters come from `src/timeline.js`; everything an agent wrote goes through its `quote` before it leaves.
+- Board state rules are tested in `test/board.test.mjs` and `test/timeline.test.mjs`, the page in `test/ui-page.test.mjs` (a fake DOM), the routes in `test/ui-server.test.mjs`. The fake DOM sees no layout: open the page in a browser with the real records and walk every run and tab.
+- To see a change live, restart `ardhan ui`: the page and `board.js` both load at start, so an old server never shows a new page with old data (that made the Timeline look empty). Runs already executing keep the old engine code.
 
 ### The animated office (`ui/index.html`) and live worker data
 

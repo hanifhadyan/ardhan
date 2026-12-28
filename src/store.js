@@ -462,6 +462,16 @@ export function mergeTodos(prev = [], input) {
 /** The spec item a todo is about, from its text or its id: `AC1`, a real-test case `AC1#2`, a task's Done-when line `T1.2`; undefined for any other step. */
 export const todoItem = (t) => /\b(?:AC\d+(?:#\d+)?|T\d+\.\d+)(?![\w#.]*\d)/i.exec(`${t?.content ?? ''} ${t?.id ?? ''}`)?.[0].toUpperCase()
 
+/** Why a run is blocked, in words, by `blocked.reason`. */
+export const BLOCKED = {
+  needs_info: 'it needs an answer from you', time_budget: 'it ran out of time', repair_limit: 'the repairs did not fix it',
+  repeated_failure: 'the same problem kept coming back', no_progress: 'the repairs changed nothing', disputed: 'the repairer says the finding is wrong', no_change: 'nothing was changed',
+  audit_failed: 'the audit did not finish', no_report: 'the audit wrote no report', bad_report: 'the audit report cannot be read', no_claude_model: 'no Claude model for the audit',
+  task_blocked: 'a part of the work could not finish', unverified: 'a reviewer did not answer', cleanup_failed: 'the clean-up failed',
+  agent_failed: 'an agent failed', agent_stalled: 'an agent stalled', model_mismatch: 'the wrong model answered',
+  base_failure: 'a check fails on the base commit too', check_config: 'a check cannot start', proof_unavailable: 'the real-test proof report could not be written', partial_work: 'the work of the stopped round is still uncommitted',
+}
+
 /** Why a run is paused, in words. `until`: the reset time of a usage limit, as the view writes it. */
 export const pauseText = (run, until = '') => ({ remote_diverged: run.paused?.detail, interrupted: 'its engine ended without a result (a crash or a restart)', user: 'paused by you' })[run.paused?.reason] ?? `${run.paused?.provider} usage limit${until}`
 

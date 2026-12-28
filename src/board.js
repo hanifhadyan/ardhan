@@ -1,15 +1,17 @@
 // `ardhan board`: every run at a glance, as one JSON read model for both front ends (`ardhan ui` and the Hermes
 // dashboard tab). Pure: the caller passes the clock. Status text comes from statusView, never rebuilt here. Only
-// titles, labels, status lines and counts leave, plus what the local board shows: planner questions, the MR description,
-// review drafts (through the caller's reader), finding titles, the text of acceptance criteria, Done-when lines and real-test cases, and
-// proof images. No prompt, rest of the spec or agent output.
+// titles, labels, status lines and counts leave in the three lists of `ardhan board --json`. `runs`, for the local page only, also carries
+// planner questions, the MR description, review drafts and real-test proof (through the caller's reader), the text of acceptance criteria
+// and Done-when lines, and what agents answered about the work (findings, summaries, evidence, why a step failed), always through
+// `quote` of timeline.js. No prompt, note or rest of the spec.
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path'
 import { runTitle, statusView } from './status.js'
 import { FILE_TOOLS, shortActivity, shortModel, stepAgent, testerCounts, waitsOnMainChat } from './follow.js'
 import { mrKey, proofWarning, reviewerLine } from './forge.js'
+import { blockedText, quote, timelineOf, worktrees } from './timeline.js'
 import { isApproval, isNamedYes } from './approval.js'
 import { tokenSummary } from './usage.js'
-import { pauseText, realTestCases, todoItem } from './store.js'
+import { BLOCKED, pauseText, realTestCases, todoItem } from './store.js'
 import { isQueued } from './queue.js'
 
 const FINISHED = ['done', 'cancelled']
@@ -114,7 +116,7 @@ export function safeActivity(text, roots = []) {
   if (FILE_TOOLS.test(tool)) { const p = target.join(' ').trim(); return p ? `${tool} ${relPath(p, roots)}` : tool }
   if (!SHELL_TOOLS.test(tool)) return tool
   const [, program, sub] = shortActivity(text).split(' ')
-  return PROGRAM.test(program ?? '') ? [tool, program, SUBCOMMANDS[program]?.has(sub) && sub].filter(Boolean).join(' ') : tool
+  return PROGRAM.test(program ?? '') && !/^(for|while|until|if|then|do|case|function|select)$/.test(program) ? [tool, program, SUBCOMMANDS[program]?.has(sub) && sub].filter(Boolean).join(' ') : tool
 }
 /** What the legacy surfaces (the status lines, `ardhan board`, the Hermes dashboard) show of an activity, as before: the tool name, and the target of a file tool only. */
 const plainActivity = (text) => { const [tool, ...target] = String(text).split(' '); return FILE_TOOLS.test(tool) ? `${tool} ${target.join(' ')}`.trim() : tool }
@@ -132,7 +134,7 @@ const BASELINE_MIN = 10 // runs (or runs that used a stage) a band needs
 const STAGE_OF = { planner: 'Plan', implementer: 'Build', reviewer: 'Review', 'task-reviewer': 'Review', 'cross-check': 'Review', 'security-reviewer': 'Review', tester: 'Real test', 'ui-reviewer': 'UI / UX', 'ux-reviewer': 'UI / UX', repairer: 'Repair', debugger: 'Repair', auditor: 'Audit', retro: 'Retro' }
 const STAGES = [...new Set(Object.values(STAGE_OF))]
 const PLANS = { claude: 'Claude Max', codex: 'ChatGPT Plus' }
-const colorOf = (m = '') => (/opus/i.test(m) ? 'opus' : /sonnet/i.test(m) ? 'sonnet' : /haiku/i.test(m) ? 'haiku' : /^gpt/i.test(m) ? 'gpt' : 'other')
+const colorOf = (m = '') => (/opus/i.test(m) ? 'opus' : /sonnet/i.test(m) ? 'sonnet' : /haiku/i.test(m) ? 'haiku' : /fable/i.test(m) ? 'fable' : /^gpt/i.test(m) ? 'gpt' : 'other')
 
 /** What an agent has used: its final `tokens`, or the running count while it works. */
 const tokensOf = (a) => a.tokens ?? (a.status === 'running' ? a.liveTokens : undefined)
@@ -209,7 +211,7 @@ function usageEntry(r, now, baseline) {
       cached: sum(g, 'cached'),
       all: sum(g) + sum(g, 'cached'),
       models: modelsOf(g).map((m) => ({ id: m.key, name: m.name, color: m.color, new: m.new, cached: m.cached, all: m.all })),
-      agents: g.map((x) => ({ role: x.a.role, task: x.a.task ?? null, model: shortModel(x.a.model), effort: x.a.effort ?? null, new: x.new, cached: x.cached, all: x.new + x.cached, status: x.a.status ?? null, rate: x.rate })),
+      agents: g.map((x) => ({ role: x.a.role, task: x.a.task ?? null, model: shortModel(x.a.model), color: colorOf(x.a.model), effort: x.a.effort ?? null, new: x.new, cached: x.cached, all: x.new + x.cached, status: x.a.status ?? null, rate: x.rate })),
       band: bandOf(others.filter((b) => b.stages.has(name)).map((b) => b.stages.get(name)), sum(g)),
     })),
     band: bandOf(others.map((b) => b.total), total),
@@ -335,7 +337,8 @@ function waitOf(r, { name, mr, you, panel }) {
   }
   if (waitsOnMainChat(r)) return { ...base, kind: 'yes', ask: why(r), does: you.replace(/^You: /, ''), message: `Ardhan, ${r.mainChat.movedTo ? 'resume with a note to check the new commits of' : `${[testerCounts(r)['not-run'] && 'run the not-run real-test cases', testerCounts(r).fail && 'fix the failed ones'].filter(Boolean).join(', then ')} of`} ${at}.` }
   if (r.stage === 'approve') return { ...base, kind: 'yes', ask: 'Approve the spec', does: 'Shows the spec to read; approving it starts the run.', message: `Ardhan, show me the spec of ${at}.` }
-  if (r.stage === 'blocked') return { ...base, kind: 'answer', ask: why(r), does: you.replace(/^You: /, ''), message: `Ardhan, my decision for ${name} (${r.id}):\n` }
+  if (r.stage === 'blocked') return { ...base, kind: 'answer', ask: `Blocked: ${BLOCKED[r.blocked?.reason] ?? r.blocked?.reason ?? 'unknown'}`, detail: blockedText({ detail: r.blocked?.detail }, worktrees(r)),
+    does: decisionOf(r) ? 'Resume tries again from the last saved step. To change something first, tell Ardhan in the chat.' : 'Tell Ardhan in the chat what to do.', message: `Ardhan, my decision for ${name} (${r.id}):\n` }
   if (r.stage === 'paused') return { ...base, kind: 'yes', ask: why(r), does: you.replace(/^You: /, ''), message: `Ardhan, resume ${at}.` }
   if (r.kind === 'resolve') return { ...base, kind: 'yes', ask: 'Push the merge?', does: 'Shows the merge; a yes after it pushes it to the MR branch.', message: `Ardhan, show me the merge of ${at}.` }
   if (r.kind === 'review') {
@@ -352,43 +355,11 @@ function waitOf(r, { name, mr, you, panel }) {
     message: ready ? yesOr(r, `Ardhan, yes ship ${at}.`, `Ardhan, show me the preview of ${at}.`) : `Ardhan, show me the preview of ${at}.` }
 }
 
-const LANES = { review: ['code', 'Code'], cross: ['cross', 'Cross'], sec: ['sec', 'Security'], ui: ['ui', 'UI'], ux: ['ux', 'UX'], test: ['test', 'Test'] }
-const LANE_OF_STEP = { review: 'review', 'cross-check': 'cross', 'review-security': 'sec', 'review-ui': 'ui', 'review-ux': 'ux', tester: 'test' }
-
-/**
- * The review rounds of an implementation run: per round, a chip for each reviewer lane that ran in it (state pass, fail,
- * running; `repaired` when it failed and a later round exists) and the acceptance criteria ticked. Steps are matched on their
- * `round`, never on their place in the list; the failures of a round are the `history` items of that round, by prefix.
- */
-function roundsOf(r) {
-  const steps = r.steps ?? []
-  const history = r.history ?? []
-  const numbers = [...new Set([...steps.map((s) => s.round ?? 1), ...history.map((h) => h.round), ...(r.round ? [r.round] : [])].filter(Number.isInteger))].sort((a, b) => a - b)
-  const last = numbers.at(-1)
-  return numbers.map((round) => {
-    const items = history.filter((h) => h.round === round).flatMap((h) => h.items ?? []).map(String)
-    const open = (prefix) => items.filter((i) => i.startsWith(`${prefix}:`))
-    const chips = []
-    for (const [stepKey, prefix] of Object.entries(LANE_OF_STEP)) {
-      const s = steps.findLast((x) => x.key === stepKey && (x.round ?? 1) === round && !x.task) ?? steps.findLast((x) => x.key === stepKey && (x.round ?? 1) === round)
-      if (!s) continue
-      const failed = open(prefix).length || (s.state === 'done' ? Number(s.open) || 0 : 0) // a step's own blocking count shows as soon as it answers, before the round is in
-      const state = failed ? 'fail' : s.state === 'running' ? 'running' : s.state === 'done' ? 'pass' : s.state === 'skipped' ? 'skipped' : s.state === 'failed' ? 'fail' : 'waiting' // an unknown or stale state is not a failure
-      chips.push({ lane: LANES[prefix][0], label: LANES[prefix][1], state, open: failed, ...(failed && round < last && { repaired: true }) })
-    }
-    const ran = chips.find((c) => c.lane === 'code' && (c.state === 'pass' || c.state === 'fail'))
-    // a criterion is unmet when the reviewer said so (`ac:<id>`) or its real test failed (`test:<id>:<n>`)
-    const unmet = [...new Set([...open('ac'), ...open('test')].map((i) => i.split(':')[1]))]
-    const total = (r.criteria ?? []).length
-    return { round, chips, criteria: ran && total ? { total, met: Math.max(0, total - unmet.length), open: unmet } : null }
-  })
-}
-
 /**
  * The acceptance criteria of an implementation run, from plan time: `todo` before a code review has answered; then `met` or
  * `open` from the latest round whose run-level review was committed (`history[].review` is the reviewer's summary, written with
  * the round's items once the reviewer, the cross-check and the tester are all in), with that round; at ready, ship and done
- * from `status`. A round not committed yet ticks live, step by step (`liveMarks`). Only the text leaves, cut to 300; review and
+ * from `status`. A round not committed yet ticks live, step by step (`liveMarks`). Only the text and the reviewer's reason leave, cut; review and
  * resolve runs have none.
  */
 function criteriaOf(r) {
@@ -398,7 +369,8 @@ function criteriaOf(r) {
   const open = verdict && new Set((verdict.items ?? []).map(String).filter((i) => i.startsWith('ac:') || i.startsWith('test:')).map((i) => i.split(':')[1]))
   const live = settled ? null : liveMarks(r, verdict?.round ?? 0)
   return r.criteria.filter((c) => c && typeof c === 'object').map((c) => {
-    const base = { id: String(c.id), text: String(c.text ?? '').slice(0, 300) }
+    const base = { id: String(c.id), text: quote(c.text, [], 600) + (c.text?.length === 300 ? '…' : '') } // the record keeps 300 characters
+    if (c.evidence) base.evidence = quote(c.evidence, worktrees(r), 400) // the reviewer's reason
     if (settled) return { ...base, state: c.status === 'done' ? 'met' : c.status === 'failed' ? 'open' : 'todo' }
     if (live?.open.has(base.id)) return { ...base, state: 'open', round: live.round }
     if (live?.met.has(base.id)) return { ...base, state: 'met', round: live.round }
@@ -441,6 +413,26 @@ function imagesOf(id, readers) {
   return out
 }
 
+/**
+ * What proves a run's work: the real-test cases of its proof manifest with their screenshots and videos, and the newest result of each
+ * check. `head` is the commit the tests ran on; `final` says the run ended on that same commit. Null when there is nothing yet.
+ */
+function proofOf(r, readers) {
+  if (r.kind) return null
+  const roots = worktrees(r)
+  const flows = read(readers.manifest, r.id)?.flows
+  const cases = (Array.isArray(flows) ? flows : []).flatMap((f) => (Array.isArray(f?.cases) ? f.cases : [])).filter((c) => c && typeof c === 'object').slice(0, MAX_CASES).map((c) => ({
+    criterion: String(c.criterion ?? '').split('#')[0], status: ['pass', 'fail'].includes(c.status) ? c.status : 'not-run',
+    ...Object.fromEntries(['surface', 'input', 'expected', 'actual', 'reason'].filter((k) => c[k]).map((k) => [k, quote(c[k], roots, 700)])),
+    media: (Array.isArray(c.media) ? c.media : []).filter((m) => typeof m?.path === 'string' && MEDIA.test(m.path) && read(readers.exists, r.id, m.path) === true)
+      .map((m) => ({ url: `/proof/${r.id}/${m.path.split('/').map(encodeURIComponent).join('/')}`, caption: quote(m.caption, roots, 200), video: !IMAGE.test(m.path) })),
+  }))
+  const checks = Object.entries(r.checks && typeof r.checks === 'object' ? r.checks : {}).map(([name, c]) => ({ name, state: { PASS: 'pass', FAIL: 'fail', ERROR: 'fail' }[c?.status] ?? 'skipped', ms: c?.ms ?? null }))
+  if (!cases.length && !checks.length) return null
+  const head = cases.length ? r.proofCounts?.head ?? r.tester?.head ?? null : null
+  return { cases, checks, head: head && String(head).slice(0, 7), final: Boolean(head) && head === r.ready?.head, page: cases.length && read(readers.exists, r.id, 'index.html') === true ? `/proof/${r.id}/index.html` : null }
+}
+
 /** The panel data of a waiting run: the spec to approve, the ship preview, or the review draft. */
 function panelOf(r, readers) {
   if (decisionOf(r)?.action === 'approve') return { spec: r.spec.text }
@@ -466,7 +458,9 @@ function panelOf(r, readers) {
 }
 
 const MAX_FILES = 300
-const MAX_STEPS = 200
+const MAX_CASES = 100
+const IMAGE = /\.(?:png|jpe?g|gif|webp)$/i
+const MEDIA = /\.(?:png|jpe?g|gif|webp|webm|mp4)$/i // what the page can show
 
 // `Work <n>`: n is the trailing number of a slug id (A-agent-ardhan-47, or A-proj-112-4 → 112); a dated id (A-20261118-1505-4870) has none
 const workName = (id) => { const n = /^A-(?!\d)[\w-]*?-(\d+)(?:-\d+)?$/.exec(id)?.[1]; return n ? `Work ${n}` : 'Work' }
@@ -476,11 +470,11 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
   const name = r.kind === 'audit' ? 'Audit' : r.ticket?.ref || KEY.exec(runTitle(r))?.[0] || workName(r.id)
   const mr = mrOf(r)
   const you = lines.at(-1)
-  const rounds = r.kind ? [] : roundsOf(r)
   const waiting = needsYou(r)
   // its engine died without ending the run (a crash, a restart): its steps and agents still read "running", but nobody works on it
   const stopped = !waiting && r.stage !== 'done' && Boolean(r.executor?.pid) && !r.executor.endedAt && read(readers.alive, r.executor.pid) === false
   const usage = usageEntry(r, now, baseline)
+  const guide = new Map((Array.isArray(r.reviewGuide) ? r.reviewGuide : []).map((g) => [g?.file, quote(g?.check, worktrees(r))])) // what the reviewer says to look at
   // the engine's rule: an earlier finished review (it saved a draft) of the same MR, whichever clone it ran from (mrKey: host, project, number)
   const key = r.kind === 'review' ? mrKey(r.mr?.url) : null
   const older = Boolean(key) && runs.some((o) => o.id !== r.id && o.kind === 'review' && o.review?.sha256 && o.createdAt < r.createdAt && mrKey(o.mr?.url) === key)
@@ -497,10 +491,10 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
     ...(waiting && { at: r.ready?.at ?? r.paused?.at ?? r.stageAt ?? r.updatedAt, why: why(r), wait: { ...waitOf(r, { name, mr, you, panel }), ...(decisionOf(r) && { decision: decisionOf(r) }) } }),
     ...(stopped && { at: r.updatedAt, wait: { kind: 'yes', ask: 'Stopped: its engine is gone', questions: [], does: 'Continues the run from its last saved step.', message: `Ardhan, resume ${name} (${r.id}${mr ? `, ${mr.word} ${mr.ref}` : ''}).`, ...(decisionOf(r, true) && { decision: decisionOf(r, true) }) } }),
     can: r.stage === 'done' ? [] : [...(!r.kind && !waiting && !stopped && r.executor?.pid && !r.executor.endedAt ? ['pause'] : []), 'cancel'], // what the page can stop
-    rounds,
+    timeline: timelineOf(r, { stopped }),
+    proof: proofOf(r, readers),
     criteria: criteriaOf(r),
-    steps: (r.steps ?? []).slice(-MAX_STEPS).map((s) => ({ key: s.key, label: s.label, state: s.state, ...(s.round && { round: s.round }), ...(s.task && { task: s.task }), startedAt: s.startedAt ?? null, endedAt: s.endedAt ?? null })),
-    files: Object.entries(r.files && typeof r.files === 'object' ? r.files : {}).slice(0, MAX_FILES).map(([path, f]) => ({ path, lines: f?.lines ?? null })),
+    files: Object.entries(r.files && typeof r.files === 'object' ? r.files : {}).slice(0, MAX_FILES).map(([path, f]) => ({ path, lines: f?.lines ?? null, ...(guide.get(path) && { check: guide.get(path) }) })),
     tasks: (r.tasks ?? []).map((t) => ({ id: t.id, state: t.state ?? 'pending', title: String(t.title ?? '').slice(0, 100) })),
     usage: stopped && usage ? { ...usage, rate: null } : usage,
     now: waiting || stopped || r.stage === 'done' ? [] : nowRows(r, now),
@@ -512,7 +506,7 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
  * `limit` caps each list (default 5: at most five things at once). Runs are newest first within each group; recent
  * runs by when they finished, not when they started. `runs` is the flow board's list: every unfinished run and the
  * 10 newest done ones, each in one column. `readers` ({ draft(id) → { markdown }, uploads(id) → { <proof file>: '/uploads/…' },
- * exists(id, <proof file>) → boolean, quota() → { <provider>: { windows, at } }, alive(pid) → boolean }) are the caller's reads from disk: with none, nothing
+ * exists(id, <proof file>) → boolean, manifest(id) → the proof manifest, quota() → { <provider>: { windows, at } }, alive(pid) → boolean }) are the caller's reads from disk: with none, nothing
  * is read, a review run has no draft, the plans have no quota windows and a dead engine is not noticed.
  * @returns {{ at: number, needsYou: object[], running: object[], recent: object[], runs: object[], plans: object[] }}
  */

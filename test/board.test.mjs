@@ -201,8 +201,11 @@ test('no prompt, spec text, goal body, agent output or note leaves the board', (
     run('A-2', { steps: [step('implement', 'Implement', 'running', 30)], agents: [agent({ output: `${SECRET} output` })] }),
     run('A-3', { stage: 'done' }),
   ])
-  const text = JSON.stringify(board(store, { now: NOW }))
+  const { runs, ...lists } = board(store, { now: NOW })
+  const text = JSON.stringify(lists)
   assert.ok(!text.includes(SECRET), text)
+  for (const s of ['goal body', 'note', 'spec text', 'prompt', 'agent output' /* of a running agent: `output` */]) assert.ok(!JSON.stringify(runs.filter((r) => r.id !== 'A-1')).includes(`${SECRET} ${s}`), s)
+  assert.match(runs.find((r) => r.id === 'A-1').wait.detail, /agent output/) // the local page says why a run is blocked
   assert.ok(!text.includes('prompt'))
 })
 
@@ -275,12 +278,12 @@ test('the five waiting shapes: each says answer or yes and carries its copy mess
   assert.equal(by['A-old-ship'].wait.kind, 'yes')
   assert.equal(by['A-old-ship'].wait.message, 'Ardhan, show me the preview of PROJ-112 (A-old-ship, MR !67).') // no PreparedAt: show it first
   assert.deepEqual([by['A-booking-app-review-64'].column, by['A-booking-app-review-64'].wait.message], ['approve', 'Ardhan, yes post the review of !64 (A-booking-app-review-64).'])
-  assert.deepEqual([by['A-blocked'].column, by['A-blocked'].wait.kind, by['A-blocked'].wait.ask], ['answer', 'answer', 'Blocked: repair_limit'])
+  assert.deepEqual([by['A-blocked'].column, by['A-blocked'].wait.kind, by['A-blocked'].wait.ask], ['answer', 'answer', 'Blocked: the repairs did not fix it'])
   assert.equal(by['A-blocked'].wait.message, 'Ardhan, my decision for Work (A-blocked):\n') // no trailing number in the id: plain Work
   const a = by['A-asks'].wait
   assert.deepEqual([by['A-asks'].column, a.kind, a.ask, a.questions], ['answer', 'answer', 'Answer 2 questions', ['Which tenant owns the report?', 'Keep the old route?']])
   assert.equal(a.message, 'Ardhan, my answers for Work (A-asks):\n1. \n2. ')
-  assert.ok(!JSON.stringify(by['A-blocked']).includes(SECRET))
+  assert.ok(!JSON.stringify({ ...by['A-blocked'], wait: { ...by['A-blocked'].wait, detail: '' } }).includes(SECRET)) // the detail of a block is shown, nothing else
 })
 
 test('a spec with no questions offers to show it; a paused run offers to resume; a resolve run has no one-message yes', () => {
@@ -405,10 +408,10 @@ test('rounds: lane chips from the history item prefixes, matched on round; steps
     steps: [st('review', 2, 'done'), st('review', 1, 'done'), st('cross-check', 1, 'done'), st('review-ui', 1, 'done'), st('repair', 2, 'done'), st('cross-check', 2, 'running')],
     history: [{ round: 1, items: ['cross:src/a.js:profile can clip', 'ac:AC2', 'ui:src/b.vue:x', 'test:AC3:1'] }, { round: 2, items: [] }],
   })
-  const [r1, r2] = byId(board(storeWith([r]), { now: NOW }))['A-r'].rounds
+  const [r1, r2] = byId(board(storeWith([r]), { now: NOW }))['A-r'].timeline.filter((c) => c.round)
   assert.deepEqual(r1.chips.map((c) => [c.lane, c.state, c.open, c.repaired]), [['code', 'pass', 0, undefined], ['cross', 'fail', 1, true], ['ui', 'fail', 1, true]])
   assert.deepEqual(r1.criteria, { total: 3, met: 1, open: ['AC2', 'AC3'] }) // AC3 failed its real test: not met, though the reviewer passed it
-  assert.deepEqual(r2.chips.map((c) => [c.lane, c.state, c.open]), [['code', 'pass', 0], ['cross', 'running', 0]])
+  assert.deepEqual(r2.chips.map((c) => [c.lane, c.state, c.open]), [['code', 'pass', 0], ['cross', 'fail', 0]]) // the run is ready: a cross-check still "running" was cut off
   assert.deepEqual(r2.criteria, { total: 3, met: 3, open: [] })
   assert.equal(byId(board(storeWith([r]), { now: NOW }))['A-r'].repairs, 1)
 })
@@ -466,13 +469,13 @@ test('a reader that throws costs the panel, not the board', () => {
   assert.ok(!('images' in by['A-s']))
 })
 
-test('runs[] carries steps, files, tasks, a live line without a command, criteria text, and no spec text', () => {
+test('runs[] carries a timeline, files, tasks, a live line without a command, criteria text, and no spec text', () => {
   const store = storeWith([
     run('A-1', { repo: REPO, steps: [step('implement', 'Implement', 'running', 30, undefined, { round: 1 })], agents: [agent({ activity: 'Bash curl -H "Authorization: ***" https://x.test', startedAt: NOW - 29 * S })],
       files: { 'src/a.js': { lines: 10 }, 'src/b.js': { lines: 3 } }, tasks: [{ id: 'T1', title: 'Board', state: 'running' }], criteria: [{ id: 'AC1', text: 'Report lists open items' }] }),
   ])
   const [r] = board(store, { now: NOW }).runs
-  assert.deepEqual(r.steps.map((s) => [s.key, s.state, s.round]), [['implement', 'running', 1]])
+  assert.deepEqual(r.timeline.map((c) => [c.title, c.state, c.events.map((e) => e.label)]), [['Plan', 'waiting', []], ['Build', 'running', ['T1 · Board']]])
   assert.deepEqual(r.files, [{ path: 'src/a.js', lines: 10 }, { path: 'src/b.js', lines: 3 }])
   assert.deepEqual(r.tasks, [{ id: 'T1', state: 'running', title: 'Board' }])
   assert.equal(r.column, 'build')
@@ -501,10 +504,10 @@ const crit = (n, over = {}) => Array.from({ length: n }, (_, i) => ({ id: `AC${i
 const stp = (key, round, state) => ({ key, label: key, round, state, startedAt: NOW - 100 * S, endedAt: NOW - 90 * S })
 const critOf = (r) => byId(board(storeWith([r]), { now: NOW }))[r.id].criteria
 
-test('criteria: all todo from plan time, before any code review; text cut to 300; no round', () => {
-  const long = 'x'.repeat(500)
+test('criteria: all todo from plan time, before any code review; long text cut; no round', () => {
+  const long = 'x'.repeat(900)
   const c = critOf(run('A-c', { repo: REPO, stage: 'implement', criteria: [{ id: 'AC1', text: long, status: 'pending' }, { id: 'AC2', text: 'two', status: 'done' }, { id: 'AC3' }] }))
-  assert.deepEqual(c.map((x) => [x.id, x.state, x.text.length, 'round' in x]), [['AC1', 'todo', 300, false], ['AC2', 'todo', 3, false], ['AC3', 'todo', 0, false]]) // a status before review is not shown
+  assert.deepEqual(c.map((x) => [x.id, x.state, x.text.length, 'round' in x]), [['AC1', 'todo', 600, false], ['AC2', 'todo', 3, false], ['AC3', 'todo', 0, false]]) // a status before review is not shown
   assert.deepEqual(critOf(run('A-p', { repo: REPO, stage: 'plan', criteria: crit(2) })).map((x) => x.state), ['todo', 'todo'])
   const rev = run('A-r1', { repo: REPO, stage: 'review', round: 1, criteria: crit(2), steps: [stp('review', 1, 'running')] }) // the code review has not answered yet
   assert.deepEqual(critOf(rev).map((x) => [x.state, 'round' in x]), [['todo', false], ['todo', false]])
@@ -559,11 +562,11 @@ test('rounds: every chip shows its own answer as soon as its step is done, red w
   const r = run('A-t', { repo: REPO, stage: 'review', round: 1, criteria: crit(2), steps: [
     { ...stp('review', 1, 'done'), open: 2 }, { ...stp('cross-check', 1, 'done'), open: 0 }, stp('review-ui', 1, 'running'),
     { ...stp('tester', 1, 'done'), fails: ['AC1', 'AC2'], open: 2 }, { ...stp('review-ux', 1, 'failed'), open: 5 }] })
-  const chips = byId(board(storeWith([r]), { now: NOW }))['A-t'].rounds[0].chips
+  const chips = byId(board(storeWith([r]), { now: NOW }))['A-t'].timeline.find((c) => c.round).chips
   assert.deepEqual(chips.map((c) => [c.lane, c.state, c.open]), [['code', 'fail', 2], ['cross', 'pass', 0], ['ui', 'running', 0], ['ux', 'fail', 0], ['test', 'fail', 2]]) // a failed step's marks never count
   // an older step with no marks stays as before: green until the round's items say otherwise
   const old = run('A-t2', { repo: REPO, stage: 'review', round: 1, steps: [stp('review', 1, 'done')] })
-  assert.equal(byId(board(storeWith([old]), { now: NOW }))['A-t2'].rounds[0].chips[0].state, 'pass')
+  assert.equal(byId(board(storeWith([old]), { now: NOW }))['A-t2'].timeline.find((c) => c.round).chips[0].state, 'pass')
 })
 
 test('criteria: at ready, ship and done the state comes from criteria[].status', () => {
@@ -595,7 +598,7 @@ test('ardhan board --json has criteria text nowhere: only the three lists', asyn
 
 test('chips: a step in an unknown state is waiting, a failed step is fail', () => {
   const r = run('A-ch', { repo: REPO, stage: 'review', round: 1, steps: [stp('review', 1, 'done'), stp('tester', 1, 'pending'), stp('review-security', 1, 'failed'), stp('review-ui', 1, 'skipped'), stp('cross-check', 1, 'running')] })
-  const [r1] = byId(board(storeWith([r]), { now: NOW }))['A-ch'].rounds
+  const [r1] = byId(board(storeWith([r]), { now: NOW }))['A-ch'].timeline.filter((c) => c.round)
   assert.deepEqual(r1.chips.map((c) => [c.lane, c.state]), [['code', 'pass'], ['cross', 'running'], ['sec', 'fail'], ['ui', 'skipped'], ['test', 'waiting']])
 })
 
@@ -649,6 +652,7 @@ test('safeActivity: a file tool keeps its worktree-relative path, a shell its pr
     ['Edit', 'Edit'],
     ['Bash curl -H "Authorization: Bearer abc123" https://x', 'Bash curl'],
     ['Bash cd web && rtk git diff abc -- x | tail', 'Bash git diff'],
+    ['Bash for f in *.sql; do cat $f; done', 'Bash'], // a word of the shell is no program
     ['terminal npm run-script build', 'terminal npm run-script'],
     ['Bash git commit -m "pw=hunter2"', 'Bash git commit'],
     ['Bash git a-very-long-subcommand-name-here x', 'Bash git'], // not a known git subcommand: dropped
@@ -719,7 +723,7 @@ test('usage: totals, model strip and stages in flow order come from the agents\'
   assert.deepEqual(usage.stages.map((s) => [s.name, s.new, s.cached]), [['Build', 5000, 500], ['Review', 800, 500], ['Retro', 10, 500]])
   assert.deepEqual(usage.stages[1].models, [{ id: 'claude/claude-opus-4-8', name: 'Opus 4.8', color: 'opus', new: 800, cached: 500, all: 1300 }])
   assert.deepEqual([usage.stages[1].all, usage.rate], [1300, 400]) // the page does no token arithmetic: all and the run's rate come from here
-  assert.deepEqual(usage.stages[1].agents, [{ role: 'reviewer', task: null, model: 'Opus 4.8', effort: 'high', new: 800, cached: 500, all: 1300, status: 'running', rate: 400 }]) // 800 new tokens in 2 minutes
+  assert.deepEqual(usage.stages[1].agents, [{ role: 'reviewer', task: null, model: 'Opus 4.8', color: 'opus', effort: 'high', new: 800, cached: 500, all: 1300, status: 'running', rate: 400 }]) // 800 new tokens in 2 minutes
   assert.deepEqual(usage.stages[0].agents.map((a) => [a.status, a.rate]), [['done', null]]) // a finished agent has no rate
 })
 

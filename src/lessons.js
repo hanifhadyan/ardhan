@@ -133,7 +133,7 @@ export function factsOf(run) {
       if (e.results) { // this round checked the code: an item that is gone now was fixed
         for (const [fp, first] of open) if (!e.items?.includes(fp)) { facts.push(`repair${who}: "${one(first.text, 160)}" appeared in round ${first.round} and was fixed in round ${e.round}`); open.delete(fp) }
       }
-      ;(e.items ?? []).forEach((fp, i) => { if (!open.has(fp) && !/^(scope|agent):/.test(fp)) open.set(fp, { round: e.round, text: e.texts?.[i] || fp }) }) // scope and stalled rounds have their own fact
+      ;(e.items ?? []).forEach((fp, i) => { if (!open.has(fp) && !/^(scope|agent):/.test(fp)) open.set(fp, { round: e.round, text: e.texts?.[i]?.slice(0, 200) || fp }) }) // scope and stalled rounds have their own fact
       if (e.noop) facts.push(`no-op repair round ${e.round}${who}: the agent changed nothing and said "${one(e.said, 250)}"`)
       if (e.stalled) facts.push(`an agent stalled (no output for a long time) in round ${e.round}${who}`)
       if (e.timeout) facts.push(`an agent ran past its time limit in round ${e.round}${who}`)

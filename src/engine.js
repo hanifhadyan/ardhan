@@ -2459,7 +2459,7 @@ export class Engine {
       this.updateUnit(runId, key, (x) => {
         x.counts = counts
         x.pendingItems = items
-        x.history.push({ round, results: [...res, ...(fullRun ?? [])].map(({ output, fullOutput, brief, failures, failureFiles, ...r }) => ({ ...r, failed: failures?.length })), items: fps, ...(handed.length && { handed }), texts: items.map((i) => i.text.split('\n')[0].slice(0, 200)), review: review?.structured?.summary, cross: cross?.structured?.summary,
+        x.history.push({ round, results: [...res, ...(fullRun ?? [])].map(({ output, fullOutput, brief, failures, failureFiles, ...r }) => ({ ...r, failed: failures?.length })), items: fps, ...(handed.length && { handed }), texts: items.map((i) => { const t = i.text.split('\n')[0]; return t.length > 600 ? `${t.slice(0, 599)}…` : t }), review: review?.structured?.summary, cross: cross?.structured?.summary,
           findings: [...(review?.structured?.findings ?? []), ...(cross?.ok ? cross.structured?.findings ?? [] : []), ...specFindings].map((f) => ({ severity: f.severity, title: f.title, file: f.file })) })
       })
       if (!items.length) {
