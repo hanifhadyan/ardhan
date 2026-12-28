@@ -462,6 +462,9 @@ export function mergeTodos(prev = [], input) {
 /** The spec item a todo is about, from its text or its id: `AC1`, a real-test case `AC1#2`, a task's Done-when line `T1.2`; undefined for any other step. */
 export const todoItem = (t) => /\b(?:AC\d+(?:#\d+)?|T\d+\.\d+)(?![\w#.]*\d)/i.exec(`${t?.content ?? ''} ${t?.id ?? ''}`)?.[0].toUpperCase()
 
+/** Why a run is paused, in words. `until`: the reset time of a usage limit, as the view writes it. */
+export const pauseText = (run, until = '') => ({ remote_diverged: run.paused?.detail, interrupted: 'its engine ended without a result (a crash or a restart)', user: 'paused by you' })[run.paused?.reason] ?? `${run.paused?.provider} usage limit${until}`
+
 /**
  * What a human does about a `remote_diverged` pause, in the words every view shares. A pause for a rewound adopted branch
  * (`paused.rewound`) says to drop the commits or push them; any other says to merge or rebase. `where`: how the worktree

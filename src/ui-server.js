@@ -1,11 +1,13 @@
 // `ardhan ui`: every run as an animated office on a local web page. GET / (ui/index.html) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path),
-// GET /proof/<run>/<file> (a run's proof images and its report page), and these writes: POST /api/roles sets which model a role uses; /api/ask, /api/yes and /api/passkey are the user's signed yes to a spec or a ship. Binds 127.0.0.1 only and checks Host,
-// so a web page on another origin cannot read it through DNS rebinding. Answers and stop stay in the chat.
+// GET /proof/<run>/<file> (a run's proof images and its report page), and these writes: POST /api/roles sets which model a role uses; /api/ask, /api/yes and /api/passkey are the user's signed yes to a spec,
+// a ship or a resume; /api/stop pauses or cancels a run. Binds 127.0.0.1 only and checks Host,
+// so a web page on another origin cannot read it through DNS rebinding. Answers stay in the chat.
 import { alive } from './proc.js'
 import { createServer } from 'node:http'
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
 import { board, decisionOf } from './board.js'
+import { engineGone } from './queue.js'
 import { makeAsks, offerPasskey, passkeyId } from './passkey.js'
 import { IMAGES, SCRIPT_SHA256, proofDir } from './proof-report.js'
 import { loadReview } from './review.js'
@@ -131,7 +133,7 @@ function saveRolesRequest(body, json) {
  */
 async function yesRequest(path, body, { store, asks, act, origin }, json) {
   const home = hostHome()
-  const offered = (d) => { const now = decisionOf(store.get(String(d?.run))); return now && now.action === d.action && now.sha === d.sha ? now : null }
+  const offered = (d) => { const r = store.get(String(d?.run)); const now = decisionOf(r, Boolean(r) && engineGone(r)); return now && now.action === d.action && now.sha === d.sha ? now : null }
   const gone = () => json(409, { error: 'This changed since you read it, so nothing was done. Read it again.' })
   if (path === '/api/passkey') {
     try { return json(200, { code: offerPasskey(home, body) }) } catch { return json(400, { error: 'This key cannot be used.' }) }
@@ -150,10 +152,18 @@ async function yesRequest(path, body, { store, asks, act, origin }, json) {
 }
 const YES_PATHS = new Set(['/api/ask', '/api/yes', '/api/passkey'])
 
+/** POST /api/stop `{ run, action: 'pause'|'cancel' }`. No signature: it only ends work, its worktree is kept, and any program of the user can run `ardhan stop`. */
+async function stopRequest(body, { store, act }, json) {
+  const run = typeof body.run === 'string' && store.get(body.run)?.id
+  if (!run || !['pause', 'cancel'].includes(body.action)) return json(400, { error: 'bad request' })
+  const { ok, text } = await act({ action: body.action, run })
+  return json(ok ? 200 : 409, ok ? { text } : { error: text })
+}
+
 /**
- * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown>, usage?: (provider: string) => Promise<object|undefined>, act?: (decision: { action: string, run: string, sha: string }) => Promise<{ ok: boolean, text: string }> }} o  port 0 picks a free one;
+ * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown>, usage?: (provider: string) => Promise<object|undefined>, act?: (decision: { action: string, run: string, sha?: string }) => Promise<{ ok: boolean, text: string }> }} o  port 0 picks a free one;
  *   `usage` (host.js quotaUsage) gives a plan's quota for the settings; without it the last reading of 15 minutes counts;
- *   `act` carries out a decision the user signed; without it the page cannot approve or ship;
+ *   `act` carries out a decision the user signed, or a stop; without it the page cannot approve, ship, resume or stop;
  *   `settle` (the engine's settleWaitingRuns) starts on /api/board, fire and forget: one at a time per server, a rejection is
  *   ignored, and the response never waits for it (the next poll shows what it settled)
  * @returns {Promise<import('node:http').Server>} listening; rejects with the listen error (EADDRINUSE when taken)
@@ -177,8 +187,8 @@ export function startUi({ store, port = 7311, settle, usage = async (provider) =
     const json = (code, value, extra) => send(code, 'application/json; charset=utf-8', JSON.stringify(value), extra)
     const { port: bound } = server.address()
     if (req.headers.host !== `127.0.0.1:${bound}` && req.headers.host !== `localhost:${bound}`) return text(403, 'Forbidden host\n')
-    if (req.method === 'POST' && (req.url === '/api/roles' || (act && YES_PATHS.has(req.url)))) {
-      return void ownBody(req, json).then((body) => body && (req.url === '/api/roles' ? saveRolesRequest(body, json) : yesRequest(req.url, body, { store, asks, act, origin: `http://localhost:${bound}` }, json)))
+    if (req.method === 'POST' && (req.url === '/api/roles' || (act && (req.url === '/api/stop' || YES_PATHS.has(req.url))))) {
+      return void ownBody(req, json).then((body) => body && (req.url === '/api/roles' ? saveRolesRequest(body, json) : req.url === '/api/stop' ? stopRequest(body, { store, act }, json) : yesRequest(req.url, body, { store, asks, act, origin: `http://localhost:${bound}` }, json)))
         .catch(() => json(500, { error: 'Something went wrong in Ardhan. Check the run before you try again.' }))
     }
     if (req.method !== 'GET') return text(405, 'Method not allowed\n', { allow: 'GET' })

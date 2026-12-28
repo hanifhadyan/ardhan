@@ -1,6 +1,6 @@
 // `ardhan follow`: one short line per thing that happens in a run, for a chat that watches a background run (Hermes
 // heartbeat, Claude Code Monitor). Pure diffing of two run records; the loop in bin/ardhan.mjs reads the store.
-import { upcomingSteps, divergedAdvice } from './store.js'
+import { upcomingSteps, divergedAdvice, pauseText } from './store.js'
 import { auditHeadline, auditLines, AUDIT_NEXT, AUDIT_RESTART } from './audit.js'
 import { join } from 'node:path'
 import { proofDir } from './proof-report.js'
@@ -176,7 +176,7 @@ export function followLines(prev, run, { now = Date.now(), seen = SEEN, alive: i
       if (run.learn) out.push(...run.learn.split('\n')) // learn-your-project's "New in <repo>" block, no timestamps
     }
     else if (run.stage === 'paused' && run.paused?.reason === 'remote_diverged') out.push(`[${t}] ⏸ PAUSED: ${run.paused.detail} · You: ${divergedAdvice(run)}.`)
-    else if (run.stage === 'paused') out.push(`[${t}] ⏸ PAUSED: ${run.paused?.provider} usage limit${run.paused?.resetAt ? ` until ${clockDay(run.paused.resetAt, now)}` : ''} · You: ${run.queue ? 'nothing, it goes on by itself' : 'resume'} after the reset.`)
+    else if (run.stage === 'paused') out.push(`[${t}] ⏸ PAUSED: ${pauseText(run, run.paused?.resetAt ? ` until ${clockDay(run.paused.resetAt, now)}` : '')} · You: ${['user', 'interrupted'].includes(run.paused?.reason) ? 'resume it when you want' : `${run.queue ? 'nothing, it goes on by itself' : 'resume'} after the reset`}.`)
     else if (run.stage === 'blocked') out.push(`[${t}] ⛔ BLOCKED (${run.blocked?.reason}): ${String(run.blocked?.detail ?? '').slice(0, 300)} · You: ${run.kind === 'audit' ? AUDIT_RESTART : run.kind === 'review' ? restartHint(run) : run.kind === 'resolve' ? 'decide, then run ardhan resolve again' : 'resume it yourself with a note when the approved spec, the user\'s earlier words or a setup fix already settle it; ask the user only for a real choice'}.`)
     else if (waitsOnMainChat(run)) {
       out.push(`[${t}] ⏳ WAITING ON MAIN CHAT · ${mainChatSteps(run, { page: testerProofPage(run) })}`)

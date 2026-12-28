@@ -268,6 +268,51 @@ test('ardhan queue: starts an approved run at once, holds one of the same repo, 
   } finally { delete process.env.FAKE_LIMIT }
 })
 
+test('ardhan stop --pause: the engine and its agent end, the run stays open and resume finishes it; stop cancels; a dead engine resumes without a stop first', async () => {
+  const repo = await makeRepo()
+  const bin = mkdtempSync(join(tmpdir(), 'ardhan-bin-'))
+  const fake = fakeClaude(bin)
+  const slow = join(bin, 'slow')
+  writeFileSync(fake, readFileSync(fake, 'utf8').replace("const role = process.env.ARDHAN_ROLE\n", `const role = process.env.ARDHAN_ROLE\n  if (fs.existsSync(${JSON.stringify(slow)})) { fs.writeFileSync(${JSON.stringify(slow)}, String(process.pid)); setInterval(() => {}, 1000); return }\n`))
+  home({ host: 'claude-code', exe: { claude: fake }, catalog: { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'], codex: [] } })
+  const store = new Store()
+  const until = async (what, ok) => { for (let i = 0; i < 300; i++) { const v = ok(); if (v) return v; await new Promise((r) => setTimeout(r, 100)) } throw new Error(`waited for ${what}`) }
+  const gone = (pid) => { try { process.kill(pid, 0); return false } catch { return true } }
+  const start = async () => {
+    const { run: id, sha256 } = JSON.parse((await cli(['plan', '--repo', repo, '--skip-plan', '--json', 'set a to 3'])).text)
+    await cli(['approve', id, '--sha', sha256])
+    await assert.rejects(cli(['stop', id, '--pause']), /nothing to pause/)
+    writeFileSync(slow, '')
+    await cli(['start', id])
+    return [id, await until('the agent', () => Number(readFileSync(slow, 'utf8')))]
+  }
+  const ended = (id) => until(`${id} to end`, () => store.get(id).executor.endedAt && !existsSync(lockPath(id)) && store.get(id))
+  const [one, agent] = await start()
+  store.update(one, (x) => { x.queue = { at: 1 } })
+  assert.match((await cli(['stop', one, '--pause'])).text, /^Paused .*ardhan resume/)
+  const paused = store.get(one)
+  assert.deepEqual([paused.stage, paused.paused.reason, paused.queue, paused.blocked, paused.corrections], ['paused', 'user', undefined, undefined, undefined])
+  assert.ok(gone(agent), 'its agent ended too')
+  assert.ok(!paused.steps.some((s) => s.state === 'running') && !paused.agents.some((a) => a.status === 'running'))
+  assert.match((await cli(['status', one])).text, /You: resume it when you want/)
+  rmSync(slow)
+  await ended(one)
+  await cli(['resume', one])
+  assert.equal((await ended(one)).stage, 'ready')
+  const [two] = await start()
+  await cli(['stop', two])
+  await until('the stop', () => store.get(two).stage === 'cancelled')
+  rmSync(slow)
+  // the machine went down: the record still says it works
+  const [three, agent3] = await start()
+  process.kill(store.get(three).executor.pid, 'SIGKILL')
+  process.kill(agent3, 'SIGKILL')
+  rmSync(slow)
+  await until('the dead engine', () => gone(store.get(three).executor.pid))
+  await cli(['resume', three])
+  assert.equal((await ended(three)).stage, 'ready')
+})
+
 test('a READY run resumes only after commits were added to it; the resume checks and reviews them and ends READY again', async () => {
   const repo = await makeRepo()
   const bin = mkdtempSync(join(tmpdir(), 'ardhan-bin-'))

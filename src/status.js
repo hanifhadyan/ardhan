@@ -129,6 +129,7 @@ function youLine(run, now) {
   if (run.stage === 'cancelled' && run.blocked?.reason === 'plan_failed') return 'You: start it again (it has no plan to resume)'
   if (run.stage === 'blocked' || run.stage === 'cancelled') return run.kind === 'review' ? `You: ${restartHint(run)}` : 'You: decide on the block'
   if (run.stage === 'paused' && run.paused?.reason === 'remote_diverged') return `You: ${divergedAdvice(run)}`
+  if (run.stage === 'paused' && ['user', 'interrupted'].includes(run.paused?.reason)) return 'You: resume it when you want it to go on'
   if (run.stage === 'paused') return `You: resume after ${run.paused?.resetAt ? clockDay(run.paused.resetAt, now) : 'the usage limit resets'}`
   return 'You: nothing'
 }

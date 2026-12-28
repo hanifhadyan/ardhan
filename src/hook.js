@@ -273,7 +273,7 @@ export function guardedCommand(payload) {
 }
 
 // How the CLI's parseArgs reads words (it uses these two as well): which flags take the next word as their value
-export const BOOL_FLAGS = new Set(['json', 'foreground', 'skip-plan', 'help', 'clear', 'dry-run', 'uninstall', 'no-auto', 'replace', 'no-reviewer'])
+export const BOOL_FLAGS = new Set(['json', 'foreground', 'skip-plan', 'help', 'clear', 'dry-run', 'uninstall', 'no-auto', 'replace', 'no-reviewer', 'pause'])
 export const takesValue = (word) => word.startsWith('--') && !word.includes('=') && !BOOL_FLAGS.has(word.slice(2))
 /** Where the first positional is (no flag, no flag's value): after `ardhan` the subcommand, after that the run id. */
 function commandAt(words) {

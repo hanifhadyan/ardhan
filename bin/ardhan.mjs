@@ -22,7 +22,7 @@
 //   ardhan queue on | off                               the Windows background task that moves the queue every minute (`queue tick` is one step)
 //   ardhan resume RUN [--note TEXT]                     go on with a paused, blocked or stopped run; a ready run needs --note
 //                                                       or commits added after it was verified (so does a done run with an open MR)
-//   ardhan stop RUN                                     stop a run (its worktree is kept; a done run stays done)
+//   ardhan stop RUN [--pause]                           stop a run (its worktree is kept; a done run stays done). --pause: a working run stays open and resume goes on with it
 //   ardhan follow [RUN] [--every SEC]                   one line per event until the run ends (for a chat monitor)
 //   ardhan ship-preview RUN | ship RUN --head SHA [--reviewer LOGIN | --no-reviewer]   MR preview (full description, reviewer), then write it, add the reviewer and mark the MR ready after the user's yes (also for a done run whose MR is still open)
 //   ardhan proof-preview RUN --file F --note TEXT       show a real-test proof file (path, sha256, head, note) before it is attached
@@ -54,12 +54,12 @@ import { openSync, mkdirSync, readFileSync, writeFileSync, realpathSync, readdir
 import { dirname, join, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { makeHost, hostHome, loadConfig, detectHost } from '../src/host.js'
-import { newRun, nameBaseOf, summary, parseCriteria, specSections, ardhanHome, divergedAdvice, checkSpec, realTestCases, atomicWrite } from '../src/store.js'
+import { newRun, nameBaseOf, summary, parseCriteria, specSections, ardhanHome, divergedAdvice, pauseText, checkSpec, realTestCases, atomicWrite } from '../src/store.js'
 import { freshAttempts, sha256, WAITS_ON_MAIN_CHAT } from '../src/engine.js'
 import { confirmPasskey } from '../src/passkey.js'
-import { canQueue, isQueued, queuePlan, queueTask } from '../src/queue.js'
+import { canQueue, engineAlive, engineGone, isQueued, pauseRecord, queuePlan, queueTask } from '../src/queue.js'
 import { toplevel, head } from '../src/repo.js'
-import { alive, git, NO_GIT_SELECTORS } from '../src/proc.js'
+import { alive, endTree, git, NO_GIT_SELECTORS } from '../src/proc.js'
 import { takeLock, releaseLock, lockPath, lockRun } from '../src/lock.js'
 import { forgeOf, repoForge, parseMrRef, projectOf, sameProject, postReview, listMyOpenMrs, localOnlyWarning, reviewerLine, descriptionLine, proofWarning } from '../src/forge.js'
 import { draftMarkdown, headline, loadReview, reviewPreviewText } from '../src/review.js'
@@ -112,8 +112,7 @@ export function statusText(r) {
   if (r.blocked) lines.push(`stopped: ${r.blocked.reason} — ${String(r.blocked.detail ?? '').slice(0, 500)}`)
   if (r.blocked?.state) lines.push(r.blocked.state)
   if (r.paused?.reason === 'remote_diverged') lines.push(`paused: ${r.paused.detail} — ${divergedAdvice(r)}`)
-  else if (r.paused?.reason === 'interrupted') lines.push(`paused: ${r.paused.detail}`)
-  else if (r.paused) lines.push(`paused: ${r.paused.provider} usage limit${r.paused.resetAt ? ` until ${new Date(r.paused.resetAt).toISOString().slice(0, 16)}Z` : ''}`)
+  else if (r.paused) lines.push(`paused: ${pauseText(r, r.paused.resetAt ? ` until ${new Date(r.paused.resetAt).toISOString().slice(0, 16)}Z` : '')}`)
   if (r.mr?.url) lines.push(`MR: ${r.mr.url}`)
   if (r.kind === 'audit' && r.stage === 'done') lines.push(...auditLines(r.audit), `Next: ${AUDIT_NEXT}`)
   if (r.review) lines.push(`review: ${headline(r.review)}${r.review.posted ? ' (posted)' : ''}`)
@@ -326,18 +325,22 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
   }
   /** `ardhan start|resume RUN`: the spec must be approved; one executor at a time (the run's lock). Returns the exit code. */
   const startOrResume = async (cmd, id, say = out) => {
-    const r = runOf(id, { implement: true })
+    let r = runOf(id, { implement: true })
     if (r.kind === 'audit') notForAgents()
     // a paused audit goes on from the start; every other resume of one, and a note, is refused
     const audit = r.kind === 'audit' && cmd === 'resume' && r.stage === 'paused' && !a.flags.note
     if (!audit) h.engine.notAReview(r, a.flags.note ? 'add a note to' : cmd)
     if (!audit && (!r.approval || r.approval.sha256 !== r.spec?.sha256)) throw new Error('the spec is not approved (or changed since): approve it first')
-    if (alive(r.executor?.pid) && !r.executor.endedAt && r.executor.pid !== process.pid) throw new Error(`run ${r.id} is already running (pid ${r.executor.pid})`) // a run from before the lock existed
+    if (engineAlive(r) && r.executor.pid !== process.pid) throw new Error(`run ${r.id} is already running (pid ${r.executor.pid})`) // a run from before the lock existed
     const lock = takeLock(r.id) // before anything changes: a second start/resume must not touch a running run
     let undo // what a resume took off the record (the wait on the main chat, the preview...): put back when the background launch fails
     try {
       if (cmd === 'start' && r.history.length) throw new Error(`run ${r.id} already started: use ardhan resume ${r.id}`)
       if (cmd === 'start' && h.store.get(r.id).stage === 'cancelled') throw new Error(`run ${r.id} was stopped: it does not start (ardhan resume ${r.id} goes on with it)`) // a stop beats a start that raced it
+      if (cmd === 'resume' && engineGone(r)) { // the record still says it works: a crash or a restart ended the engine
+        h.store.update(r.id, (x) => pauseRecord(x, 'interrupted'))
+        r = h.store.get(r.id)
+      }
       if (cmd === 'resume') {
         // A waiting run (ready, ship, or held for the main chat's real test) resumes with a note, or when its branch got commits after it was
         // verified: it checks and reviews them. A done run resumes only when its MR is still open and its branch moved.
@@ -387,9 +390,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       for (const r of plan.drop) h.store.update(r.id, (x) => { delete x.queue })
       for (const r of plan.interrupted) {
         h.store.update(r.id, (x) => {
-          x.stage = 'paused'; x.stageAt = Date.now(); x.outcome = 'PAUSED'
-          x.paused = { reason: 'interrupted', detail: 'its engine ended without a result (a crash or a restart)', at: Date.now() }
-          x.executor.endedAt = Date.now()
+          pauseRecord(x, 'interrupted')
           x.queue.restarts = (x.queue.restarts ?? 0) + 1
         })
       }
@@ -626,7 +627,8 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       const act = async ({ action, run, sha }) => {
         const quote = ['--quote', 'Dashboard: confirmed with Windows Hello']
         const queue = action === 'approve' && await queueTask(h.run, SELF).isOn()
-        let r = action === 'approve' ? await cli('approve', run, '--sha', sha, ...quote) : await cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote)
+        let r = action === 'pause' ? await cli('stop', run, '--pause') : action === 'cancel' ? await cli('stop', run) : action === 'resume' ? await cli('resume', run)
+          : action === 'approve' ? await cli('approve', run, '--sha', sha, ...quote) : await cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote)
         if (action === 'approve' && r.code === 0) r = await cli(queue ? 'queue' : 'start', run)
         return { ok: r.code === 0, text: ((r.code !== 0 && r.stderr.trim()) || r.stdout.trim()).slice(-600) }
       }
@@ -668,12 +670,33 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     }
     case 'stop': {
       const r = runOf(rest[0])
-      h.store.update(r.id, (x) => { x.corrections = [...(x.corrections ?? []), { kind: 'stop', stage: x.stage, at: Date.now() }]; delete x.queue }) // the retro of the stopped run learns from it; the queue must not take it for a crash
-      const running = () => { const e = h.store.get(r.id).executor; return alive(e?.pid) && !e.endedAt }
+      const running = () => engineAlive(h.store.get(r.id))
+      const pause = Boolean(a.flags.pause)
+      if (pause && (r.kind || !running())) throw new Error(`run ${r.id} is not working now: there is nothing to pause`)
+      h.store.update(r.id, (x) => {
+        delete x.queue // the queue must not take the stop for a crash
+        if (!pause) x.corrections = [...(x.corrections ?? []), { kind: 'stop', stage: x.stage, at: Date.now() }] // the retro of the stopped run learns from it
+      })
       if (running()) {
-        process.kill(r.executor.pid, 'SIGTERM')
+        // Windows gives a process no signal it could act on: the engine is ended from outside, with the agents it started, and its end is recorded here
+        const fromOutside = process.platform === 'win32'
+        if (fromOutside) await endTree(r.executor.pid)
+        else process.kill(r.executor.pid, 'SIGTERM')
+        if (pause) {
+          for (let i = 0; i < 1200 && running(); i++) await new Promise((res) => setTimeout(res, 50)) // it saves its work first
+          if (running()) throw new Error(`run ${r.id} is still stopping: look again in a minute (ardhan status ${r.id})`)
+          let paused = false
+          h.store.update(r.id, (x) => { if (!x.executor.endedAt || x.stage === 'cancelled') { pauseRecord(x, 'user'); paused = true } })
+          out(paused ? `Paused ${r.id}. Go on with it: ardhan resume ${r.id}` : `Run ${r.id} ended before the pause: it is ${h.store.get(r.id).stage}.`)
+          return 0
+        }
+        if (fromOutside && !r.kind && !h.store.get(r.id).executor.endedAt) {
+          h.store.update(r.id, (x) => pauseRecord(x, 'user')) // ends the open steps and agents
+          await h.engine.stop(r.id, 'cancelled', 'stopped by you')
+          h.store.update(r.id, (x) => { delete x.paused })
+        }
         out(r.kind === 'audit' ? `Stopping audit ${r.id}.` : `Stopping run ${r.id}. Its worktree is kept: ${r.worktree?.path ?? '(none yet)'}`)
-        if (r.kind !== 'audit') return 0
+        if (r.kind !== 'audit' && !(fromOutside && r.kind)) return 0
         // an executor killed before it listens for the signal marks nothing: wait for it, and mark a silent death here
         for (let i = 0; i < 300 && running(); i++) await new Promise((res) => setTimeout(res, 50))
         if (running() || h.store.get(r.id).executor.endedAt) return 0

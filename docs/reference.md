@@ -723,8 +723,13 @@ repo, else as soon as that is so. `ardhan queue` lists the queue. A run started 
 
 `ardhan ui` serves one local page: every unfinished run and the 10 newest finished ones, drawn as a bookstore office with one animal per
 kind of work. A run that waits for you says whether it needs an answer or only a yes, and gives the exact chat message to copy.
-A spec that waits and a prepared ship preview can also be decided on the page (see below). There is no post or stop button: for those,
-copying the message is all it does.
+A spec that waits, a prepared ship preview and a run that stands still can also be decided on the page (see below). There is no button to
+post a review or to answer a question: for those, copying the message is all it does.
+
+**Pause, cancel and resume on the page.** Open a run: "Pause" ends its agent and keeps the run open (`ardhan stop RUN --pause`), "Cancel run"
+ends the run (`ardhan stop RUN`). Both ask once and need no Windows Hello, because they only end work and keep the worktree. "Resume", in what a paused,
+blocked or crashed run waits for, starts work again, so it needs Windows Hello like an approval. It goes on from the last saved step; a run
+that asks for information, or whose branch diverged, is answered in the chat.
 
 **Approve and ship on the page.** "Read and approve" shows the whole spec, "Read and ship" the ship preview; the button under it asks Windows
 Hello (your face, finger or PIN) and then runs the same `ardhan approve` + `ardhan start`, or `ardhan ship`, with all their checks. A click alone is
@@ -780,7 +785,7 @@ ardhan board --json  # the same data as JSON
 ```
 
 The page refreshes every 3 s. The server listens on `127.0.0.1` only, answers `GET /` (also as `/office`, where the page was first) and its five images, `GET /api/board`, `GET /api/settings` and `GET /proof/<run>/<file>`
-and nothing else but these writes, from this page's own origin: `POST /api/roles`, which takes only known roles and models, and `POST /api/ask`, `/api/yes` and `/api/passkey` for the signed yes (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
+and nothing else but these writes, from this page's own origin: `POST /api/roles`, which takes only known roles and models, and `POST /api/ask`, `/api/yes` and `/api/passkey` for the signed yes, and `POST /api/stop` to pause or cancel (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
 `/proof/` serves only images (`.png .jpg .jpeg .gif .webp`) and a run's root `index.html`, from the real
 `<ARDHAN_HOME>/proof/<run>/`; anything else (a `..` or `%2e%2e` segment, an encoded `%2F`, a symlink pointing out or a symlinked run folder, an absolute path, a
 non-image file, a bad run id) is a 404 that does not name the path. A run's `index.html` is a file the tester writes, so it is served with its own

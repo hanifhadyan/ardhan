@@ -9,7 +9,7 @@ import { FILE_TOOLS, shortActivity, shortModel, stepAgent, testerCounts, waitsOn
 import { mrKey, proofWarning, reviewerLine } from './forge.js'
 import { isApproval, isNamedYes } from './approval.js'
 import { tokenSummary } from './usage.js'
-import { realTestCases, todoItem } from './store.js'
+import { pauseText, realTestCases, todoItem } from './store.js'
 import { isQueued } from './queue.js'
 
 const FINISHED = ['done', 'cancelled']
@@ -27,7 +27,7 @@ export function why(r) {
   if (r.stage === 'ready') return r.kind === 'review' ? `Review draft ready${r.review ? `: ${r.review.verdict}` : ''}` : r.kind === 'resolve' ? 'Merge resolved, checks fail' : 'Checks and review passed'
   if (r.stage === 'ship') return 'Ship preview ready'
   if (r.stage === 'blocked') return `Blocked: ${r.blocked?.reason ?? 'unknown'}`
-  return r.paused?.reason === 'remote_diverged' ? 'Remote branch changed' : `${r.paused?.provider ?? 'Provider'} usage limit`
+  return r.paused?.reason === 'remote_diverged' ? 'Remote branch changed' : r.paused?.reason || r.paused?.provider ? pauseText(r).replace(/^./, (c) => (r.paused.provider ? c : c.toUpperCase())) : 'Provider usage limit'
 }
 
 /** The fields every entry has. */
@@ -311,11 +311,14 @@ function mrOf(r) {
 const yesOr = (r, yes, showMe) => (isNamedYes(yes, r.id) && isApproval(yes.replace(new RegExp(`(?<![\\w-])${r.id}(?![\\w-])`, 'g'), '')) ? yes : showMe)
 
 /**
- * What the user can decide on the page for a run: `{ action: 'approve'|'ship', run, sha }`, or null. `sha` names exactly what they read (the
+ * What the user can decide on the page for a run: `{ action: 'approve'|'ship'|'resume', run, sha }`, or null. `gone`: its engine died (queue.js engineGone). `sha` names exactly what they read (the
  * spec's sha256, the preview's id). Ship needs what `ardhan ship` needs: a prepared preview, a reviewer or none by choice, no local path in the proof.
  */
-export function decisionOf(r) {
+export function decisionOf(r, gone = false) {
   if (!r || r.kind || waitsOnMainChat(r)) return null
+  // a block that asks something, and a branch that diverged, need more than a yes
+  const canGoOn = gone || (r.stage === 'paused' && r.paused?.reason !== 'remote_diverged') || (r.stage === 'blocked' && r.blocked?.reason !== 'needs_info')
+  if (canGoOn) return r.approval && r.approval.sha256 === r.spec?.sha256 ? { action: 'resume', run: r.id, sha: r.spec.sha256 } : null
   if (r.stage === 'approve') return r.spec?.sha256 && !r.questions?.length ? { action: 'approve', run: r.id, sha: r.spec.sha256 } : null
   const p = r.shipPreview
   return ['ready', 'ship'].includes(r.stage) && r.shipPreparedAt && p?.id && (p.reviewer || p.noReviewer) && !proofWarning(p, 'mr-section.md') ? { action: 'ship', run: r.id, sha: p.id } : null
@@ -492,7 +495,8 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
     live: stopped ? 'Stopped: its engine is gone' : lines[0].replace(/^▶ NOW\s+/, ''),
     you,
     ...(waiting && { at: r.ready?.at ?? r.paused?.at ?? r.stageAt ?? r.updatedAt, why: why(r), wait: { ...waitOf(r, { name, mr, you, panel }), ...(decisionOf(r) && { decision: decisionOf(r) }) } }),
-    ...(stopped && { at: r.updatedAt, wait: { kind: 'yes', ask: 'Stopped: its engine is gone', questions: [], does: 'Continues the run from its last saved step.', message: `Ardhan, resume ${name} (${r.id}${mr ? `, ${mr.word} ${mr.ref}` : ''}).` } }),
+    ...(stopped && { at: r.updatedAt, wait: { kind: 'yes', ask: 'Stopped: its engine is gone', questions: [], does: 'Continues the run from its last saved step.', message: `Ardhan, resume ${name} (${r.id}${mr ? `, ${mr.word} ${mr.ref}` : ''}).`, ...(decisionOf(r, true) && { decision: decisionOf(r, true) }) } }),
+    can: r.stage === 'done' ? [] : [...(!r.kind && !waiting && !stopped && r.executor?.pid && !r.executor.endedAt ? ['pause'] : []), 'cancel'], // what the page can stop
     rounds,
     criteria: criteriaOf(r),
     steps: (r.steps ?? []).slice(-MAX_STEPS).map((s) => ({ key: s.key, label: s.label, state: s.state, ...(s.round && { round: s.round }), ...(s.task && { task: s.task }), startedAt: s.startedAt ?? null, endedAt: s.endedAt ?? null })),
