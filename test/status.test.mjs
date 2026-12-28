@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { clockDay } from '../src/follow.js'
 import { statusView } from '../src/status.js'
 import { statusText } from '../bin/ardhan.mjs'
 import { proofDir } from '../src/proof-report.js'
@@ -168,7 +169,9 @@ test('BLOCKED and PAUSED: the reason, and what the human does', () => {
   const resetAt = NOW + 3_600_000
   const paused = statusView(base({ stage: 'paused', paused: { provider: 'claude', resetAt } }), { now: NOW })
   assert.equal(paused[0], '⏸ PAUSED')
-  assert.equal(paused.at(-1), `You: resume after ${clock(resetAt)}`)
+  assert.equal(paused.at(-1), `You: resume after ${clockDay(resetAt, NOW)}`)
+  const noon = new Date(2026, 11, 24, 12).getTime()
+  assert.deepEqual([clockDay(noon + 6 * 3_600_000, noon), clockDay(noon + 78 * 3_600_000, noon)], ['18:00', 'Sun Dec 27 18:00'])
   assert.equal(statusView(base({ stage: 'paused', paused: { provider: 'claude' } }), { now: NOW }).at(-1), 'You: resume after the usage limit resets')
 })
 

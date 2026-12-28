@@ -334,7 +334,7 @@ test('ship keeps the main worktree and its Orca tabs; it removes the task worktr
   assert.equal(run.worktree.removed, undefined)
   for (const x of run.tasks) { assert.equal(x.worktree.removed, true); assert.ok(!existsSync(x.worktree.path)) }
   const after = (await git(real, t.dir, ['worktree', 'list'])).stdout
-  assert.ok(after.includes(run.worktree.path) && !/-t\d/.test(after), after)
+  assert.ok(after.includes(run.worktree.path) && !run.tasks.some((x) => after.includes(x.worktree.path)), after)
 })
 
 test('ship still removes the task worktrees when Orca fails to close their tabs; a run without tasks calls no Orca', async () => {

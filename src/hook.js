@@ -241,7 +241,7 @@ function guardedIn(command, depth = 0, cmds = shellCommands(command)) {
 
 /**
  * A command that only prints, reads or records data and never runs its arguments: `echo`, `printf`, `cat`, `grep` and
- * similar, and git subcommands that do not run code (no `git -c`, no aliases). Its words may mention ardhan freely.
+ * similar, git subcommands that do not run code (no `git -c`, no aliases), and `gh pr|issue` with nothing before it (their title and body are text). Its words may mention ardhan freely.
  */
 const DATA_ONLY = new Set(['echo', 'printf', 'cat', 'cd', 'true', ':', 'grep', 'rg', 'ls', 'head', 'tail', 'wc'])
 const GIT_DATA = new Set(['add', 'commit', 'tag', 'status', 'diff', 'log', 'show', 'stash', 'restore', 'checkout', 'switch', 'mv', 'rm', 'branch', 'fetch', 'push', 'reset', 'rev-parse', 'grep'])
@@ -249,7 +249,7 @@ function dataOnly(words) {
   let i = 0
   while (/^\w+=/.test(words[i] ?? '')) i++
   const name = baseName(words[i])
-  return DATA_ONLY.has(name) || (name === 'git' && GIT_DATA.has(words[i + 1] ?? ''))
+  return DATA_ONLY.has(name) || (name === 'git' && GIT_DATA.has(words[i + 1] ?? '')) || (words[0] === 'gh' && ['pr', 'issue'].includes(words[1]))
 }
 
 /**

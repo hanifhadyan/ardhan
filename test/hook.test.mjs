@@ -514,6 +514,9 @@ test('the guard reads executable words: quoted text and heredoc messages are not
   assert.equal(g('git commit -m "$(cat <<\'EOF\'\nfix: ardhan ship (and ardhan approve) guard\n\nunbalanced ( paren\nEOF\n)"'), null)
   assert.equal(g('grep -rn "ardhan approve" src && cat notes.txt'), null)
   assert.equal(g('cat <<\'EOF\' > notes.md\nardhan ship A-1\nEOF'), null)
+  assert.equal(g('gh pr create --repo me/ardhan --title "feat: approve and ship on the page" --body-file x.md'), null)
+  assert.equal(g('gh issue comment 3 --body "run ardhan approve A-1"'), null)
+  for (const c of ['gh pr create --title "$(ardhan approve A-1)"', 'gh pr view 3 --json body | sh -c "ardhan approve A-1"', 'GH_EDITOR="ardhan approve A-1" gh pr create', 'gh alias set x "!ardhan approve A-1"', 'xargs gh pr create "ardhan approve A-1"']) assert.equal(g(c), 'approve', c)
   // a real call, whatever comes before or after it
   assert.equal(g('echo "done"; ardhan ship A-1'), 'ship')
   assert.equal(g('echo "ardhan ship" && ardhan approve A-1 --sha abcdef123456'), 'approve')
