@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, basename, dirname } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
 import { Engine, rungFor, wantsCrossCheck, wantsFailurePass, reviewMode, sha256, freshAttempts } from '../src/engine.js'
-import { Store, newRun, summary } from '../src/store.js'
+import { EDGE_CASES_QUESTION, Store, newRun, summary } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { fence } from '../src/briefs.js'
 import { agentActivityWriter } from '../src/host.js'
@@ -1105,6 +1105,37 @@ test('failure-path pass: 4+ scope paths put the rule in the implementer prompt, 
     assert.equal(/NOT COVERED/.test(prompts('implementer')[0]), wants)
     for (const p of prompts('repairer')) assert.ok(!FAILURE_RULE.test(p) && !/NOT COVERED/.test(p))
   }
+})
+
+test('edge cases: a risky or larger plan that decides none waits with one question, asked once; a plain plan does not', async () => {
+  const repo = await makeRepo()
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  const store = new Store()
+  const plan = async (text, goal = 'g') => {
+    const r = store.save(newRun(store, { sessionId: 's', repo, goal }))
+    await new Engine({ run, store, runAgent: async () => ({ ok: true, text }), roles: () => resolveRoles(catalog) }).plan(r.id, null, undefined)
+    return store.get(r.id)
+  }
+  const asked = await plan(FOUR_SPEC)
+  assert.deepEqual([asked.stage, asked.questions.at(-1), asked.spec.sha256], ['approve', EDGE_CASES_QUESTION, sha256(asked.spec.text)])
+  for (const [spec, goal] of [[PLAIN_SPEC], [`${FOUR_SPEC}\n## Edge cases\n- E1: retry → one row\n`], [FOUR_SPEC, `g\n1. ${EDGE_CASES_QUESTION}\nTheir words:\nnone`]]) assert.ok(!(await plan(spec, goal)).questions.includes(EDGE_CASES_QUESTION))
+})
+
+test('edge cases: what the builder says it left out reaches the reviewer and the cross-check', async () => {
+  const repo = await makeRepo()
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  const store = new Store()
+  const subagents = fakeSubagents(async (role, req) => {
+    if (role === 'implementer') { writeFileSync(join(req.cwd, 'app.js'), 'export const a = 2\n'); return { text: 'did it\nE1: a.test.js\nE2: NOT COVERED, no seam for it' } }
+    return { structured: { ready: true, summary: 'ok', criteria: [{ id: 'AC1', met: true, evidence: 'app.js:1', not_run: false }], findings: [] } }
+  })
+  const engine = new Engine({ run, store, subagents, roles: () => resolveRoles(catalog), usage: async () => ({ windows: [{ usedPercent: 10 }] }), skillsDir: stubSkills() })
+  const text = `${FOUR_SPEC}\n## Edge cases\n- E1: retry → one row\n- E2: late reply → ignored\n`
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'a=2' }), spec: { title: 'Go', text, sha256: sha256(text) }, criteria: [{ id: 'AC1', text: 'a', status: 'pending' }] })
+  assert.equal((await engine.execute(r.id, {})).stage, 'ready')
+  const reviews = subagents.calls.filter((c) => c.role === 'reviewer' || c.role === 'cross-check')
+  assert.ok(reviews.length)
+  for (const c of reviews) assert.match(c.prompt, /E2: NOT COVERED, no seam for it/, c.role)
 })
 
 // --- the regression test gate: after the checks pass, before any reviewer ---

@@ -5,7 +5,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { atomicWrite, parseCriteria, checkSpec, realTestCases, specSections, normalizeTodos, mergeTodos, todoItem, upcomingSteps, summary, runName, newRun, Store } from '../src/store.js'
+import { atomicWrite, parseCriteria, checkSpec, realTestCases, specSections, normalizeTodos, mergeTodos, todoItem, upcomingSteps, summary, runName, newRun, Store, EDGE_CASES_QUESTION, hasEdgeCases } from '../src/store.js'
 
 test('runName: ticket key, else project-N for an issue number, else the project', () => {
   assert.equal(runName({ repo: '/p/shop-app', goal: 'x', ticket: { key: 'PROJ-97' } }), 'PROJ-97')
@@ -352,4 +352,20 @@ test('todoItem: the criterion, test case or Done-when line a todo names', () => 
   const of = (content, id) => todoItem({ content, id })
   assert.deepEqual([of('AC1 write the file'), of('ac2: test'), of('Run AC1#2 on a phone'), of('T1.3 commit'), of('AC10 last'), of('write it', 'AC4')], ['AC1', 'AC2', 'AC1#2', 'T1.3', 'AC10', 'AC4'])
   for (const none of [of('read the code'), of('MAC1 address'), of('T1 task'), todoItem(undefined)]) assert.equal(none, undefined)
+})
+
+test('specSections: needEdgeCases asks one question when the plan decides no edge case; `none: why` is an answer, a bare none is not', () => {
+  const need = (s) => specSections(s, { needEdgeCases: true })
+  const spec = (edge, rest = '## Open questions\nnone\n') => `# T\n## Scope\n- In: a.js\n${edge}${rest}## Risks\nnone\n`
+  for (const edge of ['', '## Edge cases\n', '## Edge cases\nnone\n', '```\n## Edge cases\n- E1: x → y\n```\n']) {
+    const out = need(spec(edge))
+    assert.deepEqual(out.questions, [EDGE_CASES_QUESTION], edge)
+    assert.ok(out.text.includes(EDGE_CASES_QUESTION)) // in the text that is hashed and shown
+    assert.deepEqual(need(out.text).questions, [EDGE_CASES_QUESTION]) // still open, never twice
+    assert.deepEqual(specSections(spec(edge)).questions, [])
+  }
+  for (const edge of ['## Edge cases\n- E1: retry → one row\n', '## Edge cases\n- none: docs only\n']) assert.deepEqual(need(spec(edge)), specSections(spec(edge)))
+  assert.deepEqual(need(spec('', '## Open questions\n- Which rate?\n')).questions, ['Which rate?', EDGE_CASES_QUESTION])
+  assert.match(need('# T\n## Goal\nx').text, /^# T\n## Goal\nx\n## Open questions\n- The plan/) // no section to put it after
+  assert.deepEqual([hasEdgeCases(spec('## Edge cases\n- E1: a → b\n')), hasEdgeCases(spec('## Edge cases\n- none: docs\n')), hasEdgeCases(spec('')), hasEdgeCases(undefined)], [true, false, false, false])
 })

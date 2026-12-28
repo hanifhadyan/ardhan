@@ -281,7 +281,7 @@ test('needs_info: a comment that fails does not claim it was posted; other block
 // ---------------------------------------------------------------- ardhan ticket
 
 const SPEC = '# Set a to 3\\n## Goal\\nSet a to 3.\\n## Acceptance criteria\\n- [ ] AC1: a is 3\\n## Scope\\n- In: app.js\\n- Out: all else\\n'
-const BIG = '# Big\\n## Goal\\nBig.\\n## Acceptance criteria\\n- [ ] AC1: a\\n## Scope\\n- In: app.js, db/migrations/001.sql\\n- Out: x\\n'
+const BIG = '# Big\\n## Goal\\nBig.\\n## Acceptance criteria\\n- [ ] AC1: a\\n## Scope\\n- In: app.js, db/migrations/001.sql\\n- Out: x\\n## Edge cases\\n- E1: run twice → no change\\n'
 
 /** A fake Claude Code (planner answers `spec`, implementer edits and commits) and a fake glab; both log into `dir`. */
 function fakes(dir, spec, after = spec) { // `after`: the planner's reply once the prompt carries the user's answer
