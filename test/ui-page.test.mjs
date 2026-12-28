@@ -73,7 +73,7 @@ const ok = (b) => async () => ({ ok: true, json: async () => b })
 
 const mk = (id, over = {}) => ({
   id, title: `Title of ${id.slice(2)}`, name: id, project: 'Shop', repo: 'shop', stage: 'implement', column: 'build', ref: null, followUp: false, repairs: 0, live: 'T1 Implement · Sonnet 5.5 · 1m30s',
-  you: 'You: wait', startedAt: NOW - 600e3, updatedAt: NOW, rounds: [], steps: [], files: [], tasks: [], ...over,
+  you: 'You: wait', startedAt: NOW - 600e3, updatedAt: NOW, timeline: [], proof: null, files: [], tasks: [], ...over,
 })
 const ANSWER = { kind: 'answer', ask: 'Answer 2 questions', questions: ['Which db?\nSQLite or PG', 'Keep the API?'], message: 'Ardhan, my answers for PROJ-109 (A-answer):\n1. \n2. ', does: 'Your words go to the planner as decisions.' }
 const YES = { kind: 'yes', ask: 'Mark !67 ready?', questions: [], message: 'Ardhan, yes ship PROJ-112 (A-ship, MR !67).', does: 'Writes the full description. Never merges.' }
@@ -96,9 +96,14 @@ const DRAFT = { markdown: '# Review of !64\n\n- finding one', verdict: 'approve'
 const RUNS = [
   mk('A-plan', { name: 'Work 3', stage: 'plan', column: 'plan', live: 'Planning' }),
   mk('A-build', { name: 'PROJ-77', ref: '!12', followUp: true, repairs: 2, tasks: [{ id: 'T1', state: 'merged', title: 'Board' }, { id: 'T2', state: 'running', title: 'Page' }],
-    steps: [{ key: 'review', label: 'Review', state: 'done', round: 2, startedAt: NOW - 120e3, endedAt: NOW - 60e3 }], files: [{ path: 'src/a.js', lines: 12 }],
-    rounds: [{ round: 1, chips: [{ lane: 'code', label: 'Code', state: 'fail', open: 2, repaired: true }, { lane: 'cross', label: 'Cross', state: 'pass', open: 0 }], criteria: { total: 4, met: 3, open: ['AC2'] } },
-      { round: 2, chips: [{ lane: 'code', label: 'Code', state: 'running', open: 0 }], criteria: null }] }),
+    files: [{ path: 'src/a.js', lines: 12, check: 'the `loop` end' }],
+    timeline: [{ title: 'Plan', state: 'pass', startedAt: NOW - 900e3, endedAt: NOW - 840e3, said: 'You approved it.', events: [] },
+      { title: 'Round 1: check the work', round: 1, state: 'fail', startedAt: NOW - 600e3, endedAt: NOW - 300e3, said: '1 problem found.', small: [{ title: 'Long name', file: 'src/a.js' }], events: [
+        { label: 'Code review', role: 'reviewer', state: 'fail', startedAt: NOW - 600e3, endedAt: NOW - 300e3, said: 'Found 1 problem to fix.', summary: 'One blocker.', tries: ['An earlier try failed: stalled'], problems: [{ title: 'Loses `a` row', file: 'src/a.js:12', why: 'Two come back.' }] }] },
+      { title: 'Round 2: repair and check again', round: 2, state: 'running', startedAt: NOW - 200e3, endedAt: null, said: 'Running now.', small: [], events: [{ label: 'Checks', role: null, state: 'running', startedAt: NOW - 60e3, endedAt: null, said: 'Unit still running', tries: [], problems: [] }] }],
+    proof: { head: 'abc1234', final: false, page: '/proof/A-build/index.html', checks: [{ name: 'unit', state: 'pass', ms: 1200 }], cases: [
+      { criterion: 'AC1', surface: 'Web UI', input: 'open it', expected: 'a row', actual: 'a row', status: 'pass', media: [{ url: '/proof/A-build/a.png', caption: 'List', video: false }, { url: '/proof/A-build/v.webm', caption: 'Film', video: true }, { url: 'https://evil.example/x.png', caption: '', video: false }] },
+      { criterion: 'AC9', surface: 'CLI', status: 'not-run', reason: 'no device', media: [] }] } }),
   mk('A-answer', { name: 'PROJ-109', project: 'Booking App', stage: 'approve', column: 'answer', at: NOW - 5e3, wait: ANSWER }),
   mk('A-ship', { name: 'PROJ-112', project: 'Booking App', stage: 'ready', column: 'approve', ref: '!67', at: NOW - 9e3, wait: YES, ...SHIP }),
   mk('A-review-64', { name: 'Work 5', project: 'Booking App', stage: 'ready', column: 'approve', kind: 'review', ref: '!64', at: NOW - 3e3, draft: DRAFT,
@@ -135,10 +140,10 @@ test('runs: every open run is listed, finished ones only in a search; the projec
 test('run view: the ask with its message on top; a run waiting to ship opens on Ship with what ship needs to be judged', async () => {
   const pg = await open()
   pg.run('A-ship')
-  assert.match(pg.$('head').textContent, /PROJ-112 · !67.*Title of ship.*Booking App · A-ship/)
+  assert.match(pg.$('head').textContent, /Title of ship.*Booking App · PROJ-112 · !67.*A-ship/)
   assert.match(pg.$('ask').textContent, /Mark !67 ready\?.*Never merges/)
   assert.equal(pg.find(pg.$('ask'), (n) => n.tag === 'pre')[0].textContent, YES.message)
-  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['To-do', 'Timeline', 'Files', 'Review', 'Ship', 'Tokens'])
+  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Ship', 'Proof', 'Timeline', 'Files', 'Tokens'])
   assert.equal(pg.selected(), 'Ship')
   for (const want of ['PROJ-112: fix login', 'Reviewer: sam', 'Real test: 6 pass · 0 fail · 0 not run', 'Local path in the proof', 'abc123 fix login', 'a.js | 2 +-']) assert.ok(pg.$('body').textContent.includes(want), want)
   const hrefs = pg.find(pg.panel, (n) => n.tag === 'a').map((a) => a.attrs.href)
@@ -156,16 +161,21 @@ test('run view: every tab tells its part; a draft opens on Review, an audit has 
   assert.equal(pg.selected(), 'Review')
   assert.match(pg.$('body').textContent, /Verdict: approve · B 0 · H 1 · M 2.*Review of !64.*finding one/)
   pg.run('A-build')
-  assert.equal(pg.selected(), 'To-do')
-  assert.match(pg.$('body').textContent, /1 of 3 met.*AC1addsmet · R1.*AC2keepsnot met · R1.*AC3showsto check.*T1 Boardmerged.*T2 Pagerunning/)
-  assert.match(pg.tab('Timeline'), /Review · round 2done.*1m/)
-  assert.match(pg.tab('Files'), /src\/a\.js12 lines/)
-  assert.match(pg.tab('Review'), /Round 1 · 3 of 4 criteria met.*Codefail · 2 open · repaired later.*Crosspass.*Round 2.*Coderunning/)
-  assert.match(pg.tab('Ship'), /Nothing to ship yet\./)
+  assert.equal(pg.selected(), 'Timeline')
+  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Timeline', 'Proof', 'Files', 'Tokens'])
+  assert.match(pg.$('head').textContent, /1 of 3 criteria met.*1 of 2 real tests passed.*2 rounds/)
+  assert.match(pg.$('body').textContent, /Plan.*You approved it\..*Round 1: check the work.*1 problem found\..*Code reviewPrism · 5m.*Found 1 problem to fix\..*An earlier try failed: stalled.*Loses a rowsrc\/a\.js:12Two come back\..*One blocker\..*1 small remark, not blocking.*Long name.*Round 2.*ChecksArdhan.*Unit still running/)
+  const folds = () => pg.find(pg.$('body'), (n) => n.tag === 'details' && /^Round/.test(n.textContent.replace(/^\W+/, ''))).map((n) => 'open' in n.attrs)
+  assert.deepEqual(folds(), [false, true]) // the newest part is open
+  assert.match(pg.tab('Files'), /1 file changed.*src\/a\.jsthe loop end12 lines/)
+  const proof = pg.tab('Proof')
+  assert.match(proof, /commit abc1234\. The code may have changed since.*AC1met in round 1adds.*Web UIpassed.*Expecteda row.*Film.*AC2not met in round 1keeps.*AC3to checkshows.*Other real tests.*CLInot run.*no device.*unitpassed · 1s/)
+  const sources = pg.find(pg.$('body'), (n) => ['img', 'video'].includes(n.tag)).map((n) => n.attrs.src)
+  assert.deepEqual(sources.sort(), ['/proof/A-build/a.png', '/proof/A-build/v.webm']) // never another host
   assert.match(pg.tab('Tokens'), /No tokens recorded yet\./)
   pg.run('A-plan')
   assert.match(pg.$('none').textContent, /Planning/) // a run between two steps keeps its one line
-  assert.match(pg.$('body').textContent, /No criteria or tasks yet\./)
+  assert.match(pg.$('body').textContent, /Nothing happened yet\./)
   pg.run('A-audit')
   assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Timeline', 'Tokens'])
 })
@@ -281,7 +291,7 @@ test('page: data is text, never markup', async () => {
   const pg = await open({ fetchImpl: ok({ ...BOARD, runs: [bad] }) })
   pg.run('A-x')
   pg.tab('Files')
-  assert.match(pg.panel.textContent, /Fix <b>login<\/b>.*<script>x<\/script>.*<i>a<\/i>/)
+  assert.match(pg.panel.textContent, /<script>x<\/script>.*Fix <b>login<\/b>.*<i>a<\/i>/)
   assert.deepEqual(pg.find(pg.panel, (n) => ['b', 'img', 'script', 'i'].includes(n.tag)), [])
 })
 

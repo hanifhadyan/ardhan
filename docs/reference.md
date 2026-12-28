@@ -762,8 +762,14 @@ What it shows:
 - **Runs.** A card per open run, with a project filter and a search that also finds finished runs. "Finished runs" lists the last ten.
   A run whose engine is gone without ending it (a crash, a restart) reads "Stopped" and gives the resume message. A run whose
   planner failed ends as `cancelled` (`plan_failed`) and leaves the page; start it again.
-- **Run details.** Click a run: what it waits for, then To-do, Timeline, Files, Review (each round's reviewers and criteria, or the
-  review draft), Ship (the prepared preview with its proof) and Tokens.
+- **Run details.** Click a run: what it waits for and why, then only the tabs that have something to say.
+  - **Timeline.** The run as chapters: plan, build (each task), every round (what was repaired, the checks, what each reviewer found, in
+    which file and why it matters, the real tests), and how it ended. The newest chapter is open. A try that failed or was cut off says so.
+    Findings are kept with 600 characters; runs from before that have 200.
+  - **Proof.** Each acceptance criterion with the reviewer's reason and its real-test cases: what was done, expected and seen, with the
+    screenshots and videos, and the commit they ran on. Then Ardhan's own checks. A run without real tests says so.
+  - **Files**, with what the reviewer says to look at. **Ship** (the prepared preview) and **Review** (the draft) only when there is one. **Tokens.**
+  - What agents wrote is shown with secrets and local paths removed (`quote` in `src/timeline.js`). `ardhan board --json` does not carry it.
 - **Tokens.** New and cached tokens of the run, by model and by stage (Plan, Build, Review, Real test, UI / UX, Repair, Retro), down to
   each agent. The size (small, normal, big, unusually big: below p25, to p75, to p95, above) compares with the finished runs of the
   last 30 days; it needs 10 of them.
@@ -880,7 +886,7 @@ python3 -m unittest discover -s hosts/hermes -p test_dashboard.py    # Hermes da
 | `src/self.js` | self-improvement: which Ardhan issue is due, the landing rules, land and revert a self-fix |
 | `src/models.js` | `@latest` model resolution, GPT quota policy |
 | `src/usage.js` | token numbers and `ardhan usage` |
-| `src/board.js`, `src/ui-server.js`, `ui/index.html` | the run board: read model, local server, the page (artwork in `ui/office/`) |
+| `src/board.js`, `src/timeline.js`, `src/ui-server.js`, `ui/index.html` | the run board: read model, the chapters of a run, local server, the page (artwork in `ui/office/`) |
 | `src/skills.js`, `src/skills-eval.js` | skill router and its eval |
 | `src/skills-bundle.js` | `ardhan skills export/import`: move personal skills between machines |
 | `lib/client.js` | the Ardhan sidebar tab (DSH) |

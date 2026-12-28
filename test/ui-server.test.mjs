@@ -136,8 +136,24 @@ test('/proof/: a PNG is 200 image/png with nosniff, and the CSP adds img-src sel
       assert.deepEqual(r.raw, PNG, path)
     }
     const csp = (await get(port, { path: '/proof/A-x/shot.png' })).headers['content-security-policy']
-    assert.equal(csp, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'") // the board's own policy, img-src added
+    assert.equal(csp, "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; media-src 'self'; frame-ancestors 'none'") // the board's own policy, img-src added
     assert.equal((await get(port)).headers['content-security-policy'], csp)
+  }))
+})
+
+test('/proof/: a video plays and can be jumped in: whole, a part, the end, a bad range; a link out stays 404', async () => {
+  await withHome(async ({ dir, home }) => withServer(emptyStore(), async (port) => {
+    writeFileSync(join(dir, 'v.mp4'), '0123456789')
+    writeFileSync(join(home, 'out.mp4'), 'secret')
+    symlinkSync(join(home, 'out.mp4'), join(dir, 'link.mp4'))
+    const ask = async (name, range) => { const r = await fetch(`http://127.0.0.1:${port}/proof/A-x/${name}`, { headers: range ? { range } : {} }); return [r.status, r.headers.get('content-type'), r.headers.get('content-range'), await r.text()] }
+    assert.deepEqual(await ask('v.mp4'), [200, 'video/mp4', null, '0123456789'])
+    assert.deepEqual(await ask('v.mp4', 'bytes=2-4'), [206, 'video/mp4', 'bytes 2-4/10', '234'])
+    assert.deepEqual(await ask('v.mp4', 'bytes=7-'), [206, 'video/mp4', 'bytes 7-9/10', '789'])
+    assert.deepEqual(await ask('v.mp4', 'bytes=-3'), [206, 'video/mp4', 'bytes 7-9/10', '789'])
+    assert.deepEqual(await ask('v.mp4', 'bytes=5-99'), [206, 'video/mp4', 'bytes 5-9/10', '56789'])
+    assert.equal((await ask('v.mp4', 'bytes=10-'))[0], 416)
+    assert.equal((await ask('link.mp4'))[0], 404)
   }))
 })
 

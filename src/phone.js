@@ -16,16 +16,9 @@
 import { basename } from 'node:path'
 import { headline } from './review.js'
 import { clockDay, mainChatSteps, testerCounts, waitsOnMainChat } from './follow.js'
-import { divergedAdvice } from './store.js'
+import { BLOCKED, divergedAdvice } from './store.js'
 import { auditHeadline, AUDIT_NEXT, AUDIT_RESTART } from './audit.js'
 
-const REASON = {
-  needs_info: 'it needs an answer from you', time_budget: 'it ran out of time', repair_limit: 'the repairs did not fix it',
-  repeated_failure: 'the same problem kept coming back', no_progress: 'the repairs changed nothing', disputed: 'the repairer says the finding is wrong', no_change: 'nothing was changed',
-  audit_failed: 'the audit did not finish', no_report: 'the audit wrote no report', bad_report: 'the audit report cannot be read', no_claude_model: 'no Claude model for the audit',
-  agent_failed: 'an agent failed', agent_stalled: 'an agent stalled', model_mismatch: 'the wrong model answered',
-  base_failure: 'a check fails on the base commit too', check_config: 'a check cannot start', proof_unavailable: 'the real-test proof report could not be written', partial_work: 'the work of the stopped round is still uncommitted',
-}
 // blocks whose open repair items say better than the detail what is left to fix
 const ITEM_REASONS = new Set(['repair_limit', 'repeated_failure', 'no_progress', 'time_budget'])
 const MAX_ITEMS = 3
@@ -191,7 +184,7 @@ export function endMessage(run, { posted = '', previewError = '' } = {}) {
   const detail = cut(String(run.blocked?.detail ?? '').trim(), 400)
   const asked = reason === 'needs_info'
   return message(run, {
-    icon: '⛔', head: 'Needs you', why: REASON[reason] ?? reason ?? 'it stopped', time,
+    icon: '⛔', head: 'Needs you', why: BLOCKED[reason] ?? reason ?? 'it stopped', time,
     body: [items.length ? section('Still open', bullets(items)) : section(asked ? 'Question' : 'Detail', [detail && esc(detail)]), posted && `<i>${esc(posted.trim())}</i>`],
     hint: run.kind === 'audit' ? `check the status, then ${AUDIT_RESTART}` : asked ? 'answer the question, then resume' : 'check the status, then resume or stop it',
   })

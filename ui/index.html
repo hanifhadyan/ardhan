@@ -27,6 +27,7 @@
   header { padding: 10px 16px; background: var(--s1); border-bottom: 1px solid var(--edge); }
   #status { margin: 0; padding: 8px 16px; background: #412e2b; color: var(--coral); font-weight: 600; } #status:empty { display: none; }
   main { display: grid; grid-template-columns: minmax(0, 1fr) 430px; grid-template-rows: auto auto 1fr; }
+  main.reading { grid-template-columns: minmax(0, 1fr) clamp(430px, 42vw, 680px); }
   main.ambient { display: block; } main.ambient aside, main.ambient #runs { display: none; }
 
   #room { position: relative; overflow: hidden; background: #171624; height: clamp(430px, 43vw, 680px); isolation: isolate; } .ambient #room { height: clamp(430px, 60vw, 82vh); }
@@ -66,6 +67,16 @@
   .tabs { margin: 14px 0 8px; gap: 2px; } .tabs button { padding: 5px 10px; } #ask:empty { display: none; }
   .state-pass, .state-done, .state-met, .state-merged { color: var(--sage); } .state-fail, .state-failed, .state-open, .state-blocked { color: #ffab93; } .state-running { color: var(--gold); }
   .lines li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--edge); font-size: 13.5px; }
+  .lines .st { vertical-align: -2px; } .lines p { margin: 3px 0 0; }
+  .head { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; } .head .st, summary .st { align-self: center; } .say { color: var(--tx); }
+  summary { cursor: pointer; border-radius: 6px; } summary:hover { background: var(--s2); } .fold summary { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; padding: 4px 0; } .fold summary::before { content: '+'; font: 700 14px/1 var(--mono); color: var(--mute); width: 9px; } .fold[open] > summary::before { content: '−'; }
+  .story, .problems { list-style: none; margin: 0; padding: 0; } .story > li { border-bottom: 1px solid var(--edge); padding: 9px 0; } .story > li > .head { padding: 4px 0 4px 16px; } .story .say { font-size: 13.5px; } .head > .say, summary > .say { flex-basis: 100%; padding-left: 20px; font-weight: 400; } summary > .say { padding-left: 36px; }
+  .story > li > .fold > summary > b, .story > li > .head > b { font: normal 17px/1.3 Georgia, serif; }
+  .event { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; margin: 12px 0 0 16px; } .event .portrait { width: 34px; height: 38px; } .event p { margin: 3px 0 0; font-size: 13.5px; } .event .fold { font-size: 13px; color: var(--mute); }
+  .problems li { background: #1f1b22; border-radius: 8px; padding: 8px 11px; margin-top: 7px; font-size: 13.5px; } .problems b { display: block; font-weight: 600; } .problems code { color: var(--violet); overflow-wrap: anywhere; } .problems p { margin: 3px 0 0; }
+  .criterion { border-bottom: 1px solid var(--edge); padding: 12px 0; } .criterion p { margin: 4px 0 0; font-size: 13.5px; } .case summary .clip { flex: 1 1 100px; } .case { margin: 8px 0 0; background: #1f1b22; border-radius: 8px; padding: 6px 11px 8px; font-size: 13.5px; }
+  dl { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 5px 10px; margin: 6px 0; } dt { color: var(--mute); } dd { margin: 0; }
+  .shots { display: flex; gap: 7px; flex-wrap: wrap; margin: 4px 0; } .shot { padding: 0; border-radius: 6px; overflow: hidden; height: 84px; min-height: 0; } .shot img { display: block; height: 100%; max-width: 150px; object-fit: cover; object-position: top; } dialog img, video { display: block; max-width: 100%; border-radius: 6px; } video { width: 100%; max-height: 420px; background: #100d15; } figure { margin: 8px 0; } figcaption { font-size: 12.5px; color: var(--mute); margin-top: 4px; }
   .num { text-align: right; font-family: var(--mono); white-space: nowrap; }
   .plan { margin-top: 10px; font-size: 13px; } .quota { display: block; height: 5px; border-radius: 3px; background: #4b4049; overflow: hidden; margin: 5px 0; } .quota i { display: block; height: 100%; background: var(--sage); } .quota .high { background: var(--gold); } .quota .full { background: #ffab93; }
   .md { overflow-wrap: anywhere; } .md p, .md li { color: var(--tx); } .md ul, .md ol { padding-left: 20px; margin: 6px 0; } .md ul { list-style: disc; } .md h3, .md h4 { border-bottom: 1px solid var(--edge); padding-bottom: 4px; } .md img { display: block; max-width: 100%; max-height: 360px; border-radius: 6px; margin: 6px 0; } .md blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--edge); } .md summary { cursor: pointer; } .md hr { border: 0; border-top: 1px solid var(--edge); } .tablewrap { overflow-x: auto; }
@@ -138,7 +149,7 @@
   const remember = () => { try { localStorage.setItem(KEY, JSON.stringify({ looks, light: light.value })) } catch { /* private window: the looks last until the page closes */ } }
 
   // `skew`: this clock minus the board's, so elapsed times stay right between two polls
-  const st = { runs: [], loaded: false, view: 'live', who: null, run: null, tab: null, project: '', query: '', plans: [], filter: 'all', paused: reduced.matches, skew: 0 }
+  const st = { runs: [], loaded: false, view: 'live', who: null, run: null, tab: null, project: '', query: '', plans: [], filter: 'all', folds: new Map(), paused: reduced.matches, skew: 0 }
 
   // ---- DOM: every piece of text goes in as a text node, so data never becomes markup ----
   const el = (tag, attrs, ...kids) => {
@@ -167,7 +178,7 @@
     box.replaceChildren(...nodes)
     if (focused?.isConnected) focused.focus({ preventScroll: true })
   }
-  const text = (n) => (typeof n === 'string' ? n : n.outerHTML)
+  const text = (n) => (typeof n === 'string' ? n : n.outerHTML.replace(/(<details[^>]*?) open(="[^"]*")?/g, '$1')) // what the user opened or closed is no new data
 
   const pad = (n) => String(n).padStart(2, '0')
   const clock = (ms) => { const d = new Date(ms); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}` }
@@ -229,7 +240,7 @@
   function drawPanel(all) {
     const run = st.who === null && st.runs.find((r) => r.id === st.run)
     const next = st.who !== null ? `one ${st.who}` : run ? `run ${run.id}` : 'crew'
-    if (shape !== next) { shape = next; panel.replaceChildren(...(st.who !== null ? oneFrame(st.who) : run ? runFrame(run) : crewFrame())); panel.setAttribute('aria-label', st.who !== null ? looks[st.who].name : run ? `Run ${run.name}` : 'Live crew'); portraits(panel) }
+    if (shape !== next) { shape = next; panel.replaceChildren(...(st.who !== null ? oneFrame(st.who) : run ? runFrame() : crewFrame())); panel.setAttribute('aria-label', st.who !== null ? looks[st.who].name : run ? `Run ${run.name}` : 'Live crew'); portraits(panel) }
     if (run) return fillRunView(run, all.filter((j) => j.run.id === run.id))
     if (st.who === null) return fillCrew(all)
     fillOne(all.filter((j) => j.who === st.who))
@@ -323,7 +334,7 @@
     const href = safeUrl(url) ?? (uploadBase && /^\/uploads\/[^\\]+$/.test(url) && !/(^|\/)\.\.?(\/|$)|%2e|%5c/i.test(url) ? uploadBase + url : null)
     return el('a', href ? { href, target: '_blank', rel: 'noopener noreferrer' } : { title: 'Image not available on this machine' }, `Image: ${alt || 'not on this machine'}`)
   }
-  function inline(text, images) {
+  function inline(text, images = {}) {
     const out = []
     let last = 0
     for (const m of text.matchAll(INLINE)) {
@@ -415,18 +426,59 @@
   const took = (ms) => (ms < 60_000 ? '<1m' : ms < 3600_000 ? `${Math.round(ms / 60_000)}m` : `${Math.floor(ms / 3600_000)}h${pad(Math.round((ms % 3600_000) / 60_000) % 60)}m`)
   const state = (s, word = s) => el('span', { class: `state-${/^\w+$/.test(s) ? s : 'other'}` }, word)
   const lines = (list) => el('ul', { class: 'lines' }, list.map(([what, ...side]) => el('li', null, el('span', null, what), el('span', null, side))))
-  const toDo = (r) => [
-    r.criteria?.length > 0 && [el('h3', null, `Acceptance criteria · ${r.criteria.filter((c) => c.state === 'met').length} of ${r.criteria.length} met`),
-      el('ul', { class: 'items' }, r.criteria.map((c) => el('li', null, mark(c.state), el('code', null, c.id), el('span', null, c.text), el('small', null, { met: 'met', open: 'not met' }[c.state] ?? 'to check', c.round && ` · R${c.round}`))))],
-    r.tasks?.length > 0 && [el('h3', null, 'Tasks'), lines(r.tasks.map((t) => [`${t.id} ${t.title}`, state(t.state)]))],
-    !r.criteria?.length && !r.tasks?.length && el('p', null, 'No criteria or tasks yet.')]
-  const timeline = (r) => (r.steps?.length ? lines(r.steps.map((s) => [`${s.task ? `${s.task} ` : ''}${s.label}${s.round ? ` · round ${s.round}` : ''}`, state(s.state), s.startedAt && ` ${clock(s.startedAt).slice(0, 5)}`, s.startedAt && s.endedAt && ` · ${took(s.endedAt - s.startedAt)}`])) : el('p', null, 'No steps yet.'))
-  const files = (r) => (r.files?.length ? lines(r.files.map((f) => [el('code', null, f.path), f.lines != null && `${f.lines} lines`])) : el('p', null, 'No files changed yet.'))
-  function review(r) {
-    if (r.draft) return [el('p', null, `Verdict: ${r.draft.verdict}${Object.entries(r.draft.counts ?? {}).map(([k, v]) => ` · ${k} ${v}`).join('')}`), !r.draft.prepared && el('p', { class: 'warn' }, 'Ardhan has not prepared this draft yet.'), markdown(r.draft.markdown, r.images)]
-    const rounds = (r.rounds ?? []).filter((x) => x.chips.length)
-    return rounds.length ? rounds.map((x) => [el('h3', null, `Round ${x.round}${x.criteria ? ` · ${x.criteria.met} of ${x.criteria.total} criteria met` : ''}`), lines(x.chips.map((c) => [c.label, state(c.state), c.open > 0 && ` · ${c.open} open`, c.repaired && ' · repaired later']))]) : el('p', null, 'No review yet.')
+  const MARK = { pass: 'met', fail: 'open', running: 'doing' }
+  const DAY = 86_400_000
+  /** `10:52`, with the day when it was not today. */
+  const when = (ms) => { const d = new Date(ms); return `${now() - ms < DAY && d.getDate() === new Date(now()).getDate() ? '' : `${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })} `}${clock(ms).slice(0, 5)}` }
+  const lasted = (x) => x.startedAt && x.endedAt && x.endedAt > x.startedAt && took(x.endedAt - x.startedAt)
+  /** Something to open. What the user opened or closed stays so when new data draws it again. */
+  const fold = (key, open, summary, ...kids) => {
+    const k = `${st.run}/${key}`
+    return el('details', { class: 'fold', open: st.folds.get(k) ?? open, toggle: (e) => { if (e.target === e.currentTarget) st.folds.set(k, e.target.open) } }, el('summary', null, summary), kids)
   }
+  const thumb = (m, title) => el('button', { class: 'shot', 'aria-label': `Enlarge: ${m.caption || title}`, click: () => show(title, el('p', null, m.caption), el('img', { src: m.url, alt: m.caption }), el('p', null, link(m.url, 'Open the full size'))) }, el('img', { src: m.url, alt: '', loading: 'lazy' }))
+  /** What was asked, and what shows it was done: each criterion with the reviewer's reason and its real tests, then Ardhan's own checks. */
+  function proof(r) {
+    const p = r.proof, criteria = r.criteria ?? [], cases = p?.cases ?? []
+    const known = new Set(criteria.map((c) => c.id))
+    const testRow = (c, i) => {
+      const media = c.media.filter((m) => safeLocal(m.url)), title = `${c.criterion} · ${c.surface || 'Real test'}`
+      return el('div', { class: 'case' },
+        fold(`case-${i}`, c.status === 'fail', [mark({ pass: 'met', fail: 'open' }[c.status] ?? ''), el('b', null, c.surface || 'Real test'), el('span', { class: `state-${c.status}` }, { pass: 'passed', fail: 'failed' }[c.status] ?? 'not run'), c.input && el('small', { class: 'clip' }, c.input)],
+          el('dl', null, [['Did', c.input], ['Expected', c.expected], ['Saw', c.actual], ['Note', c.reason]].map(([k, v]) => v && [el('dt', null, k), el('dd', null, inline(v))])),
+          media.filter((m) => m.video).map((m) => el('figure', null, el('video', { src: m.url, controls: true, preload: 'none' }), el('figcaption', null, m.caption)))),
+        media.some((m) => !m.video) && el('div', { class: 'shots' }, media.filter((m) => !m.video).map((m) => thumb(m, title))),
+        media.some((m) => m.video) && el('small', null, `Open it for ${media.filter((m) => m.video).length === 1 ? 'the video' : 'the videos'}.`))
+    }
+    const of = (id) => cases.map((c, i) => c.criterion === id && testRow(c, i))
+    const others = cases.map((c, i) => !known.has(c.criterion) && testRow(c, i)).filter(Boolean)
+    return [
+      cases.length > 0 && el('p', null, `Real tests ran on commit ${p.head ?? 'unknown'}${p.final ? ', the final one.' : '. The code may have changed since.'} `, p.page && safeLocal(p.page) && link(safeLocal(p.page), 'Open the full proof page')),
+      !cases.length && el('p', null, criteria.length ? (r.stage === 'done' ? 'This run has no real test. What there is: the reviewer\'s reading and Ardhan\'s own checks.' : 'No real test has run yet.') : 'Nothing to prove yet: the plan is not written.'),
+      criteria.map((c) => el('section', { class: 'criterion' }, el('div', { class: 'head' }, mark(c.state), el('b', null, c.id), el('span', { class: `state-${c.state}` }, { met: 'met', open: 'not met' }[c.state] ?? 'to check', c.round && ` in round ${c.round}`)),
+        el('p', { class: 'say' }, inline(c.text)), c.evidence && el('p', null, 'Reviewer: ', inline(c.evidence)), of(c.id))),
+      others.length > 0 && [el('h3', null, 'Other real tests'), others],
+      p?.checks.length > 0 && [el('h3', null, 'Ardhan\'s own checks'), lines(p.checks.map((c) => [[mark(MARK[c.state] ?? ''), ` ${c.name}`], el('span', { class: `state-${c.state}` }, { pass: 'passed', fail: 'failed' }[c.state] ?? 'skipped'), c.ms != null && ` · ${Math.max(1, Math.round(c.ms / 1000))}s`]))]]
+  }
+  const problems = (list) => el('ul', { class: 'problems' }, list.map((p) => el('li', null, el('b', null, inline(p.title)), p.file && el('code', null, p.file), p.why && el('p', null, inline(p.why)))))
+  /** Who did what, what came out, and why it went on: one chapter per part of the run. The newest part is open. */
+  function timeline(r) {
+    const all = r.timeline ?? []
+    if (!all.length) return el('p', null, 'Nothing happened yet.')
+    const newest = all.findLastIndex((c) => c.events.length)
+    return el('ol', { class: 'story' }, all.map((c, i) => {
+      const head = [mark(MARK[c.state] ?? ''), el('b', null, c.title), el('small', null, [c.startedAt && when(c.startedAt), lasted(c)].filter(Boolean).join(' · ')), c.said && el('span', { class: 'say' }, inline(c.said))]
+      if (!c.events.length) return el('li', null, el('div', { class: 'head' }, head))
+      return el('li', null, fold(c.title, i === newest, head, c.events.map((e) => el('div', { class: 'event' }, e.role ? portrait(crewOf(e.role)) : el('span'), el('div', null,
+        el('div', { class: 'head' }, mark(MARK[e.state] ?? ''), el('b', null, e.label), el('small', null, [e.role ? looks[crewOf(e.role)].name : 'Ardhan', lasted(e)].filter(Boolean).join(' · '))),
+        e.said && el('p', { class: 'say' }, inline(e.said)), e.tries.map((t) => el('p', null, inline(t))), e.problems.length > 0 && problems(e.problems),
+        e.summary && fold(`${c.title}/${e.label}`, false, 'In its own words', el('p', null, inline(e.summary)))))),
+      c.small?.length > 0 && el('div', { class: 'event' }, el('span'), fold(`${c.title}/small`, false, `${c.small.length} small remark${c.small.length === 1 ? '' : 's'}, not blocking`, problems(c.small)))))
+    }))
+  }
+  const files = (r) => (r.files?.length ? [el('p', null, `${r.files.length} file${r.files.length === 1 ? '' : 's'} changed.${r.files.some((f) => f.check) ? ' Under a file: what the reviewer says to look at.' : ''}`),
+    lines([...r.files].sort((a, b) => Boolean(b.check) - Boolean(a.check)).map((f) => [[el('code', null, f.path), f.check && el('p', null, inline(f.check))], f.lines != null && `${f.lines} lines`]))] : el('p', null, 'No files changed yet.'))
+  const review = (r) => (r.draft ? [el('p', null, `Verdict: ${r.draft.verdict}${Object.entries(r.draft.counts ?? {}).map(([k, v]) => ` · ${k} ${v}`).join('')}`), !r.draft.prepared && el('p', { class: 'warn' }, 'Ardhan has not prepared this draft yet.'), markdown(r.draft.markdown, r.images)] : el('p', null, 'No review draft to show.'))
   function ship(r) {
     const v = r.preview, c = v?.proofCounts
     if (!v) return el('p', null, r.wait && r.kind !== 'review' && /^(ready|ship)$/.test(r.stage) ? 'No preview prepared yet: ask Ardhan to show the preview first.' : 'Nothing to ship yet.')
@@ -447,20 +499,26 @@
       table('Model', 'Share', u.models.map((m) => row(m.name, m, `${m.pct}%`))), el('h3', null, 'By stage'),
       table('Stage', 'Size', u.stages.map((s) => [row(el('b', null, s.name), s, size(s.band)), s.agents.map((a) => row(`${a.role}${a.task ? ` ${a.task}` : ''} · ${a.model}${a.effort ? ` · ${a.effort}` : ''}`, a, a.status))]))]
   }
-  const TABS = { todo: ['To-do', toDo], timeline: ['Timeline', timeline], files: ['Files', files], review: ['Review', review], ship: ['Ship', ship], usage: ['Tokens', tokens] }
-  const tabsOf = (r) => (r.kind === 'audit' ? ['timeline', 'usage'] : Object.keys(TABS)) // an audit has nothing to review or ship
-  const firstTab = (r) => (r.kind === 'audit' ? 'timeline' : r.kind === 'review' && (r.draft || r.wait) ? 'review' : r.preview || (r.wait && /^(ready|ship)$/.test(r.stage)) ? 'ship' : 'todo')
-  const runFrame = (r) => [el('button', { class: 'quiet', click: () => pickRun(null) }, '← Live crew'), el('div', { id: 'head' }), el('div', { id: 'ask' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }),
-    el('div', { class: 'group tabs', id: 'tabs', role: 'group', 'aria-label': 'Run details' }, tabsOf(r).map((t) => el('button', { class: 'quiet', 'data-tab': t, click: () => { st.tab = t; render() } }, TABS[t][0]))), el('div', { id: 'body' })]
+  const TABS = { proof: ['Proof', proof], timeline: ['Timeline', timeline], files: ['Files', files], review: ['Review', review], ship: ['Ship', ship], usage: ['Tokens', tokens] }
+  const shipping = (r) => !r.kind && (r.preview || (r.wait && /^(ready|ship)$/.test(r.stage)))
+  /** Only the tabs that have something to say about this run; the first one is what it opens on. */
+  const tabsOf = (r) => (r.kind === 'audit' ? ['timeline', 'usage'] : r.kind === 'review' ? [...(r.draft || r.wait ? ['review', 'timeline'] : ['timeline', 'review']), 'usage'] : r.kind ? ['timeline', 'files', 'usage']
+    : shipping(r) ? ['ship', 'proof', 'timeline', 'files', 'usage'] : r.stage === 'done' ? ['proof', 'timeline', 'files', 'usage'] : ['timeline', 'proof', 'files', 'usage'])
+  const runFrame = () => [el('button', { class: 'quiet', click: () => pickRun(null) }, '← Live crew'), el('div', { id: 'head' }), el('div', { id: 'ask' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }),
+    el('div', { class: 'group tabs', id: 'tabs', role: 'group', 'aria-label': 'Run details' }), el('div', { id: 'body' })]
   function fillRunView(r, list) {
-    const tab = st.tab ?? firstTab(r), mr = safeUrl(String(r.mr ?? r.preview?.mr ?? ''))
+    const tabs = tabsOf(r), tab = tabs.includes(st.tab) ? st.tab : tabs[0], mr = safeUrl(String(r.mr ?? r.preview?.mr ?? ''))
     uploadBase = forgeBase(mr)
-    sync($('head'), [r], () => 'head', () => el('div'), () => [el('h2', null, `${r.name}${r.ref ? ` · ${r.ref}` : ''}`), el('p', null, r.title), el('small', null, `${r.project} · ${r.id}${r.repairs > 0 ? ` · ${r.repairs} repair${r.repairs === 1 ? '' : 's'}` : ''} `, mr && link(mr, 'Open the MR')), r.can?.length ? el('div', { class: 'group' }, r.can.map((a) => el('button', { class: 'quiet', click: () => halt(r.id, a) }, HALT[a][0]))) : ''])
+    const met = (r.criteria ?? []).filter((c) => c.state === 'met').length, tests = r.proof?.cases ?? [], rounds = (r.timeline ?? []).filter((c) => c.round).length
+    const work = (r.timeline ?? []).reduce((n, c) => n + (c.events.length && c.startedAt && c.endedAt ? c.endedAt - c.startedAt : 0), 0) // without the waits between the parts
+    sync($('head'), [r], () => 'head', () => el('div'), () => [el('h2', null, r.title), el('p', null, [r.project, r.name, r.ref].filter(Boolean).join(' · ')),
+      el('div', { class: 'sum' }, [r.criteria?.length > 0 && [`${met} of ${r.criteria.length}`, 'criteria met'], tests.length > 0 && [`${tests.filter((c) => c.status === 'pass').length} of ${tests.length}`, 'real tests passed'], rounds > 0 && [rounds, rounds === 1 ? 'round' : 'rounds'], work > 0 && [took(work), 'of work']].filter(Boolean).map(([n, word]) => el('span', null, el('b', null, n), ` ${word}`))),
+      el('div', { class: 'group' }, mr && link(mr, 'Open the merge request'), (r.can ?? []).map((a) => el('button', { class: 'quiet', click: () => halt(r.id, a) }, HALT[a][0])), el('small', { class: 'mono' }, r.id))])
     sync($('ask'), r.wait ? [r.wait] : [], () => 'ask', () => el('div', { class: 'job' }), askBox)
     syncCards(list)
     const checks = (r.now ?? []).filter((x) => !x.role).map((x) => x.label)
-    $('none').textContent = checks.length ? `Ardhan's own checks run: ${checks.join(', ')}` : r.wait || list.length ? '' : r.live
-    for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.tab === tab)
+    $('none').textContent = checks.length ? `Ardhan's own checks run: ${checks.join(', ')}` : r.wait || list.length || r.stage === 'done' ? '' : r.live
+    sync($('tabs'), tabs, (t) => t, (t) => el('button', { class: 'quiet', click: () => { st.tab = t; render() } }), (t, n) => { n.setAttribute('aria-pressed', t === tab); return [TABS[t][0]] })
     sync($('body'), [tab], (t) => t, () => el('div'), (t) => [TABS[t][1](r)])
   }
 
@@ -479,6 +537,7 @@
   function render() {
     const all = jobs(), asks = needy()
     document.querySelector('main').classList.toggle('ambient', st.view === 'ambient')
+    document.querySelector('main').classList.toggle('reading', st.who === null && st.runs.some((r) => r.id === st.run))
     $('live').setAttribute('aria-pressed', st.view === 'live')
     $('ambient').setAttribute('aria-pressed', st.view === 'ambient')
     $('needs').textContent = `Needs you · ${asks.length}`
@@ -585,7 +644,7 @@
   }
   /** What a waiting run needs from the user: a decision to take here, and the message to paste. */
   function askBox(w) {
-    return [el('h3', { class: 'warn' }, w.ask), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), w.decision && el('p', null, el('button', { click: () => decide(w.decision.run) }, YES[w.decision.action].open)), copyBox(w.message)]
+    return [el('h3', { class: 'warn' }, w.ask), w.detail && el('p', { class: 'say' }, inline(w.detail)), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), w.decision && el('p', null, el('button', { click: () => decide(w.decision.run) }, YES[w.decision.action].open)), copyBox(w.message)]
   }
   const details = (r) => el('button', { class: 'quiet', click: () => pickRun(r.id) }, 'Open details')
   const needsYou = () => show('Needs you', needy().map((r) => el('div', { class: 'ask' }, el('p', null, `${r.project} · ${r.name} · ${r.title}`), askBox(r.wait), details(r))),

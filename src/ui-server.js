@@ -1,15 +1,16 @@
 // `ardhan ui`: every run as an animated office on a local web page. GET / (ui/index.html) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path),
-// GET /proof/<run>/<file> (a run's proof images and its report page), and these writes: POST /api/roles sets which model a role uses; /api/ask, /api/yes and /api/passkey are the user's signed yes to a spec,
+// GET /proof/<run>/<file> (a run's proof images and videos and its report page), and these writes: POST /api/roles sets which model a role uses; /api/ask, /api/yes and /api/passkey are the user's signed yes to a spec,
 // a ship or a resume; /api/stop pauses or cancels a run. Binds 127.0.0.1 only and checks Host,
 // so a web page on another origin cannot read it through DNS rebinding. Answers stay in the chat.
 import { alive } from './proc.js'
 import { createServer } from 'node:http'
-import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { createReadStream, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { pipeline } from 'node:stream'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
 import { board, decisionOf } from './board.js'
 import { engineGone } from './queue.js'
 import { makeAsks, offerPasskey, passkeyId } from './passkey.js'
-import { IMAGES, SCRIPT_SHA256, proofDir } from './proof-report.js'
+import { IMAGES, RECORDINGS, SCRIPT_SHA256, proofDir } from './proof-report.js'
 import { loadReview } from './review.js'
 import { configRevision, hostHome, loadCatalog, loadConfig, readQuota, saveRoles } from './host.js'
 import { CLAUDE_TIGHT, crossCheckRoute, DEFAULT_EFFORT, DEFAULT_ROLES, resolveRoles, roleAdvice, roleOptions } from './models.js'
@@ -22,17 +23,17 @@ const ART = new Map(['cast', 'day', 'rain', 'rail-day', 'rail-rain'].map((n) => 
 const HEADERS = {
   'cache-control': 'no-store',
   'x-content-type-options': 'nosniff',
-  // the page is one file with inline CSS and JS and talks to this server only; img-src lets it show /proof/ screenshots
-  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; frame-ancestors 'none'",
+  // the page is one file with inline CSS and JS and talks to this server only; img-src and media-src let it show /proof/ screenshots and videos
+  'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src 'self'; media-src 'self'; frame-ancestors 'none'",
 }
 // A proof page is a file the tester can write, so it never gets the board's policy: its own origin is opaque (sandbox, no
-// allow-same-origin: it cannot read /api/board), it may run the report's one script (by hash) and load only images, and it
+// allow-same-origin: it cannot read /api/board), it may run the report's one script (by hash) and load only images and videos, and it
 // has no connect, form, frame or base. Images stay served under the board's policy.
 const PROOF_PAGE_CSP = `default-src 'none'; sandbox allow-scripts; script-src 'sha256-${SCRIPT_SHA256}'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'`
-const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.html': 'text/html; charset=utf-8' }
+const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.mp4': 'video/mp4', '.mov': 'video/quicktime', '.html': 'text/html; charset=utf-8' }
 
 /**
- * The real file behind `<proof folder of run id>/<segments>`, or null. Only an image or the root index.html, and only when
+ * The real file behind `<proof folder of run id>/<segments>`, or null. Only an image, a video or the root index.html, and only when
  * its real path (symlinks followed) stays inside the run's folder, which must itself be a real directory: a symlinked run folder
  * would make wherever it points the trusted root. Any failure is null: the caller says 404, no detail.
  */
@@ -44,10 +45,23 @@ function proofFile(id, segments) {
     const file = realpathSync(join(dir, ...segments))
     const rel = relative(dir, file)
     if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null
-    if (!IMAGES.has(extname(file).toLowerCase()) && rel !== 'index.html') return null
+    const ext = extname(file).toLowerCase()
+    if (!IMAGES.has(ext) && !RECORDINGS[ext] && rel !== 'index.html') return null
     return statSync(file).isFile() ? file : null
   } catch { return null }
 }
+
+/** A video in parts as the player asks for them (`Range`): without them a browser cannot jump to a moment in it. `head(code, headers)` writes the head and gives the response back. */
+function sendVideo(req, file, head) {
+  const { size } = statSync(file)
+  const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range ?? '')
+  if (!m || (!m[1] && !m[2])) return void stream(createReadStream(file), head(200, { 'content-length': size, 'accept-ranges': 'bytes' }))
+  const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]))
+  const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1
+  if (start > end) return void head(416, { 'content-range': `bytes */${size}` }).end()
+  stream(createReadStream(file, { start, end }), head(206, { 'content-length': end - start + 1, 'content-range': `bytes ${start}-${end}/${size}`, 'accept-ranges': 'bytes' }))
+}
+const stream = (from, res) => pipeline(from, res, () => {}) // a player that closes early, or a file that went away: the answer just ends
 
 /**
  * What board.js reads from disk: the review draft, the run's uploads.json, whether /proof/ serves a file, and quota.json as it is
@@ -60,6 +74,7 @@ const READERS = {
     return map && typeof map === 'object' && !Array.isArray(map) ? map : undefined
   },
   alive,
+  manifest: (id) => JSON.parse(readFileSync(join(proofDir(id), 'manifest.json'), 'utf8')),
   exists: (id, rel) => proofFile(id, String(rel).split('/')) !== null,
   quota: () => {
     const file = JSON.parse(readFileSync(join(hostHome(), 'quota.json'), 'utf8'))
@@ -200,8 +215,10 @@ export function startUi({ store, port = 7311, settle, usage = async (provider) =
         const [id, ...segments] = raw.slice('/proof/'.length).split('/').map(decodeURIComponent)
         const file = proofFile(id, segments)
         if (file) {
-          const isPage = extname(file).toLowerCase() === '.html'
-          return send(200, TYPES[extname(file).toLowerCase()], readFileSync(file), isPage ? { 'content-security-policy': PROOF_PAGE_CSP } : {})
+          const ext = extname(file).toLowerCase()
+          const isPage = ext === '.html'
+          if (RECORDINGS[ext]) return sendVideo(req, file, (code, extra) => { res.writeHead(code, { ...HEADERS, 'content-type': TYPES[ext], ...extra }); return res })
+          return send(200, TYPES[ext], readFileSync(file), isPage ? { 'content-security-policy': PROOF_PAGE_CSP } : {})
         }
       } catch { /* 404 below */ }
       return text(404, 'Not found\n')
