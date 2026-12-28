@@ -224,6 +224,50 @@ test('a usage limit pauses a CLI run; resume finishes it', async () => {
   assert.equal(second.code, 0, second.text)
 })
 
+test('ardhan queue: starts an approved run at once, holds one of the same repo, goes on after a limit and a crash; a stop takes a run out', async () => {
+  const repo = await makeRepo()
+  const bin = mkdtempSync(join(tmpdir(), 'ardhan-bin-'))
+  const flag = join(bin, 'limited')
+  writeFileSync(flag, '1')
+  home({ host: 'claude-code', exe: { claude: fakeClaude(bin) }, catalog: { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-fable-5-2'], codex: [] } })
+  const store = new Store()
+  const queue = async (...args) => { const lines = []; await main(['queue', ...args], (s) => lines.push(s), { queueTask: { isOn: async () => false } }); return lines.join('\n') }
+  const planned = async () => JSON.parse((await cli(['plan', '--repo', repo, '--skip-plan', '--json', 'set a to 3'])).text)
+  const ended = async (id) => { for (let i = 0; i < 300; i++) { const r = store.get(id); if (r.executor?.endedAt && !existsSync(lockPath(id))) return r; await new Promise((ok) => setTimeout(ok, 100)) } throw new Error(`${id} did not end: ${JSON.stringify(store.get(id).executor)}`) }
+  const one = await planned()
+  await assert.rejects(queue(one.run), /not approved/)
+  await cli(['approve', one.run, '--sha', one.sha256])
+  const two = await planned()
+  await cli(['approve', two.run, '--sha', two.sha256])
+  process.env.FAKE_LIMIT = flag
+  try {
+    store.update(two.run, (x) => { x.queue = { at: Date.now() + 1000 } })
+    assert.match(await queue(one.run), /The background task is off/)
+    assert.equal(store.get(two.run).executor, undefined, 'one run per repo')
+    const paused = await ended(one.run)
+    assert.deepEqual([paused.stage, paused.paused.reason, Boolean(paused.queue)], ['paused', 'usage_limit', true])
+    rmSync(flag)
+    // the stop of a queued run: nothing brings it back
+    await cli(['stop', two.run])
+    assert.equal(store.get(two.run).queue, undefined)
+    await queue('tick') // the fake limit's reset time lies in the past
+    const ready = await ended(one.run)
+    assert.equal(ready.stage, 'ready', JSON.stringify(ready.blocked ?? ready.notes))
+    await queue('tick')
+    assert.equal(store.get(one.run).queue, undefined, 'an ended run leaves the queue')
+    assert.equal(store.get(two.run).stage, 'cancelled')
+    // a crash: the engine is gone and the record still says it works
+    const three = await planned()
+    await cli(['approve', three.run, '--sha', three.sha256])
+    const gone = spawnSync(process.execPath, ['-e', '0']).pid
+    store.update(three.run, (x) => { x.queue = { at: 1 }; x.stage = 'implement'; x.executor = { pid: gone, at: Date.now(), host: 'claude-code' } })
+    await queue('tick')
+    const back = await ended(three.run)
+    assert.equal(back.stage, 'ready', JSON.stringify(back.blocked ?? back.notes))
+    assert.equal(back.queue.restarts, 1)
+  } finally { delete process.env.FAKE_LIMIT }
+})
+
 test('a READY run resumes only after commits were added to it; the resume checks and reviews them and ends READY again', async () => {
   const repo = await makeRepo()
   const bin = mkdtempSync(join(tmpdir(), 'ardhan-bin-'))

@@ -33,6 +33,10 @@ The DeepSeek Harness `ardhan` tool has its own actions `plan` and `approve` (pla
 2. **Answer.** The user's own next message answers the questions left for them. Pass it on with `ardhan run --answer <RUN> -- "<their
    words, exactly as typed>"` (after `--` every word is theirs, even one that starts with `--`): it re-plans the same run with their words as decisions, then goes on as in step 1 (it may
    ask again). It refuses a run that asked nothing, is approved, or is not waiting.
+
+   **Several tasks to line up** ("queue these", "do them one after another"): plan each with `--no-auto`, show each spec and get its
+   yes, then `ardhan queue <RUN>` instead of `ardhan start`. Two run at once, one per repo; a usage limit or a restart needs nobody.
+   When it says the background task is off, tell the user that `ardhan queue on` adds one, and run that only on their yes.
 3. **Build.** The run goes on in the background in its own git worktree: implement → checks → review (Claude) →
    cross-check (GPT, only for risky or large changes, and only while ChatGPT quota is under 70%) → repair ladder
    (repair → debugger → stronger model → stop). The review starts up to four Claude reviewers at the same time, each gated

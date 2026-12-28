@@ -184,7 +184,7 @@ export function endMessage(run, { posted = '', previewError = '' } = {}) {
   }
   if (run.stage === 'paused') {
     const until = run.paused?.resetAt ? ` until ${clockDay(run.paused.resetAt)}` : ''
-    return message(run, { icon: '⏸', head: 'Paused', why: `${run.paused?.provider} usage limit${until}`, time, hint: 'resume after the limit resets' })
+    return message(run, { icon: '⏸', head: 'Paused', why: `${run.paused?.provider} usage limit${until}`, time, hint: run.queue ? 'nothing: it goes on by itself after the reset' : 'resume after the limit resets' })
   }
   const reason = run.blocked?.reason
   const items = ITEM_REASONS.has(reason) ? run.pendingItems ?? [] : []
