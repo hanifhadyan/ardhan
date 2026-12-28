@@ -652,6 +652,7 @@ test('safeActivity: a file tool keeps its worktree-relative path, a shell its pr
     ['Edit', 'Edit'],
     ['Bash curl -H "Authorization: Bearer abc123" https://x', 'Bash curl'],
     ['Bash cd web && rtk git diff abc -- x | tail', 'Bash git diff'],
+    ['Bash for f in *.sql; do cat $f; done', 'Bash'], // a word of the shell is no program
     ['terminal npm run-script build', 'terminal npm run-script'],
     ['Bash git commit -m "pw=hunter2"', 'Bash git commit'],
     ['Bash git a-very-long-subcommand-name-here x', 'Bash git'], // not a known git subcommand: dropped

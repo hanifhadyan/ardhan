@@ -762,12 +762,15 @@ What it shows:
 - **Runs.** A card per open run, with a project filter and a search that also finds finished runs. "Finished runs" lists the last ten.
   A run whose engine is gone without ending it (a crash, a restart) reads "Stopped" and gives the resume message. A run whose
   planner failed ends as `cancelled` (`plan_failed`) and leaves the page; start it again.
+- **Sizes.** Drag the bar beside the details or under the office (or focus it and use the arrow keys; double-click resets). The sizes are
+  saved in the browser. The page itself does not scroll: the details and the run list do, so the office stays in view.
 - **Run details.** Click a run: what it waits for and why, then only the tabs that have something to say.
   - **Timeline.** The run as chapters: plan, build (each task), every round (what was repaired, the checks, what each reviewer found, in
     which file and why it matters, the real tests), and how it ended. The newest chapter is open. A try that failed or was cut off says so.
     Findings are kept with 600 characters; runs from before that have 200.
-  - **Proof.** Each acceptance criterion with the reviewer's reason and its real-test cases: what was done, expected and seen, with the
-    screenshots and videos, and the commit they ran on. Then Ardhan's own checks. A run without real tests says so.
+  - **To-do.** Each acceptance criterion: met or not, the reviewer's reason and its real-test cases (what was done, expected and seen).
+    Then Ardhan's own checks.
+  - **Proof.** The screenshots and videos of the real tests, by test, and the commit they ran on. A run without any says why.
   - **Files**, with what the reviewer says to look at. **Ship** (the prepared preview) and **Review** (the draft) only when there is one. **Tokens.**
   - What agents wrote is shown with secrets and local paths removed (`quote` in `src/timeline.js`). `ardhan board --json` does not carry it.
 - **Tokens.** Drawn as bars: the run's new tokens on the scale of your finished runs, the share of each model, and each stage (Plan, Build,

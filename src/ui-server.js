@@ -185,6 +185,7 @@ async function stopRequest(body, { store, act }, json) {
  */
 export function startUi({ store, port = 7311, settle, usage = async (provider) => readQuota(provider), act }) {
   const asks = makeAsks()
+  const page = readFileSync(PAGE) // once, like this code: after an update the old server must not serve a new page with old data
   let inFlight = false
   // The response is already written when this runs, and the settle starts on a later turn of the event loop: the real one scans
   // the records and takes file locks before its first await, and none of that may delay a poll.
@@ -226,7 +227,7 @@ export function startUi({ store, port = 7311, settle, usage = async (provider) =
     let path
     try { path = new URL(req.url, 'http://x').pathname } catch { return text(400, 'Bad request\n') } // e.g. `//[`
     try {
-      if (path === '/' || path === '/office') return send(200, 'text/html; charset=utf-8', readFileSync(PAGE)) // /office: where the page was first
+      if (path === '/' || path === '/office') return send(200, 'text/html; charset=utf-8', page) // /office: where the page was first
       if (ART.has(path)) return send(200, 'image/png', readFileSync(ART.get(path)))
       if (path === '/api/settings') return void settingsView(store, usage).then((s) => json(200, s), () => json(500, { error: 'settings unavailable' })) // no paths or details leave
       if (path === '/api/board') {

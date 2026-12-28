@@ -24,7 +24,7 @@ test('page is one file: no external request, no markup from data, two reads and 
 })
 
 /** A fake DOM just big enough for the page script. */
-function runPage({ fetchImpl, clipboard, credentials, hostname = 'localhost' } = {}) {
+function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = 'localhost' } = {}) {
   class Node {
     constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this._text = ''; this.listeners = {}; this.parent = null; this.dataset = {}; this.style = {}; this.value = ''; this.open = false; this.scrollTop = 0; this.clientWidth = this.clientHeight = this.offsetWidth = this.offsetHeight = this.scrollHeight = 0 }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v) }
@@ -42,6 +42,7 @@ function runPage({ fetchImpl, clipboard, credentials, hostname = 'localhost' } =
     showModal() { this.open = true }
     close() { this.open = false }
     getContext() { return {} }
+    getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } }
     querySelectorAll(sel) { return find(this, (n) => n !== this && cls(n, sel.slice(1))) }
     set textContent(v) { this.children = []; this._text = v }
     get textContent() { return this._text + this.children.map((c) => c.textContent).join('') }
@@ -59,7 +60,7 @@ function runPage({ fetchImpl, clipboard, credentials, hostname = 'localhost' } =
   }
   const timers = []
   vm.runInNewContext(PAGE.match(/<script>([\s\S]*)<\/script>/)[1], {
-    document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame() {}, devicePixelRatio: 1, Date, console,
+    ...(localStorage && { localStorage }), document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame() {}, devicePixelRatio: 1, Date, console,
     navigator: { clipboard, credentials }, location: { hostname, port: '7311' }, btoa, atob, crypto, Uint8Array, TypeError, matchMedia: () => ({ matches: true, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return Promise.reject(new Error('no art')) } },
   })
   const $ = doc.getElementById
@@ -143,7 +144,7 @@ test('run view: the ask with its message on top; a run waiting to ship opens on 
   assert.match(pg.$('head').textContent, /Title of ship.*Booking App · PROJ-112 · !67.*A-ship/)
   assert.match(pg.$('ask').textContent, /Mark !67 ready\?.*Never merges/)
   assert.equal(pg.find(pg.$('ask'), (n) => n.tag === 'pre')[0].textContent, YES.message)
-  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Ship', 'Proof', 'Timeline', 'Files', 'Tokens'])
+  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Tokens', 'To-do', 'Proof', 'Timeline', 'Files', 'Ship'])
   assert.equal(pg.selected(), 'Ship')
   for (const want of ['PROJ-112: fix login', 'Reviewer: sam', 'Real test: 6 pass · 0 fail · 0 not run', 'Local path in the proof', 'abc123 fix login', 'a.js | 2 +-']) assert.ok(pg.$('body').textContent.includes(want), want)
   const hrefs = pg.find(pg.panel, (n) => n.tag === 'a').map((a) => a.attrs.href)
@@ -161,23 +162,28 @@ test('run view: every tab tells its part; a draft opens on Review, an audit has 
   assert.equal(pg.selected(), 'Review')
   assert.match(pg.$('body').textContent, /Verdict: approve · B 0 · H 1 · M 2.*Review of !64.*finding one/)
   pg.run('A-build')
-  assert.equal(pg.selected(), 'Timeline')
-  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Timeline', 'Proof', 'Files', 'Tokens'])
+  assert.equal(pg.selected(), 'Tokens')
+  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Tokens', 'To-do', 'Proof', 'Timeline', 'Files'])
   assert.match(pg.$('head').textContent, /1 of 3 criteria met.*1 of 2 real tests passed.*2 rounds/)
-  assert.match(pg.$('body').textContent, /Plan.*You approved it\..*Round 1: check the work.*1 problem found\..*Code reviewPrism · 5m.*Found 1 problem to fix\..*An earlier try failed: stalled.*Loses a rowsrc\/a\.js:12Two come back\..*One blocker\..*1 small remark, not blocking.*Long name.*Round 2.*ChecksArdhan.*Unit still running/)
+  assert.match(pg.tab('Timeline'), /Plan.*You approved it\..*Round 1: check the work.*1 problem found\..*Code reviewPrism · 5m.*Found 1 problem to fix\..*An earlier try failed: stalled.*Loses a rowsrc\/a\.js:12Two come back\..*One blocker\..*1 small remark, not blocking.*Long name.*Round 2.*ChecksArdhan.*Unit still running/)
   const folds = () => pg.find(pg.$('body'), (n) => n.tag === 'details' && /^Round/.test(n.textContent.replace(/^\W+/, ''))).map((n) => 'open' in n.attrs)
   assert.deepEqual(folds(), [false, true]) // the newest part is open
   assert.match(pg.tab('Files'), /1 file changed.*src\/a\.jsthe loop end12 lines/)
-  const proof = pg.tab('Proof')
-  assert.match(proof, /commit abc1234\. The code may have changed since.*AC1met in round 1adds.*Web UIpassed.*Expecteda row.*Film.*AC2not met in round 1keeps.*AC3to checkshows.*Other real tests.*CLInot run.*no device.*unitpassed · 1s/)
+  const todo = pg.tab('To-do')
+  assert.match(todo, /AC1met in round 1adds.*Web UIpassed.*Expecteda row.*See 1 screenshot and 1 video.*AC2not met in round 1keeps.*AC3to doshows.*Other real tests.*CLInot run.*no device.*unitpassed · 1s/)
+  assert.equal(pg.find(pg.$('body'), (n) => ['img', 'video'].includes(n.tag)).length, 0)
+  pg.button('See 1 screenshot and 1 video', pg.$('body')).fire('click')
+  assert.equal(pg.selected(), 'Proof')
+  assert.match(pg.$('body').textContent, /1 screenshot and 1 video of commit abc1234\. The code may have changed since.*AC1 · Web UIpassedopen itListFilm$/)
   const sources = pg.find(pg.$('body'), (n) => ['img', 'video'].includes(n.tag)).map((n) => n.attrs.src)
-  assert.deepEqual(sources.sort(), ['/proof/A-build/a.png', '/proof/A-build/v.webm']) // never another host
+  assert.deepEqual(sources.sort(), ['/proof/A-build/a.png', '/proof/A-build/v.webm#t=1']) // never another host
   assert.match(pg.tab('Tokens'), /No tokens recorded yet\./)
   pg.run('A-plan')
   assert.match(pg.$('none').textContent, /Planning/) // a run between two steps keeps its one line
-  assert.match(pg.$('body').textContent, /Nothing happened yet\./)
+  assert.match(pg.tab('Timeline'), /Nothing happened yet\./)
+  assert.match(pg.tab('Proof'), /No screenshot or video yet/)
   pg.run('A-audit')
-  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Timeline', 'Tokens'])
+  assert.deepEqual(pg.$('tabs').children.map((b) => b.textContent), ['Tokens', 'Timeline'])
 })
 
 test('run view: a READY run with no preview still opens on Ship with the fallback; a waiting review with no draft opens on Review', async () => {
@@ -293,6 +299,27 @@ test('page: data is text, never markup', async () => {
   pg.tab('Files')
   assert.match(pg.panel.textContent, /<script>x<\/script>.*Fix <b>login<\/b>.*<i>a<\/i>/)
   assert.deepEqual(pg.find(pg.panel, (n) => ['b', 'img', 'script', 'i'].includes(n.tag)), [])
+})
+
+test('sizes: a drag, the arrow keys and a double click resize the details and the office; the browser keeps it and a bad saved size is ignored', async () => {
+  const saved = {}
+  const localStorage = { getItem: () => saved.v ?? '{"sizes":{"side":95,"room":"x"}}', setItem: (k, v) => { saved.v = v } }
+  const pg = await open({ localStorage })
+  const main = pg.doc.querySelector('main'), grip = pg.$('side-grip')
+  assert.equal(main.attrs.style, '')
+  Object.assign(main, { clientWidth: 1000, clientHeight: 800, getBoundingClientRect: () => ({ left: 0, top: 50, right: 1000, bottom: 850, width: 1000, height: 800 }) })
+  for (const g of [grip, pg.$('room-grip')]) { let held = false; Object.assign(g, { setPointerCapture: () => { held = true }, hasPointerCapture: () => held }) }
+  grip.fire('pointermove', { clientX: 300 })
+  assert.equal(main.attrs.style, '') // a hover is no drag
+  grip.fire('pointerdown', { pointerId: 1 }); grip.fire('pointermove', { clientX: 400 }); grip.fire('lostpointercapture')
+  pg.$('room-grip').fire('pointerdown', { pointerId: 1 }); pg.$('room-grip').fire('pointermove', { clientY: 5000 })
+  assert.deepEqual([main.attrs.style, grip.attrs['aria-valuenow'], JSON.parse(saved.v).sizes], ['--side:60%;--room:90%', '60', { side: 60 }])
+  pg.$('panel').offsetWidth = 600
+  grip.fire('keydown', { key: 'ArrowRight' })
+  assert.match(main.attrs.style, /--side:58%/)
+  assert.match((await open({ localStorage })).doc.querySelector('main').attrs.style, /--side:58%;--room:90%/)
+  grip.fire('dblclick')
+  assert.equal(main.attrs.style, '--room:90%')
 })
 
 test('tokens: the size among finished runs, models and stages are drawn, and every bar has its number in words', async () => {

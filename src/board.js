@@ -116,7 +116,7 @@ export function safeActivity(text, roots = []) {
   if (FILE_TOOLS.test(tool)) { const p = target.join(' ').trim(); return p ? `${tool} ${relPath(p, roots)}` : tool }
   if (!SHELL_TOOLS.test(tool)) return tool
   const [, program, sub] = shortActivity(text).split(' ')
-  return PROGRAM.test(program ?? '') ? [tool, program, SUBCOMMANDS[program]?.has(sub) && sub].filter(Boolean).join(' ') : tool
+  return PROGRAM.test(program ?? '') && !/^(for|while|until|if|then|do|case|function|select)$/.test(program) ? [tool, program, SUBCOMMANDS[program]?.has(sub) && sub].filter(Boolean).join(' ') : tool
 }
 /** What the legacy surfaces (the status lines, `ardhan board`, the Hermes dashboard) show of an activity, as before: the tool name, and the target of a file tool only. */
 const plainActivity = (text) => { const [tool, ...target] = String(text).split(' '); return FILE_TOOLS.test(tool) ? `${tool} ${target.join(' ')}`.trim() : tool }
