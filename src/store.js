@@ -304,15 +304,22 @@ function sectionParts(text) {
   return parts
 }
 
+/** Asked when a risky or larger plan decides no edge case. */
+export const EDGE_CASES_QUESTION = 'The plan names no edge cases (a retry, an edit while saving, a limit). What must happen in them, or does none apply?'
+
+/** Does the spec decide edge cases: a `## Edge cases` section with an item other than `none: <why>`? */
+export const hasEdgeCases = (specText) => sectionParts(String(specText ?? '')).some((p) => /^## +Edge cases[ \t]*:?[ \t]*\n/i.test(p) && sectionItems(p.replace(/^[^\n]*\n/, '')).some((it) => !/^none\b/i.test(it.text)))
+
 /**
  * The spec's `## Assumptions` and `## Open questions` sections. An assumption keeps its place only with a source
  * (`— source: <…>`, see assumptionOf); a line with none, or one of another shape, moves into Open questions and the text is
  * rewritten (so the caller hashes the rewritten text). Only the exact heading counts (`## Open questions policy` is another
  * section), never one inside a fenced block; a section written twice is read in full. The text also has one criterion per real-test
- * case (oneCriterionPerCase).
+ * case (oneCriterionPerCase). `needEdgeCases`: a spec whose `## Edge cases` is missing or empty gets EDGE_CASES_QUESTION, so it waits for the
+ * user instead of starting; `- none: <why>` is an answer.
  * Returns `{ text, assumptions: [{ text, source }], questions: [string] }`.
  */
-export function specSections(specText) {
+export function specSections(specText, { needEdgeCases = false } = {}) {
   const text = oneCriterionPerCase(typeof specText === 'string' ? specText : '')
   const parts = sectionParts(text)
   const named = (name) => parts.flatMap((p, i) => (new RegExp(`^## +${name}[ \\t]*(?:\\([^)\\n]*\\))?[ \\t]*:?[ \\t]*(?:\\n|$)`, 'i').test(p) ? [i] : []))
@@ -324,12 +331,17 @@ export function specSections(specText) {
   const items = as.map((i) => sectionItems(body(parts[i])))
   const kept = items.map((list) => list.filter((it) => assumptionOf(it.text)))
   const moved = items.flat().filter((it) => !assumptionOf(it.text)).map((it) => `- Confirm or correct: ${it.text.replace(/\s*(?:—|–|--?)\s*source:.*$/i, '')}`) // the bad source tail is dropped: it reads as a question
+  if (needEdgeCases && !text.includes(EDGE_CASES_QUESTION) && !named('Edge cases').some((i) => sectionItems(body(parts[i])).length)) moved.push(`- ${EDGE_CASES_QUESTION}`)
   if (!moved.length) {
     return { text, assumptions: kept.flat().map((it) => assumptionOf(it.text)), questions: qs.flatMap((i) => sectionItems(body(parts[i])).map((it) => it.text)) }
   }
   as.forEach((i, k) => { parts[i] = kept[k].length ? block(head(parts[i]), kept[k].flatMap((it) => it.lines)) : '' })
   if (qs.length) parts[qs[0]] = block(head(parts[qs[0]]), [...sectionItems(body(parts[qs[0]])).flatMap((it) => it.lines), ...moved])
-  else parts.splice(as[0] + 1, 0, block('## Open questions', moved)) // right after Assumptions (or where it was)
+  else { // right after Assumptions (or where it was), else at the end
+    const at = as.length ? as[0] + 1 : parts.length
+    if (parts[at - 1] && !parts[at - 1].endsWith('\n')) parts[at - 1] += '\n'
+    parts.splice(at, 0, block('## Open questions', moved))
+  }
   const out = parts.join('')
   return specSections(/\n\n$/.test(text) ? out : out.replace(/\n+$/, '\n'))
 }

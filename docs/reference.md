@@ -16,6 +16,12 @@ source, or with a source of another shape ("none", "common sense"), is moved int
 The repo root counts as a repo path: `— source: .` for a fact about what is or is not there. The assumptions are in
 what `run` prints, not in the MR description.
 
+**Edge cases.** `## Edge cases` holds at most six short lines that decide what happens on a retry, an edit while saving, a late
+reply or a limit, or `- none: <why>`. The implementer proves each with a test or says it is not covered; the code reviewer and the
+cross-check read the uncovered ones first. When the scope touches a risky path or names four or more paths and the plan decides no edge
+case, that becomes one open question, so the run waits for you; your answer settles it. `crossCheck: off` in the project
+settings turns the question off too. A spec you give with `--spec-file` is never asked.
+
 ## Automatic check
 
 Every time an agent turn that changed code ends (the `Stop` hook in Hermes, Claude Code and Codex), Ardhan runs the

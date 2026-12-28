@@ -16,7 +16,7 @@ import { baseFailuresAt, regressionGate } from './loop.js'
 import { implementerBrief, reviewPrompt, testerPrompt, debuggerBrief, plannerBrief, retroPrompt, handedList, REVIEW_SCHEMA, TESTER_SCHEMA, RETRO_SCHEMA } from './briefs.js'
 import { factsOf, loadLessons, addLessons, SELF } from './lessons.js'
 import { crossCheckRoute, DEFAULT_EFFORT } from './models.js'
-import { ardhanHome, atomicWrite, parseCriteria, realTestCases, specSections, parseBase, parseBranch, divergedAdvice, isBranchName, checkSpec, regressionTest, firstBaseOf } from './store.js'
+import { ardhanHome, atomicWrite, parseCriteria, realTestCases, EDGE_CASES_QUESTION, specSections, parseBase, parseBranch, divergedAdvice, isBranchName, checkSpec, regressionTest, firstBaseOf } from './store.js'
 import { endMessage, progressMessage } from './phone.js'
 import { resolveStyle, rtkCompress, approxTokens } from './style.js'
 import { runSkills, isUiPath } from './run-skills.js'
@@ -1038,7 +1038,12 @@ export class Engine {
     const res = await this.agent(runId, 'planner', 'planner', { parent, cwd: run.repo, prompt: plannerBrief({ goal: run.goal, repo: run.repo, ticket, continues, earlier: earlierRuns, previous: run.spec?.text, images: this.designImages(run), style: this.style(run), skills: this.skillsFor(run, 'planner', { goal: run.goal }), lessons: this.lessonsFor(run) }), signal })
     if (this.d.store.get(runId)?.stage !== 'plan') throw stopped()
     if (!res.ok || !res.text.includes('## Acceptance criteria')) throw new Error(`the planner did not produce a spec: ${res.error ?? res.text.slice(0, 200)}`)
-    const { text, assumptions, questions } = specSections(res.text.slice(res.text.indexOf('#'))) // unsourced assumptions become questions before the sha
+    const planned = res.text.slice(res.text.indexOf('#'))
+    const cfg = { ...RUN_DEFAULTS, ...projectConfig(run.repo) }
+    const paths = scopePaths(planned)
+    // the same runs whose implementer gets the failure-path step; a question the user already answered is not asked again
+    const needEdgeCases = paths.length > 0 && !run.goal.includes(EDGE_CASES_QUESTION) && wantsFailurePass(cfg.crossCheck, paths, cfg.riskyPaths || undefined)
+    const { text, assumptions, questions } = specSections(planned, { needEdgeCases }) // unsourced assumptions become questions before the sha
     const title = (/^#\s+(.+)$/m.exec(text)?.[1] ?? run.goal).trim().slice(0, 100)
     const tasks = tasksOf(text) // throws, listing every problem, before the spec reaches the user
     checkSpec(text) // a Base or Branch that is no git ref, a Regression test section with no command, no file or a path outside the repo, a Real test bullet that is no case: refused here, not after approval
@@ -2114,7 +2119,7 @@ export class Engine {
         // change as it is now, not the snapshot taken before the checks.
         const now = await changes(this.d.run, wt.path, base)
         const rlv = levelOf(now, { riskyPaths: cfg.riskyPaths || undefined, added })
-        const brief = { goal: unit.goal, spec: unit.spec, images: this.designImages(run), base, files: Object.keys(now), risky: rlv.risky.length > 0, style, task: unit.task, handed, passed: gate.passed.map((r) => r.name), head: gate.head, context: rereview?.context, proofs: await this.checkProofs(run.proofs, wt.path), decisions, regression: wantsReg ? this.d.store.get(runId).regression : undefined }
+        const brief = { goal: unit.goal, spec: unit.spec, images: this.designImages(run), base, files: Object.keys(now), risky: rlv.risky.length > 0, style, task: unit.task, handed, passed: gate.passed.map((r) => r.name), head: gate.head, context: rereview?.context, notCovered: impl.ok ? String(impl.text ?? '').split('\n').filter((l) => /\bNOT COVERED\b/.test(l)).slice(0, 12).map((l) => clip(l.trim(), 300)) : [], proofs: await this.checkProofs(run.proofs, wt.path), decisions, regression: wantsReg ? this.d.store.get(runId).regression : undefined }
         // full or follow-up: a follow-up judges the repair since the commit this reviewer last judged (a second look: nothing since HEAD).
         // Each reviewer has its own commit: the code reviewer's `reviewedHead`, a specialist's `specialists[kind].head`. The repair is always
         // measured from it, also on a second look: checks may have passed on a repair whose review never finished (a pause).
