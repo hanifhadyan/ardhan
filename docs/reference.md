@@ -565,6 +565,7 @@ ardhan run --repo . "add budget alerts"         # a plain request is enough: pla
 ardhan run --answer A-... "the user's words"      # the user's answer to those questions
 ardhan approve A-... --sha <first 12 of sha>      # only after run --no-auto, never while a question is open: the spec the user read
 ardhan start A-...                                # background; ardhan status A-... to follow
+ardhan queue A-...                                # or: start it when a slot and its repo are free (see The queue)
 ardhan resume A-... [--note "..."]                # after a pause (usage limit) or a block
 ardhan ship-preview A-...  /  ardhan ship A-... --head <sha> [--reviewer <login> | --no-reviewer]
 ardhan review !20  /  ardhan review-preview A-...  /  ardhan review-post A-... --sha <sha>   # see Reviews
@@ -704,6 +705,20 @@ as plain copies that `hermes skills update` does not track. Export writes nothin
 secret (a private key or an API token), and import refuses a bundle with links or paths outside the skill folders. It
 uses the system `tar` (Linux, macOS, Windows 10 1803 or later).
 
+## The queue
+
+`ardhan queue RUN` puts an approved run in the queue: it starts at once when fewer than two runs work and none of them is in the same
+repo, else as soon as that is so. `ardhan queue` lists the queue. A run started by hand counts for the two but never waits.
+
+- **Approval stays yours.** Only a run whose current spec you approved can enter, and `ardhan start` checks it again.
+- **Usage limit.** While the implementer's provider is at its limit nothing starts. After the reset the paused run goes on (after an
+  hour when the provider named no time).
+- **Crash or restart.** A queued run whose engine is gone goes on from its last saved step, twice at most; then it waits for you.
+- **`ardhan stop RUN`** takes a run out of the queue. A run also leaves it when it is ready or blocked.
+- **`ardhan queue on`** (Windows) adds the scheduled task `Ardhan_Queue`, which looks every minute while you are signed in, also on
+  battery; `ardhan queue off` removes it. Run `on` again after you move the checkout, and `off` before you remove Ardhan. On other
+  systems `on` prints a cron line. While the task is on, an approval on the run board queues the run instead of starting it.
+
 ## Run board
 
 `ardhan ui` serves one local page: every unfinished run and the 10 newest finished ones, drawn as a bookstore office with one animal per
@@ -842,6 +857,7 @@ python3 -m unittest discover -s hosts/hermes -p test_dashboard.py    # Hermes da
 | `src/agents.js`, `src/proc.js` | DSH subagents (DSH only) and the bounded command runner |
 | `src/hook.js`, `src/approval.js` | host hooks and the your-own-message approval rule |
 | `src/passkey.js` | the Windows Hello yes of the run board |
+| `src/queue.js` | which queued run starts next, and the background task |
 | `src/install.js` | `ardhan install`: hooks, skill and links for Hermes, Claude Code and Codex |
 | `src/loop.js` | the automatic check |
 | `src/engine.js` | the full run and ship |

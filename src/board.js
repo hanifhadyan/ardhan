@@ -10,11 +10,12 @@ import { mrKey, proofWarning, reviewerLine } from './forge.js'
 import { isApproval, isNamedYes } from './approval.js'
 import { tokenSummary } from './usage.js'
 import { realTestCases, todoItem } from './store.js'
+import { isQueued } from './queue.js'
 
 const FINISHED = ['done', 'cancelled']
 const WAITING = ['approve', 'ready', 'ship', 'blocked', 'paused']
-/** A run the user has to act on: a waiting stage, or a run that waits on the main chat (stage `review`, which otherwise runs). */
-const needsYou = (r) => WAITING.includes(r.stage) || waitsOnMainChat(r)
+/** A run the user has to act on: a waiting stage outside the queue, or a run that waits on the main chat (stage `review`, which otherwise runs). */
+const needsYou = (r) => (WAITING.includes(r.stage) && !isQueued(r)) || waitsOnMainChat(r)
 
 /** One line for why a waiting run waits. */
 export function why(r) {

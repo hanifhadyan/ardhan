@@ -18,6 +18,8 @@
 //   ardhan usage [--days N]                             new, cached and output tokens, model calls and agents over all runs, by project, role and model
 //   ardhan ui [--port N]                                the same as a local web page on 127.0.0.1 (default 7311)
 //   ardhan passkey CODE                                 let the Windows Hello key with this code say yes on that page (only after the user's own message names it)
+//   ardhan queue [RUN]                                  start an approved run as soon as one of two slots and its repo are free (also goes on after a usage limit); no RUN: list the queue
+//   ardhan queue on | off                               the Windows background task that moves the queue every minute (`queue tick` is one step)
 //   ardhan resume RUN [--note TEXT]                     go on with a paused, blocked or stopped run; a ready run needs --note
 //                                                       or commits added after it was verified (so does a done run with an open MR)
 //   ardhan stop RUN                                     stop a run (its worktree is kept; a done run stays done)
@@ -55,6 +57,7 @@ import { makeHost, hostHome, loadConfig, detectHost } from '../src/host.js'
 import { newRun, nameBaseOf, summary, parseCriteria, specSections, ardhanHome, divergedAdvice, checkSpec, realTestCases, atomicWrite } from '../src/store.js'
 import { freshAttempts, sha256, WAITS_ON_MAIN_CHAT } from '../src/engine.js'
 import { confirmPasskey } from '../src/passkey.js'
+import { canQueue, isQueued, queuePlan, queueTask } from '../src/queue.js'
 import { toplevel, head } from '../src/repo.js'
 import { alive, git, NO_GIT_SELECTORS } from '../src/proc.js'
 import { takeLock, releaseLock, lockPath, lockRun } from '../src/lock.js'
@@ -68,7 +71,7 @@ import { ticketGoal } from '../src/ticket.js'
 import { firstLine, noteOf } from '../src/approval.js'
 import { tasksOf, taskLine } from '../src/team.js'
 import { DEFAULT_EFFORT, DEFAULT_ROLES } from '../src/models.js'
-import { followLines, nowLine, isEnd, reviewDraftAtEnd, testerCounts, waitsOnMainChat } from '../src/follow.js'
+import { clockDay, followLines, nowLine, isEnd, reviewDraftAtEnd, testerCounts, waitsOnMainChat } from '../src/follow.js'
 import { statusView } from '../src/status.js'
 import { orcaHiddenWarning } from '../src/orca.js'
 import { board } from '../src/board.js'
@@ -109,6 +112,7 @@ export function statusText(r) {
   if (r.blocked) lines.push(`stopped: ${r.blocked.reason} — ${String(r.blocked.detail ?? '').slice(0, 500)}`)
   if (r.blocked?.state) lines.push(r.blocked.state)
   if (r.paused?.reason === 'remote_diverged') lines.push(`paused: ${r.paused.detail} — ${divergedAdvice(r)}`)
+  else if (r.paused?.reason === 'interrupted') lines.push(`paused: ${r.paused.detail}`)
   else if (r.paused) lines.push(`paused: ${r.paused.provider} usage limit${r.paused.resetAt ? ` until ${new Date(r.paused.resetAt).toISOString().slice(0, 16)}Z` : ''}`)
   if (r.mr?.url) lines.push(`MR: ${r.mr.url}`)
   if (r.kind === 'audit' && r.stage === 'done') lines.push(...auditLines(r.audit), `Next: ${AUDIT_NEXT}`)
@@ -374,6 +378,29 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       return 0
     } finally { releaseLock(lock) } // no-op once a background executor owns it
   }
+  /** One step of the queue. Each run is started by the command a user would type, with its host and all its checks; one that fails keeps its place. */
+  const queueTick = async () => {
+    let lock
+    try { lock = takeLock('queue') } catch { return } // another tick is at work
+    try {
+      const plan = queuePlan(h.store.list(Infinity), { provider: h.roles().implementer?.provider })
+      for (const r of plan.drop) h.store.update(r.id, (x) => { delete x.queue })
+      for (const r of plan.interrupted) {
+        h.store.update(r.id, (x) => {
+          x.stage = 'paused'; x.stageAt = Date.now(); x.outcome = 'PAUSED'
+          x.paused = { reason: 'interrupted', detail: 'its engine ended without a result (a crash or a restart)', at: Date.now() }
+          x.executor.endedAt = Date.now()
+          x.queue.restarts = (x.queue.restarts ?? 0) + 1
+        })
+      }
+      for (const { id } of plan.start) {
+        const r = h.store.get(id)
+        if (!r.queue || !isQueued(r)) continue // stopped or started by hand meanwhile
+        const res = await h.run([process.execPath, SELF, r.stage === 'approve' ? 'start' : 'resume', id, '--host', r.host ?? h.host], { timeoutMs: 300_000 })
+        h.store.update(id, (x) => { if (x.queue) { if (res.code === 0) delete x.queue.error; else x.queue.error = (res.stderr || res.stdout).trim().split('\n')[0].slice(0, 200) } })
+      }
+    } finally { releaseLock(lock) }
+  }
   /**
    * A planned run (stage approve) either goes on by itself or asks. No open question and `auto`: the spec is approved with the
    * command as the quote, and the run starts. Open questions: print only them, numbered; `questionsShownAt` is set and `shownAt`
@@ -529,10 +556,31 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       const note = r.approvalFrom ? r.approvalFrom.note : noteOf(quote) // what the user wrote beyond the yes: the implementer reads it
       h.engine.approveSpec(r.id, { sha256: r.spec.sha256, quote: firstLine(quote) || '(approved in chat)', ...(note && { note }), at: Date.now(), host: h.host })
       h.store.update(r.id, (x) => { delete x.approvalFrom })
-      out(`Approved ${r.id} at sha ${r.spec.sha256.slice(0, 12)}. Start it with: ardhan start ${r.id}`)
+      out(`Approved ${r.id} at sha ${r.spec.sha256.slice(0, 12)}. Start it with: ardhan start ${r.id} (or ardhan queue ${r.id})`)
       return 0
     }
     case 'start': case 'resume': return startOrResume(cmd, rest[0])
+    case 'queue': {
+      const task = io.queueTask ?? queueTask(h.run, SELF)
+      const what = rest[0]
+      if (what === 'on' || what === 'off') {
+        await task[what]()
+        out(what === 'on' ? 'The queue moves by itself now: a background task looks every minute while you are signed in. ardhan queue off removes it.' : 'The background task is removed. Queued runs keep their place and wait.')
+        return 0
+      }
+      if (what === 'tick') { await queueTick(); return 0 }
+      if (what) {
+        const r = runOf(what, { implement: true })
+        if (!r.queue && !canQueue(r)) throw new Error(`run ${r.id} is ${r.stage}${r.approval ? '' : ' and not approved'}: the queue takes an approved run that has not started, or one paused by a usage limit`)
+        h.store.update(r.id, (x) => { x.queue ??= { at: Date.now() } })
+        await queueTick()
+      }
+      const lines = h.store.list(Infinity).filter((r) => r.queue).sort((x, y) => x.queue.at - y.queue.at)
+        .map((r) => `${r.id} · ${basename(r.repo)} · ${isQueued(r) ? 'waits' : r.stage}${isQueued(r) && r.paused?.resetAt ? ` for the limit reset, ${clockDay(r.paused.resetAt)}` : ''}${r.queue.error ? ` · could not start: ${r.queue.error}` : ''}`)
+      out(lines.join('\n') || 'The queue is empty.')
+      if (!(await task.isOn())) out('The background task is off, so nothing starts by itself: ardhan queue on')
+      return 0
+    }
     case '_exec': {
       const lock = join(hostHome(), 'locks', `${rest[0]}.lock`) // taken by the process that started this one
       try {
@@ -577,8 +625,9 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       const cli = (...args) => h.run([process.execPath, SELF, ...args, '--host', h.host], { timeoutMs: 1_800_000 })
       const act = async ({ action, run, sha }) => {
         const quote = ['--quote', 'Dashboard: confirmed with Windows Hello']
+        const queue = action === 'approve' && await queueTask(h.run, SELF).isOn()
         let r = action === 'approve' ? await cli('approve', run, '--sha', sha, ...quote) : await cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote)
-        if (action === 'approve' && r.code === 0) r = await cli('start', run)
+        if (action === 'approve' && r.code === 0) r = await cli(queue ? 'queue' : 'start', run)
         return { ok: r.code === 0, text: ((r.code !== 0 && r.stderr.trim()) || r.stdout.trim()).slice(-600) }
       }
       try {
@@ -619,7 +668,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     }
     case 'stop': {
       const r = runOf(rest[0])
-      h.store.update(r.id, (x) => { x.corrections = [...(x.corrections ?? []), { kind: 'stop', stage: x.stage, at: Date.now() }] }) // the retro of the stopped run learns from it
+      h.store.update(r.id, (x) => { x.corrections = [...(x.corrections ?? []), { kind: 'stop', stage: x.stage, at: Date.now() }]; delete x.queue }) // the retro of the stopped run learns from it; the queue must not take it for a crash
       const running = () => { const e = h.store.get(r.id).executor; return alive(e?.pid) && !e.endedAt }
       if (running()) {
         process.kill(r.executor.pid, 'SIGTERM')

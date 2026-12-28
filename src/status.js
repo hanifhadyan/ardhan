@@ -8,6 +8,7 @@ import { activityOfAgent, clockDay, dur, shortModel, stepAgent, stepCount, mainC
 import { localMediaPaths, minorKey, openMinors } from './forge.js'
 import { headline, restartHint } from './review.js'
 import { tokenSummary } from './usage.js'
+import { isQueued } from './queue.js'
 
 const MAX_STEPS = 7
 const MAX_NOTES = 5
@@ -121,6 +122,7 @@ function youLine(run, now) {
   if (run.kind === 'review' && run.stage === 'ready') return `You: read the draft (ardhan review-preview ${run.id}), then say yes to post it`
   if (run.kind === 'resolve' && run.stage === 'ready') return `You: read the merge (ardhan resolve-preview ${run.id}), then say yes to push it or fix it`
   if (run.kind === 'resolve' && (run.stage === 'blocked' || run.stage === 'cancelled')) return 'You: decide, then run ardhan resolve again'
+  if (isQueued(run)) return `You: nothing, it ${run.stage === 'approve' ? 'starts' : 'goes on'} by itself${run.queue.error ? ` (last try: ${run.queue.error})` : ''}`
   if (run.stage === 'approve' && run.questions?.length && !run.approval) return `You: answer the ${run.questions.length} questions`
   if (run.stage === 'approve') return 'You: approve the spec'
   if (run.stage === 'ready' || run.stage === 'ship') return 'You: approve marking the MR ready'
@@ -138,6 +140,7 @@ function nowLine(run, now) {
   if (run.stage === 'done') return run.kind === 'audit' ? `✅ AUDIT DONE · ${auditHeadline(run.audit)}` : '✅ DONE'
   if (run.stage === 'blocked') return `⛔ BLOCKED (${run.blocked?.reason ?? 'unknown'})`
   if (run.stage === 'cancelled') return `⛔ BLOCKED (${run.blocked?.reason ?? 'stopped by you'})`
+  if (isQueued(run)) return `▶ NOW  Queued${run.stage === 'approve' ? '' : run.paused.resetAt ? `, goes on after ${clockDay(run.paused.resetAt, now)}` : ', goes on after a pause'}`
   if (run.stage === 'paused') return '⏸ PAUSED'
   if (run.stage === 'approve') return run.questions?.length && !run.approval ? '▶ NOW  Waiting for your answers to the open questions' : '▶ NOW  Spec ready, waiting for your yes'
   if (run.stage === 'ship') return '▶ NOW  Ship preview ready, waiting for your yes to mark the MR ready'
