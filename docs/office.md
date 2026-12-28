@@ -5,7 +5,7 @@ The office is the page of `ardhan ui` (`ui/index.html`), and the only one: it re
 ## Decisions
 
 1. It is a view of `/api/board`, not a control plane. It writes which model a role uses, after a review of the change, it pauses or cancels a run, and it takes a yes to a spec, a ship or a resume only as a Windows Hello signature over exactly what was read: a plain button could be pressed by an agent. Answers stay in the chat, the other settings in the files.
-2. Movement means recorded work. An idle coworker is still, and Vega walks only while a cross-check runs. A run whose engine is gone shows as stopped, never as work.
+2. A coworker is at its desk and types only for recorded work. Without work it leaves the desk: coffee, a book, plants, a nap on the sofa. It never idles or sleeps at a desk, so its place tells the two apart, and its tooltip says "idle". Vega carries a cross-check to Prism and back. With the art paused or reduced motion everyone stands where they belong. A run whose engine is gone shows as stopped, never as work.
 3. A worker's claim and a proof never look the same. Only a review's verdict on a criterion shows as proved.
 4. The log is made safe before it is stored and lives only as long as the worker, because every poll of the board reads every run record.
 5. Several workers of one role share one animal (`×2`) and have one card each.
@@ -20,6 +20,6 @@ The office is the page of `ardhan ui` (`ui/index.html`), and the only one: it re
 ## Later, each its own change
 
 1. Run depth by risk: a lighter run for a small change, the full one for a risky change; required checks stay.
-2. Walking, sitting and handing over for every coworker; separate rooms when many projects run at once.
+2. Handing over work between coworkers; separate rooms when many projects run at once.
 3. A dependency view.
 4. Schedules, ticket intake and CI triage, only through the integrations Ardhan already has.

@@ -753,7 +753,8 @@ proof. Otherwise it offers "show me the preview" first, which the hook never rea
 What it shows:
 
 - **Crew cards.** One per running worker: run, step, model, effort, new tokens per minute, the current action with its file, and the
-  criterion, Done-when line or real-test case it works on. Only a coworker with recorded work moves; the others sit still and read "idle".
+  criterion, Done-when line or real-test case it works on. Only a coworker with recorded work is at its desk and types; the others read "idle"
+  and spend the time elsewhere in the room (a coffee, a book, a nap on the sofa) until work calls them back.
 - **Checklist.** `claimed` is what the worker says in its own todo list; `proved` comes only from a review's verdict. The current item is
   as exact as the worker keeps that list.
 - **Live log.** The last 30 actions of a running worker, kept in its run record (`agents[].log`) and dropped when it ends. File tools keep
