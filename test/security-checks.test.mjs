@@ -103,6 +103,18 @@ test('SEC-RLS: a new table with no RLS hits; RLS in the same diff, another schem
   assert.deepEqual(rlsRule({ 'test/1.sql': bad['supabase/migrations/1.sql'] }), [])
 })
 
+test('SEC-RLS: a table only MySQL can create is skipped; anything PostgreSQL would accept still hits', () => {
+  const hits = (...s) => rlsRule({ 'm.sql': L(...s) }).length
+  assert.equal(hits('CREATE TABLE IF NOT EXISTS wines_before LIKE wines;'), 0)
+  assert.equal(hits('create table added (', '  id varchar(64) not null,', '  primary key (id)', ') ENGINE=InnoDB CHARACTER SET utf8mb4;'), 0)
+  assert.equal(hits('create table copy (like notes including all);'), 1)
+  assert.equal(hits('create table notes (engine text, id int);'), 1)
+  assert.equal(hits("create table notes (id int, note text default ') engine=InnoDB');"), 1)
+  assert.equal(hits('create table notes (id int); -- ) engine=InnoDB'), 1)
+  // one MySQL table does not clear the next one
+  assert.equal(hits('create table a like b;', 'create table notes (id int);'), 1)
+})
+
 test('SEC-RLS: true policies hit except for select; security definer needs search_path', () => {
   const sql = (s) => rlsRule({ 'm.sql': L(...s.split('\n')) }).map((h) => h.line)
   assert.deepEqual(sql('create policy p on notes for select using (true);'), [])
