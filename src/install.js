@@ -79,13 +79,8 @@ function link(c, target, path) {
   c.say(`linked ${path} → ${target}`)
 }
 
-/**
- * Windows: `ardhan.cmd` beside the CLI link. PowerShell and cmd hand an extensionless file to its file association
- * (an editor opens bin/ardhan.mjs and nothing runs); a .cmd on the same PATH folder wins over it. Ours only when its
- * text is exactly the one written here, like a link that points at its target.
- */
-function cmdShim(c, path) {
-  const text = `@node "${CLI}" %*\r\n`
+/** Write the small script `text` at `path`, or remove it. Ours only when its text is exactly this one, like a link that points at its target. */
+function script(c, path, text) {
   const have = existsSync(path) ? readFileSync(path, 'utf8') : undefined
   if (c.uninstall) {
     if (have === undefined) return c.say(`nothing at ${path}`)
@@ -95,14 +90,25 @@ function cmdShim(c, path) {
   }
   if (have === text) return c.say(`already written ${path}`)
   if (have !== undefined) return c.say(`left alone ${path}: it exists and does not run ${CLI} (move it away, then install again)`)
-  if (!c.dry) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text) }
-  c.say(`wrote ${path} (PowerShell and cmd run the CLI through it)`)
+  if (!c.dry) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, { mode: 0o755 }) }
+  c.say(`wrote ${path} (it runs ${CLI})`)
 }
 
-/** The shared CLI on PATH: the `ardhan` link, plus `ardhan.cmd` on Windows. */
+/**
+ * The shared CLI on PATH: the `ardhan` link. Windows gets two scripts that name the CLI's real path instead: `ardhan` for a bash, which hands node
+ * the link's own `/c/…` path and node cannot open that when path conversion is off (as in the Hermes terminal), and `ardhan.cmd` for
+ * PowerShell and cmd, which open an extensionless file in an editor.
+ */
 function cli(c, bin) {
-  link(c, CLI, bin)
-  if (process.platform === 'win32') cmdShim(c, `${bin}.cmd`)
+  if (process.platform !== 'win32') return link(c, CLI, bin)
+  // the link of an older install goes first: writing through it would overwrite the CLI itself
+  const old = lstatSync(bin, { throwIfNoEntry: false })?.isSymbolicLink() && resolve(dirname(bin), readlinkSync(bin)) === CLI
+  if (old) {
+    if (!c.dry) unlinkSync(bin)
+    c.say(`removed link ${bin}`)
+  }
+  if (!old || !(c.dry || c.uninstall)) script(c, bin, `#!/bin/sh\nexec node ${shellPath(CLI)} "$@"\n`)
+  script(c, `${bin}.cmd`, `@node "${CLI}" %*\r\n`)
 }
 
 /** Add Ardhan's three hooks to a Claude Code / Codex hooks file, or remove them. */
@@ -183,7 +189,7 @@ const SETUP = { hermes, 'claude-code': claudeCode, codex }
  * Set a host up (or take it down). Returns `{ lines, ok }`: what was done, in order.
  * `home` is the home folder to work in (tests pass a temporary one); `env` supplies PATH for finding `hermes`.
  * Hermes goes to `hermesHome(home, env)`.
- * shortcut: the shared `~/.local/bin/ardhan` link is removed only by `all --uninstall` (other hosts still use it).
+ * shortcut: the shared `~/.local/bin/ardhan` is removed only by `all --uninstall` (other hosts still use it).
  */
 export function install(host, { home, dry = false, uninstall = false, env = process.env, now = new Date() } = {}) {
   const hermes = hermesHome(home, env)

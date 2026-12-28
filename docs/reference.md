@@ -678,9 +678,9 @@ ardhan install all --uninstall                           # remove exactly what A
 | Claude Code | `UserPromptSubmit`, `PreToolUse` (matcher `Bash`) and `Stop` hooks in `~/.claude/settings.json`, the skill in `~/.claude/skills/ardhan`, the `/ardhan` command in `~/.claude/commands/ardhan.md` |
 | Codex | the same three hooks in `~/.codex/hooks.json`, the skill in `~/.agents/skills/ardhan` |
 
-Every host also gets `~/.local/bin/ardhan` → `bin/ardhan.mjs`, plus `~/.local/bin/ardhan.cmd` on Windows (PowerShell
-and cmd open an extensionless file in its editor instead of running it). On Windows a folder link is a junction; a
-file link needs Developer Mode or an administrator shell, and the install reports it as FAILED without one. Hooks run `node <checkout>/bin/ardhan.mjs hook <event> --host <host>`.
+Every host also gets `~/.local/bin/ardhan` → `bin/ardhan.mjs`. On Windows that is a small script for Git Bash instead of a link,
+plus `~/.local/bin/ardhan.cmd` (PowerShell and cmd open an extensionless file in its editor instead of running it). On Windows a folder link is a junction; a
+file link (the Claude Code command) needs Developer Mode or an administrator shell, and the install reports it as FAILED without one. Hooks run `node <checkout>/bin/ardhan.mjs hook <event> --host <host>`.
 A hook file is backed up to `~/.ardhan/backups/<time>/` before its first change. An entry whose command contains
 `bin/ardhan.mjs hook` is Ardhan's: a second install changes nothing, and `--uninstall` removes exactly those entries and
 the links Ardhan made. A foreign file at a link path is left alone and reported. The shared `~/.local/bin/ardhan` link is
