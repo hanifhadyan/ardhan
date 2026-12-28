@@ -295,12 +295,14 @@ test('page: data is text, never markup', async () => {
   assert.deepEqual(pg.find(pg.panel, (n) => ['b', 'img', 'script', 'i'].includes(n.tag)), [])
 })
 
-test('tokens: totals, the size against finished runs, models and each agent by stage', async () => {
-  const agent = { role: 'implementer', task: 'T1', model: 'Sonnet 5.5', effort: 'high', new: 1500, cached: 9000, status: 'running' }
-  const usage = { totals: { new: 1500, cached: 9000 }, rate: 300, band: { name: 'big', n: 12, fewer: 9 }, models: [{ name: 'Sonnet 5.5', new: 1500, cached: 9000, pct: 100 }], stages: [{ name: 'Build', new: 1500, cached: 9000, band: null, agents: [agent] }] }
+test('tokens: the size among finished runs, models and stages are drawn, and every bar has its number in words', async () => {
+  const agent = { role: 'implementer', task: 'T1', model: 'Sonnet 5.5', color: 'sonnet', effort: 'high', new: 1500, cached: 9000, status: 'running' }
+  const usage = { totals: { new: 1500, cached: 9000 }, rate: 300, band: { name: 'big', n: 12, fewer: 9, p25: 500, p75: 1000, p95: 2000 }, models: [{ name: 'Sonnet 5.5', color: 'sonnet', new: 1500, cached: 9000, pct: 100 }], stages: [{ name: 'Build', new: 1500, cached: 9000, band: { name: 'over', p25: 1000, p75: 3000, p95: 1 }, models: [{ name: 'Sonnet 5.5', color: 'sonnet', new: 1500 }], agents: [agent] }] }
   const pg = await open({ fetchImpl: ok({ ...BOARD, runs: [mk('A-t', { usage }), mk('A-u', { usage: { ...usage, rate: null, band: null } })] }) })
   pg.run('A-t')
-  assert.match(pg.tab('Tokens'), /1\.5k new · 9\.0k cached · 300 new per minute.*A big run: 9 of your 12 finished runs.*Sonnet 5\.51\.5k9\.0k100%.*Build.*implementer T1 · Sonnet 5\.5 · high1\.5k9\.0krunning/)
+  assert.match(pg.tab('Tokens'), /1\.5k new tokens · big run · 300 per minute now.*more than 9 of your 12 finished runs.*Sonnet 5\.5100%.*Build1\.5kunusually bigBolt · T1implementer · Sonnet 5\.5 · high1\.5krunning9\.0k read again from cache/)
+  assert.deepEqual(pg.find(pg.$('body'), (n) => /^m-|^usual$/.test(n.attrs.class ?? '')).map((n) => [n.attrs.class, n.attrs.style]), [['m-sonnet', 'width:100.00%'], ['usual', 'left:33.33%;width:66.67%'], ['m-sonnet', 'width:50.00%'], ['m-sonnet', 'width:50.00%']])
+  assert.equal(pg.find(pg.$('body'), (n) => n.tag === 'u')[0].attrs.style, 'left:62.50%')
   pg.run('A-u')
   assert.match(pg.tab('Tokens'), /Fewer than 10 finished runs/)
 })

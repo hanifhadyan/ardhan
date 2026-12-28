@@ -77,6 +77,13 @@
   .criterion { border-bottom: 1px solid var(--edge); padding: 12px 0; } .criterion p { margin: 4px 0 0; font-size: 13.5px; } .case summary .clip { flex: 1 1 100px; } .case { margin: 8px 0 0; background: #1f1b22; border-radius: 8px; padding: 6px 11px 8px; font-size: 13.5px; }
   dl { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 5px 10px; margin: 6px 0; } dt { color: var(--mute); } dd { margin: 0; }
   .shots { display: flex; gap: 7px; flex-wrap: wrap; margin: 4px 0; } .shot { padding: 0; border-radius: 6px; overflow: hidden; height: 84px; min-height: 0; } .shot img { display: block; height: 100%; max-width: 150px; object-fit: cover; object-position: top; } dialog img, video { display: block; max-width: 100%; border-radius: 6px; } video { width: 100%; max-height: 420px; background: #100d15; } figure { margin: 8px 0; } figcaption { font-size: 12.5px; color: var(--mute); margin-top: 4px; }
+  .total b { font: normal 32px/1.1 Georgia, serif; color: var(--tx); } .total { margin: 4px 0 12px; color: var(--mute); }
+  .scale { position: relative; display: flex; gap: 2px; margin: 0 0 8px; } .scale > i { height: 12px; font-style: normal; margin-bottom: 20px; } .scale > i:first-child { border-radius: 6px 0 0 6px; } .scale > i:last-of-type { border-radius: 0 6px 6px 0; } .scale small { display: block; padding-top: 15px; } .scale .here small { color: var(--tx); font-weight: 600; }
+  .z-small { background: #4b5f57; } .z-normal { background: #6f9c88; } .z-big { background: #c79a55; } .z-over { background: #d9805c; } .scale u { position: absolute; top: -5px; width: 4px; height: 22px; margin-left: -2px; border-radius: 2px; background: var(--tx); box-shadow: 0 0 0 2px #262128; }
+  .bars { position: relative; display: flex; height: 14px; border-radius: 4px; background: #1f1b22; overflow: hidden; } .bars i { position: relative; flex: none; height: 100%; } .bars .usual { position: absolute; top: 0; } .usual { background: #544851; }
+  .bars i:not(.usual) { height: 8px; margin-top: 3px; } .key { width: 11px; height: 11px; border-radius: 3px; } .legend b { font-weight: 600; } p.legend { margin: 0 0 4px; font-size: 12.5px; }
+  .m-sonnet { background: var(--teal); } .m-opus { background: var(--violet); } .m-gpt { background: var(--gold); } .m-haiku { background: #f18284; } .m-fable { background: #8fb8ff; } .m-other { background: #a8979f; }
+  .stage { flex: 1; min-width: 0; display: grid; grid-template-columns: 158px minmax(60px, 1fr) 56px 82px; gap: 10px; align-items: center; } .stage .num { font-size: 12.5px; } .who { margin: 8px 0 0 16px; } .who > span:first-child { display: flex; gap: 8px; align-items: center; min-width: 0; } .who .portrait { width: 30px; height: 34px; } .who small { display: block; }
   .num { text-align: right; font-family: var(--mono); white-space: nowrap; }
   .plan { margin-top: 10px; font-size: 13px; } .quota { display: block; height: 5px; border-radius: 3px; background: #4b4049; overflow: hidden; margin: 5px 0; } .quota i { display: block; height: 100%; background: var(--sage); } .quota .high { background: var(--gold); } .quota .full { background: #ffab93; }
   .md { overflow-wrap: anywhere; } .md p, .md li { color: var(--tx); } .md ul, .md ol { padding-left: 20px; margin: 6px 0; } .md ul { list-style: disc; } .md h3, .md h4 { border-bottom: 1px solid var(--edge); padding-bottom: 4px; } .md img { display: block; max-width: 100%; max-height: 360px; border-radius: 6px; margin: 6px 0; } .md blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--edge); } .md summary { cursor: pointer; } .md hr { border: 0; border-top: 1px solid var(--edge); } .tablewrap { overflow-x: auto; }
@@ -90,7 +97,7 @@
   .ask { border-bottom: 1px solid var(--edge); padding-bottom: 12px; }
 
   @media (max-width: 940px) { main { display: block; } aside { border-left: 0; } #room { height: clamp(350px, 78vw, 620px); } button { min-height: 44px; } .tag { min-height: 34px; } .run, .card { min-height: 44px; } }
-  @media (max-width: 540px) { h1 { font-size: 20px; } .tag { font-size: 11px; max-width: 180px; } .bar { inset: auto 6px 6px; } .bar .group { gap: 3px; } .bar button, .bar select { padding: 6px 8px; font-size: 13px; } dialog { padding: 14px; } }
+  @media (max-width: 540px) { .stage { grid-template-columns: 112px minmax(40px, 1fr) 50px; gap: 7px; } .stage > .warn { grid-column: 2 / -1; } .stage > .warn:empty { display: none; } h1 { font-size: 20px; } .tag { font-size: 11px; max-width: 180px; } .bar { inset: auto 6px 6px; } .bar .group { gap: 3px; } .bar button, .bar select { padding: 6px 8px; font-size: 13px; } dialog { padding: 14px; } }
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 </style>
 </head>
@@ -488,16 +495,28 @@
       markdown(v.body, r.images), v.commits && [el('h3', null, 'Commits'), el('pre', null, v.commits)], v.stat && [el('h3', null, 'Changed files'), el('pre', null, v.stat)]]
   }
   const BANDS = { small: 'small', normal: 'normal', big: 'big', over: 'unusually big' }
+  const wide = (part, whole) => `width:${whole > 0 ? clamp((part / whole) * 100, 0, 100).toFixed(2) : 0}%`
+  /** One bar of new tokens, a colour per model. `most` is the value a full track stands for; `usual` marks the range of the user's own runs. The words beside it say the same. */
+  const bar = (parts, most, usual) => el('span', { class: 'bars', 'aria-hidden': 'true' }, usual && el('i', { class: 'usual', style: `left:${((usual.p25 / most) * 100).toFixed(2)}%;${wide(usual.p75 - usual.p25, most)}` }),
+    parts.filter((m) => m.new > 0).map((m) => el('i', { class: `m-${m.color}`, title: `${m.name}: ${amount(m.new)} new`, style: wide(m.new, most) })))
+  /** Where the run's tokens went, drawn: its size among the user's finished runs, the models, then each stage with its agents inside. */
   function tokens(r) {
     const u = r.usage
-    if (!u?.stages?.length) return el('p', null, 'No tokens recorded yet.')
-    const size = (b) => (Object.hasOwn(BANDS, b?.name ?? '') ? BANDS[b.name] : '')
-    const row = (what, x, side = '') => el('tr', null, el('td', null, what), el('td', { class: 'num' }, amount(x.new)), el('td', { class: 'num' }, amount(x.cached)), el('td', null, side))
-    const table = (head, side, rows) => el('div', { class: 'tablewrap' }, el('table', null, el('tr', null, [head, 'New', 'Cached', side].map((h) => el('th', { scope: 'col' }, h))), rows))
-    return [el('p', null, `${amount(u.totals.new)} new · ${amount(u.totals.cached)} cached${u.rate == null ? '' : ` · ${amount(u.rate)} new per minute`}`),
-      el('p', null, u.band ? `A ${size(u.band)} run: ${u.band.fewer} of your ${u.band.n} finished runs of the last 30 days used fewer new tokens.` : 'Fewer than 10 finished runs to compare with.'),
-      table('Model', 'Share', u.models.map((m) => row(m.name, m, `${m.pct}%`))), el('h3', null, 'By stage'),
-      table('Stage', 'Size', u.stages.map((s) => [row(el('b', null, s.name), s, size(s.band)), s.agents.map((a) => row(`${a.role}${a.task ? ` ${a.task}` : ''} · ${a.model}${a.effort ? ` · ${a.effort}` : ''}`, a, a.status))]))]
+    if (!u?.stages?.length || !(u.totals.new > 0)) return el('p', null, 'No tokens recorded yet.')
+    const b = u.band, size = (x) => (Object.hasOwn(BANDS, x?.name ?? '') ? BANDS[x.name] : ''), loud = (x) => /^(big|over)$/.test(x?.name)
+    const end = b && Math.max(b.p95 * 1.2, u.totals.new * 1.05)
+    const most = Math.max(1, ...u.stages.flatMap((s) => [s.new, s.band?.p75 ?? 0]))
+    return [
+      el('div', { class: 'total' }, el('b', null, amount(u.totals.new)), el('span', null, ' new tokens', size(b) && [' · ', el('span', { class: loud(b) ? 'warn' : '' }, `${size(b)} run`)], u.rate != null && ` · ${amount(u.rate)} per minute now`)),
+      b ? [el('div', { class: 'scale', 'aria-hidden': 'true' }, [['small', 0, b.p25], ['normal', b.p25, b.p75], ['big', b.p75, b.p95], ['over', b.p95, end]].map(([k, from, to]) => el('i', { class: `z-${k}${k === b.name ? ' here' : ''}`, style: wide(to - from, end) }, el('small', null, k === 'over' ? 'huge' : k))), el('u', { style: `left:${((u.totals.new / end) * 100).toFixed(2)}%` })),
+        el('p', null, `Used more than ${b.fewer} of your ${b.n} finished runs of the last 30 days.`)] : el('p', null, 'Fewer than 10 finished runs to compare with.'),
+      el('h3', null, 'By model'), bar(u.models, u.totals.new),
+      el('div', { class: 'legend' }, u.models.filter((m) => m.new > 0).map((m) => el('span', null, el('i', { class: `key m-${m.color}` }), m.name, el('b', null, m.pct ? `${m.pct}%` : '<1%')))),
+      el('h3', null, 'By stage'), u.stages.some((s) => s.band) && el('p', { class: 'legend' }, el('span', null, el('i', { class: 'key usual' }), 'your usual range')),
+      u.stages.map((s) => fold(`tokens/${s.name}`, false, el('span', { class: 'stage' }, el('b', null, s.name), bar(s.models ?? [], most, s.band), el('span', { class: 'num' }, amount(s.new)), el('small', { class: 'warn' }, loud(s.band) && size(s.band))),
+        s.agents.map((a) => el('div', { class: 'stage who' }, el('span', null, portrait(crewOf(a.role)), el('span', null, `${looks[crewOf(a.role)].name}${a.task ? ` · ${a.task}` : ''}`, el('small', null, `${a.role} · ${a.model}${a.effort ? ` · ${a.effort}` : ''}`))), bar([{ name: a.model, color: a.color, new: a.new }], most), el('span', { class: 'num' }, amount(a.new)), el('small', { class: 'warn' }, a.status !== 'done' && a.status))),
+        el('p', null, `${amount(s.cached)} read again from cache.`))),
+      el('p', null, `Not in the bars: ${amount(u.totals.cached)} tokens read again from cache.`)]
   }
   const TABS = { proof: ['Proof', proof], timeline: ['Timeline', timeline], files: ['Files', files], review: ['Review', review], ship: ['Ship', ship], usage: ['Tokens', tokens] }
   const shipping = (r) => !r.kind && (r.preview || (r.wait && /^(ready|ship)$/.test(r.stage)))

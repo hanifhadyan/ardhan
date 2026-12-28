@@ -770,8 +770,8 @@ What it shows:
     screenshots and videos, and the commit they ran on. Then Ardhan's own checks. A run without real tests says so.
   - **Files**, with what the reviewer says to look at. **Ship** (the prepared preview) and **Review** (the draft) only when there is one. **Tokens.**
   - What agents wrote is shown with secrets and local paths removed (`quote` in `src/timeline.js`). `ardhan board --json` does not carry it.
-- **Tokens.** New and cached tokens of the run, by model and by stage (Plan, Build, Review, Real test, UI / UX, Repair, Retro), down to
-  each agent. The size (small, normal, big, unusually big: below p25, to p75, to p95, above) compares with the finished runs of the
+- **Tokens.** Drawn as bars: the run's new tokens on the scale of your finished runs, the share of each model, and each stage (Plan, Build,
+  Review, Real test, UI / UX, Repair, Retro) against your usual range (p25 to p75). Open a stage for its agents. Cached tokens are given in words. The size (small, normal, big, unusually big: below p25, to p75, to p95, above) compares with the finished runs of the
   last 30 days; it needs 10 of them.
 - **Plans.** One per subscription (Claude Max, ChatGPT Plus): new tokens of the last 24 hours by model, and the quota
   windows from `~/.ardhan/quota.json` when that file has them (opening the settings refreshes it). A window that has reset since is left out.

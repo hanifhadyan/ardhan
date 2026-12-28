@@ -722,7 +722,7 @@ test('usage: totals, model strip and stages in flow order come from the agents\'
   assert.deepEqual(usage.stages.map((s) => [s.name, s.new, s.cached]), [['Build', 5000, 500], ['Review', 800, 500], ['Retro', 10, 500]])
   assert.deepEqual(usage.stages[1].models, [{ id: 'claude/claude-opus-4-8', name: 'Opus 4.8', color: 'opus', new: 800, cached: 500, all: 1300 }])
   assert.deepEqual([usage.stages[1].all, usage.rate], [1300, 400]) // the page does no token arithmetic: all and the run's rate come from here
-  assert.deepEqual(usage.stages[1].agents, [{ role: 'reviewer', task: null, model: 'Opus 4.8', effort: 'high', new: 800, cached: 500, all: 1300, status: 'running', rate: 400 }]) // 800 new tokens in 2 minutes
+  assert.deepEqual(usage.stages[1].agents, [{ role: 'reviewer', task: null, model: 'Opus 4.8', color: 'opus', effort: 'high', new: 800, cached: 500, all: 1300, status: 'running', rate: 400 }]) // 800 new tokens in 2 minutes
   assert.deepEqual(usage.stages[0].agents.map((a) => [a.status, a.rate]), [['done', null]]) // a finished agent has no rate
 })
 

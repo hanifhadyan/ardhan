@@ -134,7 +134,7 @@ const BASELINE_MIN = 10 // runs (or runs that used a stage) a band needs
 const STAGE_OF = { planner: 'Plan', implementer: 'Build', reviewer: 'Review', 'task-reviewer': 'Review', 'cross-check': 'Review', 'security-reviewer': 'Review', tester: 'Real test', 'ui-reviewer': 'UI / UX', 'ux-reviewer': 'UI / UX', repairer: 'Repair', debugger: 'Repair', auditor: 'Audit', retro: 'Retro' }
 const STAGES = [...new Set(Object.values(STAGE_OF))]
 const PLANS = { claude: 'Claude Max', codex: 'ChatGPT Plus' }
-const colorOf = (m = '') => (/opus/i.test(m) ? 'opus' : /sonnet/i.test(m) ? 'sonnet' : /haiku/i.test(m) ? 'haiku' : /^gpt/i.test(m) ? 'gpt' : 'other')
+const colorOf = (m = '') => (/opus/i.test(m) ? 'opus' : /sonnet/i.test(m) ? 'sonnet' : /haiku/i.test(m) ? 'haiku' : /fable/i.test(m) ? 'fable' : /^gpt/i.test(m) ? 'gpt' : 'other')
 
 /** What an agent has used: its final `tokens`, or the running count while it works. */
 const tokensOf = (a) => a.tokens ?? (a.status === 'running' ? a.liveTokens : undefined)
@@ -211,7 +211,7 @@ function usageEntry(r, now, baseline) {
       cached: sum(g, 'cached'),
       all: sum(g) + sum(g, 'cached'),
       models: modelsOf(g).map((m) => ({ id: m.key, name: m.name, color: m.color, new: m.new, cached: m.cached, all: m.all })),
-      agents: g.map((x) => ({ role: x.a.role, task: x.a.task ?? null, model: shortModel(x.a.model), effort: x.a.effort ?? null, new: x.new, cached: x.cached, all: x.new + x.cached, status: x.a.status ?? null, rate: x.rate })),
+      agents: g.map((x) => ({ role: x.a.role, task: x.a.task ?? null, model: shortModel(x.a.model), color: colorOf(x.a.model), effort: x.a.effort ?? null, new: x.new, cached: x.cached, all: x.new + x.cached, status: x.a.status ?? null, rate: x.rate })),
       band: bandOf(others.filter((b) => b.stages.has(name)).map((b) => b.stages.get(name)), sum(g)),
     })),
     band: bandOf(others.map((b) => b.total), total),
