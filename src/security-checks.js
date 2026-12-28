@@ -172,11 +172,15 @@ const publicTable = (m) => (m && (m[1] === undefined || ident(m[1]) === 'public'
 // The clauses alone: what a string, a quoted name or a function body says is no clause.
 const clauses = (s) => s.replace(/(\$\w*\$)[\s\S]*?\1|"(?:[^"]|"")*"|'(?:[^']|'')*'/g, ' "" ')
 
+// MySQL has no row level security. Only forms PostgreSQL refuses to parse count, so no PostgreSQL table gets past the rule:
+// `create table a like b` (PostgreSQL needs parentheses around LIKE) and an `engine =` option after the columns.
+const mysqlTable = (m, s) => /^\s*like\b|\)\s*engine\s*=/i.test(clauses(s.slice(m[0].length)))
+
 /**
  * SEC-RLS over the SQL of one diff: each new table in the public schema enables RLS in the same diff; a policy is open
  * (`using (true)` or `with check (true)`) only as `for select … using (true)`, an intended public read; `security definer`
- * needs `set search_path`. With `full` (file → all its lines) the statement around an added line is judged, so a clause added
- * to an existing statement counts.
+ * needs `set search_path`. A table only MySQL can create is skipped. With `full` (file → all its lines) the statement around
+ * an added line is judged, so a clause added to an existing statement counts.
  * @param {Record<string, Line[]>} sql file → added lines @param {Record<string, Line[]>} [full]
  */
 export function rlsRule(sql, full = {}) {
@@ -200,7 +204,7 @@ export function rlsRule(sql, full = {}) {
     const table = publicTable(m)
     if (table !== null) {
       // an enable further down the same file protects it too: the change may have touched only the table's first line
-      if (header && !enabled.has(table) && !st.slice(i + 1).some((x) => publicTable(ENABLE_RLS.exec(x.sql)) === table)) out.push(hit('SEC-RLS', file, line, `table ${m[2]} has no row level security`, 'add "alter table … enable row level security" and a policy in the same change'))
+      if (header && !mysqlTable(m, s) && !enabled.has(table) && !st.slice(i + 1).some((x) => publicTable(ENABLE_RLS.exec(x.sql)) === table)) out.push(hit('SEC-RLS', file, line, `table ${m[2]} has no row level security`, 'add "alter table … enable row level security" and a policy in the same change'))
     } else if (/^(?:create|alter)\s+policy\b/i.test(s)) {
       const cmd = /\bfor\s+(select|insert|update|delete|all)\b/i.exec(bare)?.[1].toLowerCase() ?? 'all'
       const open = /\bwith\s+check\s*\(\s*true\s*\)/i.test(bare) || (cmd !== 'select' && /\busing\s*\(\s*true\s*\)/i.test(bare))
