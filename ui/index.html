@@ -455,7 +455,7 @@
   function fillRunView(r, list) {
     const tab = st.tab ?? firstTab(r), mr = safeUrl(String(r.mr ?? r.preview?.mr ?? ''))
     uploadBase = forgeBase(mr)
-    sync($('head'), [r], () => 'head', () => el('div'), () => [el('h2', null, `${r.name}${r.ref ? ` · ${r.ref}` : ''}`), el('p', null, r.title), el('small', null, `${r.project} · ${r.id}${r.repairs > 0 ? ` · ${r.repairs} repair${r.repairs === 1 ? '' : 's'}` : ''} `, mr && link(mr, 'Open the MR'))])
+    sync($('head'), [r], () => 'head', () => el('div'), () => [el('h2', null, `${r.name}${r.ref ? ` · ${r.ref}` : ''}`), el('p', null, r.title), el('small', null, `${r.project} · ${r.id}${r.repairs > 0 ? ` · ${r.repairs} repair${r.repairs === 1 ? '' : 's'}` : ''} `, mr && link(mr, 'Open the MR')), r.can?.length ? el('div', { class: 'group' }, r.can.map((a) => el('button', { class: 'quiet', click: () => halt(r.id, a) }, HALT[a][0]))) : ''])
     sync($('ask'), r.wait ? [r.wait] : [], () => 'ask', () => el('div', { class: 'job' }), askBox)
     syncCards(list)
     const checks = (r.now ?? []).filter((x) => !x.role).map((x) => x.label)
@@ -515,11 +515,15 @@
   const send = async (path, body) => { const res = await post(path, body), out = await res.json(); if (!res.ok) throw new Error(out.error); return out }
   const b64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)))
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
-  /** Read the spec or the ship preview of a run as it is now, then say yes to exactly that with Windows Hello. */
+  const YES = { // what each signed decision says: its button in the list, on the dialog, while it runs, and the title after it
+    approve: { open: 'Read and approve', word: 'Approve and start', busy: 'Starting the run…', done: 'Approved' },
+    ship: { open: 'Read and ship', word: 'Mark ready', busy: 'Marking it ready…', done: 'Marked ready' },
+    resume: { open: 'Resume', word: 'Resume', busy: 'Resuming the run…', done: 'Resumed' } }
+  /** Read the spec or the ship preview of a run as it is now (or why it stands still), then say yes to exactly that with Windows Hello. */
   function decide(id) {
     const r = st.runs.find((x) => x.id === id), d = r?.wait?.decision
     if (!d) return show('This changed', el('p', null, 'It changed since the page showed it. Open it again.'))
-    const approve = d.action === 'approve', word = approve ? 'Approve and start' : 'Mark ready'
+    const approve = d.action === 'approve', say = YES[d.action]
     const err = el('p', { class: 'warn', role: 'alert' })
     const yes = el('button', { click: async () => {
       yes.disabled = true
@@ -528,16 +532,16 @@
         const { key, challenge } = await send('/api/ask', d)
         if (!key) return setUp(d)
         const { response } = await navigator.credentials.get({ publicKey: { challenge: unb64(challenge), rpId: 'localhost', allowCredentials: [{ type: 'public-key', id: unb64(key) }], userVerification: 'required', timeout: 110_000 } })
-        err.textContent = approve ? 'Confirmed. Starting the run…' : 'Confirmed. Marking it ready…'
+        err.textContent = `Confirmed. ${say.busy}`
         const { text } = await send('/api/yes', { clientData: b64(response.clientDataJSON), authData: b64(response.authenticatorData), signature: b64(response.signature) })
         await load()
-        return show(approve ? 'Started' : 'Marked ready', el('p', { role: 'status' }, text))
+        return show(say.done, el('p', { role: 'status' }, text))
       } catch (e) { err.textContent = e.name === 'NotAllowedError' ? 'Windows Hello was cancelled or timed out. Nothing was done.' : e.name === 'TypeError' ? 'No clear answer from Ardhan. Check the run before you try again.' : e.message }
       yes.disabled = false
-    } }, `${word} with Windows Hello`)
+    } }, `${say.word} with Windows Hello`)
     const here = location.hostname === 'localhost'
-    show(r.wait.ask, el('p', null, `${r.project} · ${r.name} · ${r.id}`), el('p', null, approve ? 'Your yes starts the run with exactly this spec.' : r.wait.does),
-      approve ? markdown(r.spec, r.images) : ship(r), el('p', null, approve ? 'Version ' : 'Preview ', el('code', null, d.sha.slice(0, 12))),
+    show(r.wait.ask, el('p', null, `${r.project} · ${r.name} · ${r.id}`), el('p', null, approve ? 'Your yes starts the run with exactly this spec.' : d.action === 'resume' ? 'It goes on from its last saved step with the spec you approved, and uses tokens again.' : r.wait.does),
+      approve ? markdown(r.spec, r.images) : d.action === 'ship' && ship(r), el('p', null, d.action === 'ship' ? 'Preview ' : 'Spec version ', el('code', null, d.sha.slice(0, 12))),
       here ? yes : el('p', null, 'Windows Hello works only on the localhost address: ', el('a', { href: `http://localhost:${location.port}/` }, 'open it there')), err)
   }
   /** Once per machine: make the key here, then the user confirms its code in the chat, so no program can add a key of its own. */
@@ -555,13 +559,33 @@
     } }, 'Set up Windows Hello')
     show('Set up Windows Hello once', el('p', null, 'Your face, finger or PIN will be your yes on this page. An agent cannot give it for you.'), el('p', null, 'If Windows Hello ever asks when you did not click here, cancel it.'), make, err)
   }
+  const HALT = {
+    pause: ['Pause', 'Its agent stops now. The work so far is kept, the run stays here, and Resume goes on from its last saved step.'],
+    cancel: ['Cancel run', 'The run ends and leaves this page. Its worktree and branch are kept.'] }
+  /** Pause or cancel a run, after one question. No Windows Hello: it only ends work. */
+  function halt(id, action) {
+    const r = st.runs.find((x) => x.id === id), [word, does] = HALT[action]
+    if (!r?.can?.includes(action)) return show('This changed', el('p', null, 'The run is no longer in that state.'))
+    const err = el('p', { class: 'warn', role: 'alert' })
+    const go = el('button', { click: async () => {
+      go.disabled = true
+      err.textContent = 'Stopping…'
+      try {
+        const { text } = await send('/api/stop', { run: id, action })
+        await load()
+        return show(action === 'pause' ? 'Paused' : 'Cancelled', el('p', { role: 'status' }, text))
+      } catch (e) { err.textContent = e.name === 'TypeError' ? 'No clear answer from Ardhan. Check the run before you try again.' : e.message }
+      go.disabled = false
+    } }, action === 'pause' ? 'Pause it' : 'Yes, cancel it')
+    show(`${word}?`, el('p', null, `${r.project} · ${r.name} · ${r.id}`), el('p', null, does), el('div', { class: 'group' }, go, el('button', { class: 'quiet', click: () => dialog.close() }, 'Keep it as it is')), err)
+  }
   const copyBox = (message) => {
     const copy = el('button', { click: async () => { try { await navigator.clipboard.writeText(message); copy.textContent = 'Copied' } catch { copy.textContent = 'Select the text and copy it' } } }, 'Copy message')
     return [el('pre', null, message), copy]
   }
   /** What a waiting run needs from the user: a decision to take here, and the message to paste. */
   function askBox(w) {
-    return [el('h3', { class: 'warn' }, w.ask), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), w.decision && el('p', null, el('button', { click: () => decide(w.decision.run) }, w.decision.action === 'approve' ? 'Read and approve' : 'Read and ship')), copyBox(w.message)]
+    return [el('h3', { class: 'warn' }, w.ask), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), w.decision && el('p', null, el('button', { click: () => decide(w.decision.run) }, YES[w.decision.action].open)), copyBox(w.message)]
   }
   const details = (r) => el('button', { class: 'quiet', click: () => pickRun(r.id) }, 'Open details')
   const needsYou = () => show('Needs you', needy().map((r) => el('div', { class: 'ask' }, el('p', null, `${r.project} · ${r.name} · ${r.title}`), askBox(r.wait), details(r))),

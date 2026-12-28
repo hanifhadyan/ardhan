@@ -5,7 +5,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
-import { ardhanHome, atomicWrite } from './store.js'
+import { ardhanHome, atomicWrite, pauseText } from './store.js'
 
 export const MAX_LESSONS = 30
 export const LESSON_KINDS = ['checks', 'build', 'scope', 'process', 'tests']
@@ -159,7 +159,7 @@ export function factsOf(run) {
   const rounds = run.history?.length ?? 0
   if (run.outcome === 'BLOCKED') facts.push(`outcome: blocked (${run.blocked?.reason}): ${one(run.blocked?.detail, 300)}`)
   else if (facts.length && run.outcome === 'READY') facts.push(`outcome: ready after ${rounds} round(s)`)
-  else if (facts.length && run.outcome === 'PAUSED') facts.push(run.paused?.reason === 'remote_diverged' ? `outcome: paused, ${one(run.paused.detail, 200)}` : `outcome: paused, ${run.paused?.provider} usage limit`)
+  else if (facts.length && run.outcome === 'PAUSED') facts.push(run.paused?.reason === 'remote_diverged' ? `outcome: paused, ${one(run.paused.detail, 200)}` : `outcome: ${pauseText(run).replace(/^(?!paused)/, 'paused, ')}`)
   return [...new Set(facts)].slice(0, 25)
 }
 

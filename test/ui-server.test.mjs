@@ -471,3 +471,25 @@ test('a signed yes: runs only for the exact spec or preview that was read, and f
     await withServer(store, async (port) => assert.equal((await get(port, { method: 'POST', path: '/api/ask' })).status, 405)) // nothing to act with: no route
   })
 })
+
+test('/api/stop: only this page, only pause or cancel of a run that exists; a resume needs the signature', async () => {
+  await withHome(async ({ home }) => {
+    const store = new Store(home)
+    store.save({ id: 'A-run', goal: 'g', repo: '/r', createdAt: 1, updatedAt: 1, steps: [], history: [], agents: [], stage: 'paused', paused: { reason: 'user', at: 1 }, spec: { title: 't', text: 't', sha256: 'a'.repeat(64) }, approval: { sha256: 'a'.repeat(64) } })
+    const acted = []
+    const server = await startUi({ store, port: 0, act: async (d) => { acted.push(d); return { ok: d.action === 'cancel', text: 'said' } } })
+    try {
+      const { port } = server.address()
+      const own = `http://127.0.0.1:${port}`
+      const post = async (path, body, origin = own) => { const r = await fetch(own + path, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }); return [r.status, await r.json()] }
+      assert.equal((await post('/api/stop', { run: 'A-run', action: 'cancel' }, 'https://evil.example'))[0], 403)
+      for (const bad of [{ run: 'A-run', action: 'resume' }, { run: 'A-run', action: 'ship' }, { run: 'A-no', action: 'cancel' }, { run: ['A-run'], action: 'cancel' }, { run: '../A-run', action: 'cancel' }, {}]) assert.equal((await post('/api/stop', bad))[0], 400, JSON.stringify(bad))
+      assert.deepEqual(acted, [])
+      assert.deepEqual(await post('/api/stop', { run: 'A-run', action: 'cancel', extra: 1 }), [200, { text: 'said' }])
+      assert.deepEqual(await post('/api/stop', { run: 'A-run', action: 'pause' }), [409, { error: 'said' }])
+      assert.deepEqual(acted, [{ action: 'cancel', run: 'A-run' }, { action: 'pause', run: 'A-run' }])
+      assert.deepEqual(await post('/api/ask', { action: 'resume', run: 'A-run', sha: 'a'.repeat(64) }), [200, { key: null }])
+      assert.equal((await post('/api/yes', { action: 'resume', run: 'A-run', sha: 'a'.repeat(64) }))[0], 403)
+    } finally { server.close(); server.closeAllConnections() }
+  })
+})

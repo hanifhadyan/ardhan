@@ -141,8 +141,7 @@ export function nodeRunner() {
       let ending // the abort's tree kill: the call resolves only after it
       const onAbort = () => {
         aborted = true
-        if (group) ending = endTree(child.pid).then(() => { child.stdout.destroy(); child.stderr.destroy() }) // a survivor holding the pipes cannot block 'close'
-        else { kill('SIGTERM'); setTimeout(() => kill('SIGKILL'), 5000).unref() }
+        ending = endTree(child.pid).then(() => { child.stdout.destroy(); child.stderr.destroy() }) // a survivor holding the pipes cannot block 'close'
       }
       signal?.addEventListener('abort', onAbort, { once: true })
       const timer = setTimeout(() => kill('SIGTERM'), timeoutMs)
@@ -335,9 +334,10 @@ export function cpuSince(prev, cur) {
  * End `pid`, its process group (even when the leader is already gone) and every descendant, whatever session it is in:
  * SIGTERM, then SIGKILL after `graceMs`; resolves once all are gone, or about 2 s after the SIGKILL. Descendants are kept
  * by pid once seen, so a worker that is reparented stays ours, and every process in the group of `pid` or of a descendant
- * is tracked by group id, so an orphan outlives its group leader's exit. POSIX only (callers keep child.kill() on win32).
+ * is tracked by group id, so an orphan outlives its group leader's exit. Windows: `taskkill /T /F`, which has no gentle form for a process without a window.
  */
 export async function endTree(pid, graceMs = 5000) {
+  if (process.platform === 'win32') return void await new Promise((done) => spawn('taskkill', ['/T', '/F', '/PID', String(pid)], { stdio: 'ignore', windowsHide: true }).on('error', done).on('close', done))
   const pids = new Set([pid])
   const groups = new Set([pid])
   const sent = new Set()

@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { QUEUE_SLOTS, canQueue, isQueued, queuePlan, queueTask } from '../src/queue.js'
-import { board } from '../src/board.js'
+import { board, decisionOf } from '../src/board.js'
 
 const NOW = 10_000_000_000
 const H = 3_600_000
@@ -64,4 +64,16 @@ test('queueTask: quotes survive in the task, a refusal is told, other systems ge
   await assert.rejects(queueTask(async () => ({ code: 1, stdout: '', stderr: 'Access is denied.\nmore' }), 'x', 'win32').on(), /refused: Access is denied\.$/)
   await assert.rejects(queueTask(null, '/x/ardhan.mjs', 'linux').on(), /\* \* \* \* \* .*ardhan\.mjs queue tick/)
   assert.equal(await queueTask(null, 'x', 'linux').isOn(), false)
+})
+
+test('board: a working run can be paused, any unfinished one cancelled; a resume is offered only with an approved spec and nothing left to decide', () => {
+  const alive = { alive: (pid) => pid === 7 }
+  const of = (r) => board({ list: () => [r] }, { now: NOW, readers: alive }).runs[0]
+  assert.deepEqual([of(live('A1')).can, of(run('A1')).can, of(dead('A1', { queue: undefined })).can, of(live('A1', { kind: 'review' })).can], [['pause', 'cancel'], ['cancel'], ['cancel'], ['cancel']])
+  assert.deepEqual(of(run('A1', { stage: 'done' })).can, [])
+  const paused = (reason) => run('A1', { queue: undefined, stage: 'paused', paused: { reason, at: 1 } })
+  assert.equal(of(paused('user')).why, 'Paused by you')
+  assert.deepEqual(of(paused('user')).wait.decision, { action: 'resume', run: 'A1', sha: 'x' })
+  assert.deepEqual(of(dead('A1', { queue: undefined })).wait.decision, { action: 'resume', run: 'A1', sha: 'x' })
+  for (const r of [paused('remote_diverged'), { ...paused('user'), approval: null }, { ...paused('user'), kind: 'review' }, run('A1', { stage: 'blocked', blocked: { reason: 'needs_info' } }), live('A1'), run('A1', { stage: 'cancelled' })]) assert.notEqual(decisionOf(r)?.action, 'resume')
 })

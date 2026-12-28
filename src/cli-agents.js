@@ -309,7 +309,6 @@ export function streamRun(argv, { cwd, stdin = '', env, inherit = true, timeoutM
     const kill = (reason) => {
       if (why) return
       why = reason
-      if (process.platform === 'win32') { try { child.kill() } catch { /* gone */ } return }
       ending = endTree(child.pid).then(() => { child.stdout.destroy(); child.stderr.destroy() }) // a survivor holding the pipes cannot block 'close'
     }
     const total = setTimeout(() => kill('timeout'), timeoutMs)

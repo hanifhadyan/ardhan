@@ -10,6 +10,20 @@ const NO_RESET_MS = 60 * 60_000 // a limit that named no reset time is tried aga
 const ENDED = ['approve', 'ready', 'ship', 'blocked', 'paused', 'done', 'cancelled', 'plan']
 export const TASK = 'Ardhan_Queue'
 
+/** Does the run's engine work now? A pid from before this boot belongs to another process. */
+export const engineAlive = (r, { bootAt = Date.now() - uptime() * 1000, alive = pidAlive } = {}) => Boolean(r?.executor?.pid) && !r.executor.endedAt && !(r.executor.at < bootAt) && alive(r.executor.pid)
+/** Did the engine end without ending the run (a crash, a restart)? The record still says it works. */
+export const engineGone = (r, o) => !ENDED.includes(r.stage) && Boolean(r.executor?.pid) && !r.executor.endedAt && !engineAlive(r, o)
+
+/** Turn the record of a run whose engine is gone into a paused one, which resume continues from the last saved step. `reason`: `interrupted` or `user`. */
+export function pauseRecord(x, reason, now = Date.now()) {
+  for (const s of x.steps ?? []) if (s.state === 'running') Object.assign(s, { state: 'failed', endedAt: now })
+  for (const a of x.agents ?? []) if (a.status === 'running') Object.assign(a, { status: 'cancelled', endedAt: now })
+  Object.assign(x, { stage: 'paused', stageAt: now, outcome: 'PAUSED', paused: { reason, at: now } })
+  delete x.blocked
+  if (x.executor) x.executor.endedAt ??= now
+}
+
 const limited = (r) => r.stage === 'paused' && r.paused?.reason === 'usage_limit'
 const limitEnds = (r) => r.paused.resetAt ?? r.paused.at + NO_RESET_MS
 const approved = (r) => Boolean(r.approval) && r.approval.sha256 === r.spec?.sha256
@@ -26,10 +40,9 @@ export const isQueued = (r) => Boolean(r.queue) && (canQueue(r) || (r.stage === 
  * @param {object[]} runs every run record @param {{ now?: number, bootAt?: number, alive?: (pid: number) => boolean, provider?: string }} o
  */
 export function queuePlan(runs, { now = Date.now(), bootAt = now - uptime() * 1000, alive = pidAlive, provider } = {}) {
-  // a pid from before this boot belongs to another process now
-  const live = (r) => Boolean(r.executor?.pid) && !r.executor.endedAt && !(r.executor.at < bootAt) && alive(r.executor.pid)
+  const live = (r) => engineAlive(r, { bootAt, alive })
   const queued = runs.filter((r) => r.queue).sort((a, b) => a.queue.at - b.queue.at)
-  const dead = queued.filter((r) => !ENDED.includes(r.stage) && r.executor?.pid && !r.executor.endedAt && !live(r))
+  const dead = queued.filter((r) => engineGone(r, { bootAt, alive }))
   const interrupted = dead.filter((r) => (r.queue.restarts ?? 0) < MAX_RESTARTS)
   const drop = queued.filter((r) => !live(r) && !isQueued(r) && !interrupted.includes(r))
   const busy = runs.filter(live)

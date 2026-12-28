@@ -15,7 +15,7 @@ test('page is one file: no external request, no markup from data, two reads and 
   assert.doesNotMatch(PAGE, /innerHTML|insertAdjacentHTML|document\.write|eval\(/)
   assert.doesNotMatch(PAGE, /<(link|img|iframe|script\s+src)\b/i)
   assert.equal([...PAGE.matchAll(/method:/g)].length, 1) // `post`
-  assert.deepEqual([...PAGE.matchAll(/(?:post|send)\('([^']+)'/g)].map((m) => m[1]).sort(), ['/api/ask', '/api/passkey', '/api/roles', '/api/yes'])
+  assert.deepEqual([...PAGE.matchAll(/(?:post|send)\('([^']+)'/g)].map((m) => m[1]).sort(), ['/api/ask', '/api/passkey', '/api/roles', '/api/stop', '/api/yes'])
   assert.deepEqual([...PAGE.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].split(',')[0]), ['path', "'/api/settings'", "'/api/board'"])
   assert.match(PAGE, /target: '_blank', rel: 'noopener noreferrer'/)
   assert.match(PAGE, /@media \(prefers-reduced-motion: reduce\)[^}]*animation: none !important; transition: none !important/)
@@ -399,12 +399,12 @@ test('approve on the page: the whole spec is shown, and only a Windows Hello sig
   const asked = []
   const credentials = { get: async ({ publicKey }) => { asked.push(publicKey); return { response: { clientDataJSON: buf('c'), authenticatorData: buf('a'), signature: buf('s') } } } }
   const { sent, dialog, yes } = await openDecision({ '/api/ask': [true, { key: 'aWQ=', challenge: 'YWJj' }], '/api/yes': [true, { text: 'A-spec started' }] }, { credentials })
-  assert.match(dialog.textContent, /Login.*AC1: works.*Version abcdef012345/s)
+  assert.match(dialog.textContent, /Login.*AC1: works.*Spec version abcdef012345/s)
   assert.deepEqual(sent, [])
   await yes().fire('click')
   assert.deepEqual(sent, [['/api/ask', SPEC_RUN.wait.decision], ['/api/yes', { clientData: 'Yw==', authData: 'YQ==', signature: 'cw==' }]])
   assert.deepEqual([asked[0].userVerification, asked[0].rpId, Buffer.from(asked[0].challenge).toString()], ['required', 'localhost', 'abc'])
-  assert.match(dialog.textContent, /Started.*A-spec started/)
+  assert.match(dialog.textContent, /Approved.*A-spec started/)
 })
 
 test('approve on the page: a cancelled prompt or a changed spec does nothing and says so; 127.0.0.1 links to localhost', async () => {
@@ -427,4 +427,28 @@ test('Windows Hello setup: the page offers the key and gives the chat message th
   await pg.button('Set up Windows Hello', dialog).fire('click')
   assert.deepEqual(sent.at(-1), ['/api/passkey', { id: 'aWQ=', publicKey: 'cGs=' }])
   assert.match(dialog.textContent, /Ardhan, yes: run ardhan passkey 3f2a9c1b77de/)
+})
+
+test('pause and cancel: one question, then exactly that run and action is sent; "keep it" sends nothing; a refusal is shown', async () => {
+  const sent = []
+  const replies = [[false, { error: 'it is not working now' }], [true, { text: 'Paused A-run' }]]
+  const working = mk('A-run', { stage: 'implement', column: 'build', can: ['pause', 'cancel'] })
+  const pg = await open({ fetchImpl: async (url, o) => {
+    if (!o?.method) return { ok: true, json: async () => ({ ...BOARD, runs: [working] }) }
+    sent.push([url, JSON.parse(o.body)])
+    const [okay, body] = replies.shift()
+    return { ok: okay, json: async () => body }
+  } })
+  pg.$('runs').children[0].fire('click')
+  const dialog = pg.$('dialog')
+  pg.button('Cancel run', pg.$('panel')).fire('click')
+  assert.match(dialog.textContent, /Cancel run\?.*Its worktree and branch are kept/)
+  pg.button('Keep it as it is', dialog).fire('click')
+  assert.deepEqual(sent, [])
+  pg.button('Pause', pg.$('panel')).fire('click')
+  await pg.button('Pause it', dialog).fire('click')
+  assert.match(dialog.textContent, /it is not working now/)
+  await pg.button('Pause it', dialog).fire('click')
+  assert.deepEqual(sent, [['/api/stop', { run: 'A-run', action: 'pause' }], ['/api/stop', { run: 'A-run', action: 'pause' }]])
+  assert.match(dialog.textContent, /Paused A-run/)
 })
