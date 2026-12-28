@@ -24,7 +24,7 @@ test('page is one file: no external request, no markup from data, two reads and 
 })
 
 /** A fake DOM just big enough for the page script. */
-function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = 'localhost' } = {}) {
+function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = 'localhost', art } = {}) {
   class Node {
     constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this._text = ''; this.listeners = {}; this.parent = null; this.dataset = {}; this.style = {}; this.value = ''; this.open = false; this.scrollTop = 0; this.clientWidth = this.clientHeight = this.offsetWidth = this.offsetHeight = this.scrollHeight = 0 }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v) }
@@ -41,7 +41,7 @@ function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = '
     focus() { doc.activeElement = this }
     showModal() { this.open = true }
     close() { this.open = false }
-    getContext() { return {} }
+    getContext() { return art ? art.context : {} }
     getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } }
     querySelectorAll(sel) { return find(this, (n) => n !== this && cls(n, sel.slice(1))) }
     set textContent(v) { this.children = []; this._text = v }
@@ -60,8 +60,8 @@ function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = '
   }
   const timers = []
   vm.runInNewContext(PAGE.match(/<script>([\s\S]*)<\/script>/)[1], {
-    ...(localStorage && { localStorage }), document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame() {}, devicePixelRatio: 1, Date, console,
-    navigator: { clipboard, credentials }, location: { hostname, port: '7311' }, btoa, atob, crypto, Uint8Array, TypeError, matchMedia: () => ({ matches: true, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return Promise.reject(new Error('no art')) } },
+    ...(localStorage && { localStorage }), document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame: (fn) => { if (art) art.frame = fn }, devicePixelRatio: 1, Date, console,
+    navigator: { clipboard, credentials }, location: { hostname, port: '7311' }, btoa, atob, crypto, Uint8Array, TypeError, matchMedia: () => ({ matches: !art, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return art ? Promise.resolve() : Promise.reject(new Error('no art')) } },
   })
   const $ = doc.getElementById
   const child = (box, key) => $(box).children.find((n) => n.dataset.key === key)
@@ -490,4 +490,47 @@ test('pause and cancel: one question, then exactly that run and action is sent; 
   await pg.button('Pause it', dialog).fire('click')
   assert.deepEqual(sent, [['/api/stop', { run: 'A-run', action: 'pause' }], ['/api/stop', { run: 'A-run', action: 'pause' }]])
   assert.match(dialog.textContent, /Paused A-run/)
+})
+
+/** The page with its art on: `frames(n)` runs n animation frames, `crew()` tells what the tooltip says at each coworker's place in the last one. */
+async function openArt(runs) {
+  let clock = 0, at = [0, 0], drawn = []
+  const context = new Proxy({}, { get: (_, k) => (k === 'translate' ? (x, y) => { at = [at[0] + x, at[1] + y] } : k === 'restore' ? () => { at = [0, 0] } : k === 'drawImage' ? (_i, sx, sy, w) => { if (w === 80) drawn[Math.floor(sy / 270)] = at } : () => {}), set: () => true })
+  const art = { context }, board = { ...BOARD, runs }
+  const pg = await open({ art, fetchImpl: async () => ({ ok: true, json: async () => board }) })
+  Object.assign(pg.$('room'), { clientWidth: 1280, clientHeight: 972 }) // the art at its own size
+  const floor = pg.$('floor')
+  return { pg, crew: () => drawn, frames: (n) => { for (let i = 0; i < n; i++) { drawn = []; art.frame(clock += 50) } },
+    says: (i) => { floor.fire('pointermove', { offsetX: drawn[i][0], offsetY: drawn[i][1] - 32 }); return pg.$('tip').textContent },
+    work: async (next) => { board.runs = next; pg.timers.at(-1).fn(); await tick() } }
+}
+
+test('office: idle coworkers live away from every desk; work brings one back to its own and keeps it there; a pause puts everyone in place', async () => {
+  const DESKS = [[496, 304], [396, 574], [478, 616], [536, 700], [618, 742], [880, 640], [924, 549], [308, 525], [535, 333]]
+  const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
+  const working = (role) => [mk('A-w', { now: [{ role, state: 'running', verb: 'edits', target: 'a.js', log: [], todos: [] }] })]
+  const o = await openArt([])
+  o.frames(1)
+  const first = o.crew()
+  assert.equal(first.length, 9)
+  for (const p of first) for (const d of DESKS) assert.ok(p[1] === 652 || far(p, d) > 15, `${p} is at the desk ${d}`) // 652: the sofa, where Prism also works
+  assert.equal(new Set(first.map(String)).size, 9) // nobody shares a spot
+  assert.match(o.says(1), /idle, /)
+  o.frames(1500)
+  assert.ok(o.crew().some((p, i) => far(p, first[i]) > 50)) // they do not stay for ever
+  await o.work(working('reviewer'))
+  o.frames(1500)
+  for (let n = 0; n < 40; n++) {
+    o.frames(50)
+    assert.ok(far(o.crew()[5], DESKS[5]) < 4) // Prism stays at work
+    for (const i of [0, 1, 2, 3, 4, 6, 7, 8]) assert.ok(far(o.crew()[i], [890, 652]) > 4 , 'nobody sleeps beside working Prism')
+  }
+  o.pg.$('motion').fire('click') // pause
+  await o.work(working('implementer'))
+  o.frames(1)
+  o.pg.$('light').fire('change')
+  assert.ok(far(o.crew()[1], DESKS[1]) < 4) // at the desk at once, without a walk
+  const still = o.crew().map(String)
+  o.frames(100); o.pg.$('light').fire('change')
+  assert.deepEqual(o.crew().map(String).filter((p, i) => p !== still[i]), [])
 })

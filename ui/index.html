@@ -765,22 +765,74 @@
   }
   function refresh() { shape = ''; for (const n of [$('crew'), $('runs'), tags]) n.replaceChildren(); render() }
 
-  // ---- the art: decorative, except that only a coworker with recorded work moves ----
+  // ---- the art: decorative, except that only a coworker with recorded work is at a desk; the others are away from it ----
   const art = Object.fromEntries(['cast', 'day', 'rain', 'rail-day', 'rail-rain'].map((n) => { const i = new Image(); i.src = `/office/${n}.png`; return [n, i] }))
   let drawn = false
   const W0 = 1280, H0 = 920, FRAMES = 240, STILL = [2, 0, 0, 7, 0, 0, 0, 0, 0]
   const cam = { x: W0 / 2, y: H0 / 2, zoom: 1, follow: null, scale: 1, ox: 0, oy: 0 }
   let phase = 57
   const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
-  const ease = (x) => { const t = clamp(x, 0, 1); return t * t * (3 - 2 * t) }
   const frame = () => Math.floor(phase) % FRAMES
   // the pose that faces the viewer: animals at a desk turn round only for a moment of their loop
   const facing = (k) => { if (k < 1 || k > 4) return STILL[k]; for (let j = 0; j < 120; j++) if (Math.sin((j * Math.PI) / 30 + k) >= 0.9) return j; return 0 }
-  /** Where a coworker is now: only Vega walks, to Prism and back, and only while a cross-check runs. */
-  function place(i) {
-    if (i !== 8 || !busy.has(8)) return CREW[i].at
-    const f = frame(), m = Math.min(f, FRAMES - f), a = ease((m - 5) / 22), b = clamp((m - 27) / 65, 0, 1), c = ease((m - 92) / 19)
-    return [535 + 3 * a + 182 * b + 77 * c, 333 + 40 * a + 221 * b + 31 * c]
+  // asleep: a frame with closed eyes, or, for an animal that never blinks, one to draw the lids on (their top and the colour of the face)
+  const ASLEEP = [[0], [4, 41, '#f6ab4a'], [56, 39, '#fff0d6'], [46, 39, '#ffeaca'], [36, 38, '#473139'], [38], [29], [21], [12]]
+
+  // ---- what the crew does: work at its own desk; without work, something else at a spot away from every desk ----
+  const SPOTS = {
+    sofa: { at: [890, 652], act: 'nap', does: 'asleep on the sofa' },
+    stool: { at: [866, 522], act: 'coffee', does: 'having a coffee' },
+    corner: { at: [980, 580], act: 'coffee', does: 'having a coffee', flip: true },
+    rug: { at: [708, 644], act: 'read', does: 'reading on the rug' },
+    shelf: { at: [425, 470], act: 'read', does: 'reading by the shelves' },
+    flowers: { at: [318, 652], act: 'water', does: 'watering the flowers', flip: true },
+    palm: { at: [1012, 664], act: 'water', does: 'watering the plants' },
+    sun: { at: [720, 455], act: 'dance', does: 'dancing' },
+    window: { at: [800, 425], act: 'look', does: 'looking out of the window' },
+    mat: { at: [687, 798], act: 'stretch', does: 'stretching on the mat' },
+    floor: { at: [432, 692], act: 'ball', does: 'playing with a ball' },
+  }
+  // every point somebody can stand on or pass (a number is that coworker's own place) and the ways between them, clear of the furniture
+  const POINTS = { ...CREW.map((c) => c.at), ...Object.fromEntries(Object.entries(SPOTS).map(([k, s]) => [k, s.at])),
+    loft: [538, 373], foot: [720, 594], table: [775, 662], hall: [790, 560], bar: [885, 568], behind: [945, 594], gate: [750, 710], door: [738, 775],
+    front: [775, 800], pots: [855, 760], couch: [935, 712], side: [1018, 625], chairs: [605, 818], edge: [692, 834], aisle: [500, 765], open: [400, 732], left: [350, 625], cart: [335, 565], lamp: [350, 505] }
+  const NEXT = {}
+  for (const way of ['0-loft-foot-hall-bar-behind-side-couch-pots-front-door-edge-chairs-aisle-open-left-cart-lamp-shelf', 'foot-table-gate-door', // the main way; every other one ends at a spot or a place, so nobody walks through a coworker there
+    '8-loft', 'sun-hall-window', 'stool-bar-6', 'corner-behind', 'palm-side', '5-couch-sofa', 'rug-foot', 'mat-edge', '4-chairs', '2-aisle-3', 'floor-open', 'flowers-left-1', '7-cart'])
+    way.split('-').forEach((p, n, all) => { if (n) { (NEXT[p] ??= []).push(all[n - 1]); (NEXT[all[n - 1]] ??= []).push(p) } })
+  function route(from, to) {
+    const came = new Map([[from, null]])
+    for (const p of came.keys()) for (const q of NEXT[p]) if (!came.has(q)) came.set(q, p)
+    const way = []
+    for (let p = to; p !== from; p = came.get(p)) way.unshift(p)
+    return way
+  }
+  // `goal`: the point it is at or walks to, over the points in `path`; `rest`: how many ticks of 50 ms it stays there
+  const life = CREW.map((c, i) => ({ at: c.at, node: String(i), goal: String(i), path: [], rest: 0, flip: false }))
+  let started = false
+  const place = (i) => life[i].at
+  const idling = (i) => `idle, ${(!life[i].path.length && SPOTS[life[i].goal]?.does) || 'on a stroll'}`
+  /** Move everyone on by `ticks`; `Infinity` puts them where they belong at once (motion is off, or the page just opened). */
+  function live(ticks) {
+    life.forEach((me, i) => {
+      const on = busy.has(i)
+      // a spot is free when nobody has it and no one works right beside it (the sofa is also Prism's place)
+      const free = (k) => !life.some((o, j) => j !== i && o.goal === k) && ![...busy].some((j) => Math.hypot(CREW[j].at[0] - SPOTS[k].at[0], CREW[j].at[1] - SPOTS[k].at[1]) < 50)
+      const may = !on ? Object.keys(SPOTS).filter(free) : i === 8 ? ['8', 'table'] : [String(i)] // Vega takes a cross-check to Prism and back
+      if (!me.path.length && ticks !== Infinity) me.rest -= ticks
+      const fits = may.includes(me.goal)
+      if (!fits || (!me.path.length && me.rest <= 0 && may.length > 1)) {
+        const others = may.filter((k) => k !== me.goal), from = me.path[0] ?? me.node
+        me.goal = on ? others[0] : others[Math.floor(Math.random() * others.length)]
+        me.path = [...me.path.slice(0, 1), ...route(from, me.goal)]
+        me.rest = on ? 30 : 400 + Math.random() * 800
+      }
+      for (let left = ticks * (on ? 7 : 1.8); me.path.length && left > 0;) { // to work it hurries
+        const [x, y] = POINTS[me.path[0]], dx = x - me.at[0], dy = y - me.at[1], d = Math.hypot(dx, dy)
+        if (dx) me.flip = dx < 0
+        if (d <= left) { me.at = [x, y]; me.node = me.path.shift(); left -= d } else { me.at = [me.at[0] + (dx * left) / d, me.at[1] + (dy * left) / d]; left = 0 }
+      }
+    })
   }
   function sprite(ctx, look, x, y, j, flip) {
     ctx.save()
@@ -789,6 +841,41 @@
     ctx.drawImage(art.cast, (j % 40) * 80, (look.species * 3 + Math.floor(j / 40)) * 90, 80, 90, -40, -78, 80, 90)
     if (SCARVES[look.scarf]) { ctx.fillStyle = SCARVES[look.scarf]; ctx.fillRect(-13, -22, 21, 4); ctx.fillRect(-11, -19, 5, 8) }
     ctx.restore()
+  }
+  /** One coworker in the room. The typing loop plays only for recorded work at its place; walking and idling use the poses that face the viewer. */
+  function coworker(i, f, night) {
+    const me = life[i], look = looks[i], k = look.species, walks = me.path.length > 0, works = busy.has(i) && !walks
+    const spot = busy.has(i) || walks ? null : SPOTS[me.goal], act = spot?.act, [x, y] = me.at
+    const wave = (ticks, by = 0) => Math.sin(((f + by) * 2 * Math.PI) / ticks) // `ticks` divides FRAMES, so no loop jumps
+    const rect = (colour, ...box) => { g.fillStyle = colour; g.fillRect(...box) }
+    const say = (s, dx, dy, size) => { g.fillStyle = night ? '#fff2da' : '#5a3a2c'; g.font = `700 ${size}px Georgia`; g.fillText(s, x + dx, y + dy) }
+    if (act === 'nap') {
+      const [j, lid, face] = ASLEEP[k]
+      g.save()
+      g.translate(x, y)
+      g.rotate(1.1) // along the seat, the head on the cushion
+      sprite(g, look, 0, 0, j)
+      if (face) for (const eye of [-6, 12]) { rect(face, eye, lid - 78, 5, 9); rect('#32222c', eye, lid - 73, 5, 1) }
+      rect('#7f9fc4', -19, -24, 38, 25 + wave(80)); rect('#dbe6f2', -19, -26, 38, 4)
+      g.restore()
+      for (const n of [0, 1, 2]) { const up = ((f + n * 40) % 120) / 120; g.globalAlpha = 1 - up; say('z', 46 + up * 16, -48 - up * 30, 13 + up * 6) }
+      g.globalAlpha = 1
+      return
+    }
+    const flip = works ? CREW[i].flip : act === 'dance' ? wave(80) < 0 : spot ? spot.flip : me.flip
+    const hop = walks ? Math.abs(wave(16)) * 3 : act === 'dance' ? Math.abs(wave(20)) * 6 : act === 'ball' ? Math.max(0, wave(40)) * 3 : 0
+    g.save()
+    g.translate(x, y - hop)
+    if (flip) g.scale(-1, 1)
+    if (act === 'stretch') g.scale(1 - wave(120) * 0.06, 1 + wave(120) * 0.1)
+    const still = k >= 1 && k <= 4 // their other frames type
+    sprite(g, look, 0, 0, works ? Math.floor(f / 2) : still ? facing(k) : Math.floor(f / 2) % (k === 8 ? 60 : 120))
+    if (act === 'read' && (still || k === 6 || k === 8)) { rect('#32222c', 1, -28, 22, 13); rect('#b5482f', 2, -27, 20, 11); rect('#ffe9b0', 11, -27, 2, 11) } // the others have a book of their own
+    if (act === 'coffee') { rect('#32222c', 11, -29, 12, 11); rect('#fff2da', 12, -28, 8, 9); rect('#6b3b28', 12, -28, 8, 2); for (const n of [0, 1]) rect('#ffffff90', 13 + n * 4 + wave(40, n * 20), -34 - ((f + n * 10) % 20) / 3, 1, 4) }
+    if (act === 'water') { rect('#32222c', 13, -29, 14, 12); rect('#5f97a8', 14, -28, 12, 10); rect('#5f97a8', 26, -27, 7, 3); for (const n of [0, 1, 2]) rect('#a8dcf0', 32 + n * 2, -23 + ((f * 2 + n * 9) % 24), 2, 3) }
+    if (act === 'ball') { const h = Math.abs(wave(40)) * 34; rect('#32222c', 27, -11 - h, 12, 12); rect('#f18284', 28, -10 - h, 10, 10); rect('#fff2da', 28, -6 - h, 10, 2) }
+    g.restore()
+    if (act === 'dance') say(f % 80 < 40 ? '♪' : '♫', wave(40) * 6 + 24, -58 - (f % 40) / 4, 15)
   }
   function portraits(box) {
     if (!drawn) return
@@ -815,14 +902,11 @@
     g.fillStyle = TINT[light.value]
     g.fillRect(...all)
     if (light.value === 'rain') { g.fillStyle = '#d7eeff80'; for (const [x, y, d] of PANES) for (let i = 0; i < 12; i++) g.fillRect(x + d * (3 + i * 2), y - 48 + (((f * ((i % 3) + 2)) / FRAMES + i * 0.618) % 1) * 36 + i, 1, 4) }
-    CREW.forEach((c, i) => {
-      const [x, y] = place(i), on = busy.has(i)
-      if (st.who === i) { g.strokeStyle = '#ffe8a1'; g.lineWidth = 3; g.beginPath(); g.ellipse(x, y, 31, 11, 0, 0, 7); g.stroke() }
-      g.globalAlpha = on ? 1 : 0.8
-      sprite(g, looks[i], x, y, on ? Math.floor(f / 2) : facing(looks[i].species), on && (c.flip || (i === 8 && f >= 134)))
-      g.globalAlpha = 1
-      if (!on) { g.fillStyle = night ? '#fff2da' : '#5a3a2c'; g.font = '700 13px Georgia'; g.fillText('z', x + 17, y - 60); g.font = '700 10px Georgia'; g.fillText('z', x + 26, y - 69) }
-    })
+    if (st.loaded && (st.paused || !started)) { started = true; live(Infinity) }
+    for (const i of life.map((_, n) => n).sort((a, b) => life[a].at[1] - life[b].at[1])) { // who stands further back is drawn first
+      if (st.who === i) { g.strokeStyle = '#ffe8a1'; g.lineWidth = 3; g.beginPath(); g.ellipse(...place(i), 31, 11, 0, 0, 7); g.stroke() }
+      coworker(i, f, night)
+    }
     g.drawImage(night ? art['rail-rain'] : art['rail-day'], 0, 0)
     for (const n of tags.children) {
       const [x, y] = n.place(), px = cam.ox + x * s, py = cam.oy + y * s, half = n.offsetWidth / 2 + 3
@@ -842,7 +926,7 @@
 
   /** What is under a point of the art: a coworker, your desk or the bookshelf. */
   function hit(px, py) {
-    const spots = [...CREW.map((_, i) => { const mine = jobs().filter((j) => j.who === i); return { at: [place(i)[0], place(i)[1] - 32], r: 36, go: () => pickWho(i), title: `${looks[i].name} · ${mine.length ? mine.map((j) => `${j.run.name} · ${j.row.verb} ${j.row.target}`).join(' / ') : 'idle'}` } }),
+    const spots = [...CREW.map((_, i) => { const mine = jobs().filter((j) => j.who === i); return { at: [place(i)[0], place(i)[1] - 32], r: 36, go: () => pickWho(i), title: `${looks[i].name} · ${mine.length ? mine.map((j) => `${j.run.name} · ${j.row.verb} ${j.row.target}`).join(' / ') : idling(i)}` } }),
       { at: [585, 218], r: 59, go: needsYou, title: `Your desk · ${needy().length} waiting` }, { at: [1057, 290], r: 59, go: shelf, title: 'Bookshelf · finished runs' }]
     return spots.map((s) => ({ ...s, d: Math.hypot(px - cam.ox - s.at[0] * cam.scale, py - cam.oy - s.at[1] * cam.scale) })).filter((s) => s.d <= Math.max(16, s.r * cam.scale)).sort((a, b) => a.d - b.d)[0]
   }
@@ -919,7 +1003,7 @@
 
   let last = 0
   function animate(t) {
-    if (!st.paused && !document.hidden && drawn && t - last >= 49) { phase = (phase + Math.min(2, (t - last) / 50)) % FRAMES; last = t; draw() } else if (st.paused) last = t
+    if (!st.paused && !document.hidden && drawn && t - last >= 49) { const ticks = Math.min(2, (t - last) / 50); phase = (phase + ticks) % FRAMES; last = t; if (started) live(ticks); draw() } else if (st.paused) last = t
     requestAnimationFrame(animate)
   }
   requestAnimationFrame(animate)

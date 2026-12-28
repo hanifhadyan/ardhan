@@ -77,7 +77,7 @@ The page is the animated office; the column board was removed. Rules that still 
 Check that `src/host.js` has `logTools` first: without it the checkout records no log and no Hermes todo list.
 
 1. The office is a view of `/api/board`, never a control plane. It writes role models (`saveRoles` in `src/host.js`) pauses or cancels a run (`/api/stop`), and takes a yes to a spec, a ship or a resume only as a WebAuthn signature (`src/passkey.js`), because an agent on the machine can send any plain request. Never add an approving route without it. A saving route is its own change (review, backup, atomic write, refuse on a changed file).
-2. Movement means recorded work. Draw a coworker without a running agent still and marked idle; an idle animal that types tells the user something false.
+2. The desk means recorded work. Draw a coworker without a running agent away from every desk and marked idle (`SPOTS` in the page); an idle animal that types or sits at a desk tells the user something false.
 3. Record in `agentActivityWriter`, display through `nowRows`. Make a log line safe BEFORE it is stored (`safeActivity`; a word of a shell command leaves only when it names an existing test file inside a worktree), so no command text is kept at rest.
 4. Keep live history bounded and drop it when the agent ends (`bill` in `src/engine.js`, beside `liveTokens`): each board poll parses every run record, so per-agent history multiplies.
 5. Collect every tool call between two throttled writes, not only the newest, or a burst loses log rows and todo updates.
