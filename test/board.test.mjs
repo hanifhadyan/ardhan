@@ -785,7 +785,7 @@ test('now: one row per running step, team tasks too, with a safe verb and target
   const b = board(storeWith([r]), { now: NOW })
   const rows = byId(b)['A-N'].now
   assert.deepEqual(rows.map((x) => [x.label, x.verb, x.target]), [
-    ['Review', 'running', 'curl'], ['Real test', 'reading', 'src/a.js'], ['T2 Implement', 'searching', ''], ['unit', 'engine check', 'unit'],
+    ['Review', 'running', 'curl'], ['Real test', 'reading', 'src/a.js'], ['T2 Implement', 'searching', ''], ['unit', 'running', 'unit'],
   ])
   assert.deepEqual([rows[0].model, rows[0].effort, rows[0].startedAt, rows[0].rate], ['Sonnet 5.5', 'high', NOW - 90 * S, 1200]) // 1780 new tokens in 89 s
   assert.deepEqual([rows[1].model, rows[1].effort, rows[1].rate], ['Sonnet 5.5', 'low', null]) // no live count: a dash

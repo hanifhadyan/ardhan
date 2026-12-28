@@ -5,10 +5,12 @@ The office is the page of `ardhan ui` (`ui/index.html`), and the only one: it re
 ## Decisions
 
 1. It is a view of `/api/board`, not a control plane. It writes which model a role uses, after a review of the change, it pauses or cancels a run, and it takes a yes to a spec, a ship or a resume only as a Windows Hello signature over exactly what was read: a plain button could be pressed by an agent. Answers stay in the chat, the other settings in the files.
-2. A coworker is at its desk and types only for recorded work. Without work it leaves the desk: coffee, a book, plants, a nap on the sofa. It never idles or sleeps at a desk, so its place tells the two apart, and its tooltip says "idle". Vega carries a cross-check to Prism and back. With the art paused or reduced motion everyone stands where they belong. A run whose engine is gone shows as stopped, never as work.
+2. A coworker is at its desk and types only for recorded work. Without work it leaves the desk: coffee, a book, plants, a nap on the sofa. It never idles or sleeps at a desk, so its place tells the two apart, and its tooltip says "idle". Vega carries a cross-check to Prism and back. A step of Ardhan's own (setup, checks) is Echo's work, so somebody is always at work while a run moves. An animal holds a book only while it reads; one whose art cannot type works on a laptop. With the art paused or reduced motion everyone stands where they belong. A run whose engine is gone shows as stopped, never as work.
 3. A worker's claim and a proof never look the same. Only a review's verdict on a criterion shows as proved.
 4. The log is made safe before it is stored and lives only as long as the worker, because every poll of the board reads every run record.
 5. Several workers of one role share one animal (`×2`) and have one card each.
+6. The page is plum, the art's own backdrop. What floats over it (dialogs, dropdowns, the signs in the room) and what waits for the user is walnut with a brass edge, like the room. Gold fills only the one main action; a chosen tab has a gold word. Motion is short, shows what opened or changed, and is off with reduced motion.
+7. A dropdown is the browser's own `<select>`, drawn by the page (`appearance: base-select`). A browser without it shows its own list, with the same choices and keys.
 
 ## Known limits
 

@@ -8,21 +8,43 @@
   :root { color-scheme: dark;
     --bg: #1b181e; --s1: #231f26; --s2: #2b252d; --s3: #3a3036; --edge: #453c44; --tx: #fff2da; --mute: #c8bcc1;
     --gold: #ffd490; --sage: #a1e1c4; --teal: #7fe3cf; --violet: #c3b1ff; --coral: #ffb68e;
+    --well: #1f1b22; --btn: #352b30; --btn-hover: #46383a; --btn-edge: #5d4a4b; /* controls and sunken boxes; wood has its own */
+    --wood: #2d211e; --brass: #8f6a48; /* what floats over the page: dialogs, dropdowns, the signs in the room */
     --mono: ui-monospace, "Cascadia Mono", Consolas, monospace; --ease: cubic-bezier(.22, 1, .36, 1); }
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
+  ::selection { background: var(--gold); color: #322126; }
   body { margin: 0; height: 100dvh; display: flex; flex-direction: column; overflow: hidden; background: var(--bg); color: var(--tx); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; }
-  button, select, input { font: inherit; color: inherit; background: #322c33; border: 1px solid #544851; border-radius: 8px; min-height: 36px; padding: 6px 12px; max-width: 100%; }
-  button { cursor: pointer; font-weight: 600; } button:hover, select:hover { background: #45393e; }
-  button[aria-pressed="true"] { background: var(--gold); color: #322126; border-color: transparent; }
+  button, select, input { font: inherit; color: inherit; background: var(--btn); border: 1px solid var(--btn-edge); border-radius: 8px; min-height: 36px; padding: 6px 12px; max-width: 100%; caret-color: var(--gold); transition: background-color .15s, border-color .15s, color .15s, transform .1s var(--ease); }
+  button, select { cursor: pointer; } button { font-weight: 600; } button:hover, select:hover { background: var(--btn-hover); border-color: var(--brass); } button:active { transform: translateY(1px); } button:disabled { opacity: .55; cursor: default; transform: none; }
+  ::placeholder { color: #a99ba1; opacity: 1; } input:hover { border-color: var(--brass); }
+  ::-webkit-search-cancel-button { appearance: none; width: 12px; height: 12px; cursor: pointer; background: linear-gradient(45deg, transparent 44%, var(--mute) 44% 56%, transparent 56%), linear-gradient(-45deg, transparent 44%, var(--mute) 44% 56%, transparent 56%); }
+  .main { background: var(--gold); border-color: var(--gold); color: #322126; } .main:hover:not(:disabled) { background: #ffe2b3; border-color: #ffe2b3; } .main:disabled { background: var(--btn); border-color: var(--btn-edge); color: inherit; } /* the one thing to do here */
+  .danger { background: #5a2f2a; border-color: #b3694f; color: #ffd9c9; } .danger:hover { background: #713a33; border-color: var(--coral); }
   a { color: var(--gold); }
   :focus-visible { outline: 3px solid #ffcd77; outline-offset: 2px; }
   h1, h2 { font: normal 23px/1.25 Georgia, serif; margin: 0; } h3 { font-size: 14px; margin: 16px 0 6px; } p { margin: 6px 0 10px; color: var(--mute); }
   small, .sub { font-size: 12.5px; font-weight: 400; color: var(--mute); }
   code, .mono { font: 12.5px var(--mono); }
   .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; } .group { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-  .quiet { background: none; border-color: transparent; }
+  .row:has(> h3) { margin: 16px 0 8px; } .row > h3 { margin: 0; }
+  .quiet { background: none; border-color: transparent; } .quiet:hover { border-color: transparent; } .quiet[aria-pressed="true"] { background: #40312f; border-color: var(--brass); color: var(--gold); } .back { margin-left: -12px; }
   .warn { color: var(--coral); }
+  #needs.some { background: #412e2b; border-color: #a8694c; color: var(--coral); } #needs.some:hover { background: #523833; }
+
+  /* A dropdown is the browser's own select, drawn in our wood where the browser lets a page do that; elsewhere it looks as the system draws it. */
+  @supports (appearance: base-select) {
+    select, ::picker(select) { appearance: base-select; }
+    select { display: inline-flex; align-items: center; justify-content: space-between; gap: 10px; }
+    select::picker-icon { content: ''; flex: none; width: 7px; height: 7px; margin: -4px 2px 0 0; border: solid var(--gold); border-width: 0 2px 2px 0; transform: rotate(45deg); transition: transform .18s var(--ease); } select:open::picker-icon { transform: translateY(4px) rotate(225deg); } select:open { border-color: var(--gold); }
+    ::picker(select) { margin: 6px 0; padding: 5px; max-height: min(60vh, 460px); color: var(--tx); background: var(--wood); border: 1px solid var(--brass); border-radius: 10px; box-shadow: 0 12px 28px #0b070b99; scrollbar-color: var(--brass) transparent; opacity: 0; transform: translateY(-6px); transition: opacity .12s, transform .12s var(--ease), display .12s allow-discrete, overlay .12s allow-discrete; }
+    ::picker(select):popover-open { opacity: 1; transform: none; transition-duration: .18s; }
+    @starting-style { ::picker(select):popover-open { opacity: 0; transform: translateY(-6px); } }
+    option { display: flex; align-items: center; gap: 9px; min-height: 34px; padding: 5px 12px 5px 8px; border-radius: 6px; cursor: pointer; } option:hover, option:focus-visible { background: #4a3630; outline: none; } option:checked { color: var(--gold); font-weight: 600; }
+    option::checkmark { content: ''; flex: none; width: 5px; height: 10px; margin: -3px 4px 0 3px; border: solid var(--gold); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+    option .portrait { width: 30px; height: 34px; }
+  }
+  .swatch { flex: none; width: 14px; height: 14px; border-radius: 4px; border: 1px solid var(--brass); }
 
   header { padding: 10px 16px; background: var(--s1); border-bottom: 1px solid var(--edge); }
   #status { margin: 0; padding: 8px 16px; background: #412e2b; color: var(--coral); font-weight: 600; } #status:empty { display: none; }
@@ -30,26 +52,26 @@
   main { flex: 1; min-height: 0; display: grid; grid-template: "room side-grip panel" clamp(180px, var(--room, 62%), calc(100% - 170px)) "room-grip side-grip panel" 9px "find side-grip panel" auto "runs side-grip panel" minmax(0, 1fr) / minmax(0, 1fr) 9px clamp(320px, var(--side, 430px), calc(100% - 340px)); }
   main.reading:not([style*="--side"]) { --side: 42%; }
   main.ambient { display: block; } main.ambient > :not(#room) { display: none; }
-  .grip { position: relative; background: var(--s1); touch-action: none; } .grip::after { content: ''; position: absolute; inset: 0; margin: auto; border-radius: 2px; background: #6b5a64; } .grip:hover, .grip:focus-visible { background: #45393e; } .grip:hover::after, .grip:focus-visible::after { background: var(--gold); }
+  .grip { position: relative; background: var(--s1); touch-action: none; } .grip::after { content: ''; position: absolute; inset: 0; margin: auto; border-radius: 2px; background: #6b5a64; transition: background-color .15s; } .grip:hover, .grip:focus-visible { background: #3a3034; } .grip:hover::after, .grip:focus-visible::after { background: var(--gold); }
   #side-grip { grid-area: side-grip; cursor: col-resize; } #side-grip::after { width: 3px; height: 44px; } #room-grip { grid-area: room-grip; cursor: row-resize; } #room-grip::after { width: 44px; height: 3px; }
 
   #room { position: relative; overflow: hidden; background: #171624; grid-area: room; isolation: isolate; } .ambient #room { height: 100%; }
   #floor { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
-  .bar { position: absolute; inset: auto 12px 10px; display: flex; justify-content: space-between; gap: 6px; pointer-events: none; } .bar > * { pointer-events: auto; } .bar button, .bar select { background: #27212af5; }
-  .tag, #tip { position: absolute; background: #241e24f7; border: 1px solid #917357; border-radius: 6px; box-shadow: 0 4px 10px #100b1266; font-size: 12px; padding: 5px 9px; min-height: 28px; max-width: 270px; }
-  .tag { transform: translate(-50%, -50%); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: left .25s var(--ease), top .25s var(--ease); } .tag b { color: var(--gold); }
+  .bar { position: absolute; inset: auto 12px 10px; display: flex; justify-content: space-between; gap: 6px; pointer-events: none; } .bar > * { pointer-events: auto; } .bar :is(button, select):not(:hover) { background: #2b2327f5; }
+  .tag, #tip { position: absolute; background: var(--wood); border: 1px solid var(--brass); border-radius: 6px; box-shadow: 0 4px 10px #100b1266; font-size: 12px; padding: 5px 9px; min-height: 28px; max-width: 270px; }
+  .tag { top: 0; left: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: transform .08s linear, background-color .15s; } .tag b { color: var(--gold); }
   #tip { pointer-events: none; z-index: 3; color: #ffe0aa; }
 
   #runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 8px; padding: 10px 12px; align-content: start; grid-area: runs; overflow: auto; }
-  .run, .card { display: block; width: 100%; text-align: left; font-weight: 400; background: var(--s2); border: 1px solid var(--edge); border-radius: 9px; padding: 8px 11px; min-height: 0; } .run:hover, .card:hover { background: #352d36; }
-  .run[aria-pressed="true"] { background: var(--s3); color: inherit; border-color: var(--gold); } .need { border-color: #8a5a40; } .card.need { background: #412e2b; }
+  .run, .card { display: block; width: 100%; text-align: left; font-weight: 400; background: var(--s2); border: 1px solid var(--edge); border-radius: 9px; padding: 8px 11px; min-height: 0; } .run:hover, .card:hover { background: #372d33; border-color: var(--brass); }
+  .run[aria-pressed="true"] { background: var(--s3); color: inherit; border-color: var(--gold); } .need { border-color: #8a5a40; } .card.need { background: #412e2b; } .card.need:hover { background: #4d3632; }
   .run > span, .run small, .card > span { display: block; } .run .row { display: flex; flex-wrap: nowrap; font-weight: 600; } .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .run .pips { display: flex; gap: 3px; margin: 7px 0 5px; } .pips i { flex: 1; height: 4px; border-radius: 2px; background: #4b4049; } .pips .on { background: var(--sage); } .pips .cur { background: var(--gold); } .need .pips .cur { background: var(--coral); }
 
   aside { padding: 12px 14px; background: #262128; grid-area: panel; overflow: auto; min-width: 0; overflow-wrap: anywhere; }
   aside, #runs, dialog, main { scrollbar-color: #655159 transparent; overscroll-behavior: contain; }
   .sum { display: flex; gap: 12px; flex-wrap: wrap; margin: 4px 0 10px; font-size: 13px; color: var(--mute); } .sum b { color: var(--tx); }
-  .list > * { margin-bottom: 7px; }
+  aside > * { animation: in .18s var(--ease); } .list > * { margin-bottom: 7px; }
   .card .top { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; } .card b { font-size: 15px; } .card small { display: block; } .since { font: 12px var(--mono); color: var(--mute); align-self: start; }
   .portrait { width: 44px; height: 49px; image-rendering: pixelated; flex: none; }
   .card .now, .now { display: flex; gap: 7px; align-items: baseline; margin-top: 5px; min-width: 0; } .now code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -59,51 +81,60 @@
   .boxes { display: flex; gap: 3px; align-items: center; font: 12px var(--mono); white-space: nowrap; }
   .st { width: 13px; height: 13px; border-radius: 4px; border: 1.5px solid #7b6b74; display: inline-grid; place-items: center; font: 700 10px/1 var(--mono); flex: none; color: #231f26; }
   .st.doing { border-color: var(--gold); background: linear-gradient(90deg, var(--gold) 50%, transparent 50%); } .st.claimed { border-color: var(--violet); background: var(--violet); } .st.met { border-color: var(--sage); background: var(--sage); } .st.open { border-color: #ffab93; background: #ffab93; }
-  .job { border: 1px solid #6d5a86; border-radius: 9px; background: #241f2b; padding: 9px 12px; margin: 12px 0; }
+  .job { border: 1px solid var(--brass); border-radius: 10px; background: var(--wood); padding: 10px 13px 12px; margin: 12px 0; } .job, dialog { --well: #211815; --edge: #523d34; --btn: #3d2d28; --btn-hover: #4f3a32; --btn-edge: #6e5140; --s2: #3a2a25; --s3: #46332d; }
   ul { list-style: none; margin: 0; padding: 0; }
   .items li { display: grid; grid-template-columns: 14px 54px minmax(0, 1fr) auto; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--edge); font-size: 13.5px; } .items .st { margin-top: 3px; } .items code { line-height: 20px; font-weight: 600; } .items li.doing { background: var(--s3); margin: 0 -6px; padding: 6px; border-radius: 6px; }
-  .log { max-height: 330px; overflow: auto; border: 1px solid var(--edge); border-radius: 8px; background: #1f1b22; scrollbar-color: #655159 transparent; }
+  .log { max-height: 330px; overflow: auto; border: 1px solid var(--edge); border-radius: 8px; background: var(--well); scrollbar-color: #655159 transparent; }
   .log li { display: grid; grid-template-columns: 62px 52px minmax(0, 1fr); gap: 8px; padding: 5px 10px; border-bottom: 1px solid #322b33; font-size: 13px; align-items: baseline; } .log time { font: 12px var(--mono); color: var(--mute); } .log .id { font: 12px var(--mono); color: var(--violet); }
-  .log li.in { animation: in .28s var(--ease); } @keyframes in { from { opacity: 0; transform: translateY(-6px); } }
+  .log li.in { animation: in .24s var(--ease); } @keyframes in { from { opacity: 0; transform: translateY(-4px); } }
   .legend { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; } .legend span { display: flex; gap: 5px; align-items: center; }
 
   #find { grid-area: find; display: flex; gap: 8px; padding: 10px 12px 0; } #find input { flex: 1; min-width: 0; cursor: text; }
-  .tabs { margin: 10px -14px 4px; padding: 6px 14px; gap: 2px; position: sticky; top: -12px; z-index: 2; background: #262128; border-bottom: 1px solid var(--edge); } #head { margin-bottom: 12px; } .tabs button { padding: 5px 10px; } #ask:empty { display: none; }
+  .tabs { margin: 10px -14px 4px; padding: 6px 14px; gap: 2px; position: sticky; top: -12px; z-index: 2; background: #262128; border-bottom: 1px solid var(--edge); } #head { margin-bottom: 12px; } .tabs button { padding: 5px 11px; } #ask:empty { display: none; }
   .state-pass, .state-done, .state-met, .state-merged { color: var(--sage); } .state-fail, .state-failed, .state-open, .state-blocked { color: #ffab93; } .state-running { color: var(--gold); }
   .lines li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--edge); font-size: 13.5px; }
   .lines .st { vertical-align: -2px; } .lines p { margin: 3px 0 0; }
   .head { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; } .head .st, summary .st { align-self: center; } .say { color: var(--tx); }
-  summary { cursor: pointer; border-radius: 6px; } summary:hover { background: var(--s2); } .fold summary { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; padding: 4px 0; } .fold summary::before { content: '+'; font: 700 14px/1 var(--mono); color: var(--mute); width: 9px; } .fold[open] > summary::before { content: '−'; }
+  summary { cursor: pointer; border-radius: 6px; } summary:hover { background: var(--s2); } .fold summary { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; padding: 4px 0; } .fold summary::before { content: ''; align-self: center; flex: none; width: 6px; height: 6px; margin: 0 2px 0 1px; border: solid var(--gold); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform .18s var(--ease); } .fold[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
   .story, .problems { list-style: none; margin: 0; padding: 0; } .story > li { border-bottom: 1px solid var(--edge); padding: 9px 0; } .story > li > .head { padding: 4px 0 4px 16px; } .story .say { font-size: 13.5px; } .head > .say, summary > .say { flex-basis: 100%; padding-left: 20px; font-weight: 400; } summary > .say { padding-left: 36px; }
   .story > li > .fold > summary > b, .story > li > .head > b { font: normal 17px/1.3 Georgia, serif; }
   .event { display: grid; grid-template-columns: 34px minmax(0, 1fr); gap: 10px; margin: 12px 0 0 16px; } .event .portrait { width: 34px; height: 38px; } .event p { margin: 3px 0 0; font-size: 13.5px; } .event .fold { font-size: 13px; color: var(--mute); }
-  .problems li { background: #1f1b22; border-radius: 8px; padding: 8px 11px; margin-top: 7px; font-size: 13.5px; } .problems b { display: block; font-weight: 600; } .problems code { color: var(--violet); overflow-wrap: anywhere; } .problems p { margin: 3px 0 0; }
-  .criterion { border-bottom: 1px solid var(--edge); padding: 12px 0; } .criterion p { margin: 4px 0 0; font-size: 13.5px; } .case summary .clip { flex: 1 1 100px; } .case { margin: 8px 0 0; background: #1f1b22; border-radius: 8px; padding: 6px 11px 8px; font-size: 13.5px; }
+  .problems li { background: var(--well); border-radius: 8px; padding: 8px 11px; margin-top: 7px; font-size: 13.5px; } .problems b { display: block; font-weight: 600; } .problems code { color: var(--violet); overflow-wrap: anywhere; } .problems p { margin: 3px 0 0; }
+  .criterion { border-bottom: 1px solid var(--edge); padding: 12px 0; } .criterion p { margin: 4px 0 0; font-size: 13.5px; } .case summary .clip { flex: 1 1 100px; } .case { margin: 8px 0 0; background: var(--well); border-radius: 8px; padding: 6px 11px 8px; font-size: 13.5px; }
   dl { display: grid; grid-template-columns: 68px minmax(0, 1fr); gap: 5px 10px; margin: 6px 0; } dt { color: var(--mute); } dd { margin: 0; }
   .media { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 12px; margin-top: 9px; } .media figure { margin: 0; min-width: 0; } .shot { display: block; width: 100%; padding: 0; border-radius: 6px; overflow: hidden; } .shot img, .media video { display: block; width: 100%; height: 170px; object-fit: contain; background: #100d15; border-radius: 6px; } dialog img { display: block; max-width: 100%; border-radius: 6px; } figcaption { font-size: 12.5px; color: var(--mute); margin-top: 4px; }
   .total b { font: normal 32px/1.1 Georgia, serif; color: var(--tx); } .total { margin: 4px 0 12px; color: var(--mute); }
   .scale { position: relative; display: flex; gap: 2px; margin: 0 0 8px; } .scale > i { height: 12px; font-style: normal; margin-bottom: 20px; } .scale > i:first-child { border-radius: 6px 0 0 6px; } .scale > i:last-of-type { border-radius: 0 6px 6px 0; } .scale small { display: block; padding-top: 15px; } .scale .here small { color: var(--tx); font-weight: 600; }
   .z-small { background: #4b5f57; } .z-normal { background: #6f9c88; } .z-big { background: #c79a55; } .z-over { background: #d9805c; } .scale u { position: absolute; top: -5px; width: 4px; height: 22px; margin-left: -2px; border-radius: 2px; background: var(--tx); box-shadow: 0 0 0 2px #262128; }
-  .bars { position: relative; display: flex; height: 14px; border-radius: 4px; background: #1f1b22; overflow: hidden; } .bars i { position: relative; flex: none; height: 100%; } .bars .usual { position: absolute; top: 0; } .usual { background: #544851; }
+  .bars { position: relative; display: flex; height: 14px; border-radius: 4px; background: var(--well); overflow: hidden; } .bars i { position: relative; flex: none; height: 100%; } .bars .usual { position: absolute; top: 0; } .usual { background: #544851; }
   .bars i:not(.usual) { height: 8px; margin-top: 3px; } .key { width: 11px; height: 11px; border-radius: 3px; } .legend b { font-weight: 600; } p.legend { margin: 0 0 4px; font-size: 12.5px; }
   .m-sonnet { background: var(--teal); } .m-opus { background: var(--violet); } .m-gpt { background: var(--gold); } .m-haiku { background: #f18284; } .m-fable { background: #8fb8ff; } .m-other { background: #a8979f; }
   .stage { flex: 1; min-width: 0; display: grid; grid-template-columns: 158px minmax(60px, 1fr) 56px 82px; gap: 10px; align-items: center; } .stage .num { font-size: 12.5px; } .who { margin: 8px 0 0 16px; } .who > span:first-child { display: flex; gap: 8px; align-items: center; min-width: 0; } .who .portrait { width: 30px; height: 34px; } .who small { display: block; }
   .num { text-align: right; font-family: var(--mono); white-space: nowrap; }
   .plan { margin-top: 10px; font-size: 13px; } .quota { display: block; height: 5px; border-radius: 3px; background: #4b4049; overflow: hidden; margin: 5px 0; } .quota i { display: block; height: 100%; background: var(--sage); } .quota .high { background: var(--gold); } .quota .full { background: #ffab93; }
-  .md { overflow-wrap: anywhere; } .md p, .md li { color: var(--tx); } .md ul, .md ol { padding-left: 20px; margin: 6px 0; } .md ul { list-style: disc; } .md h3, .md h4 { border-bottom: 1px solid var(--edge); padding-bottom: 4px; } .md img { display: block; max-width: 100%; max-height: 360px; border-radius: 6px; margin: 6px 0; } .md blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--edge); } .md summary { cursor: pointer; } .md hr { border: 0; border-top: 1px solid var(--edge); } .tablewrap { overflow-x: auto; }
+  .md { overflow-wrap: anywhere; } .md p, .md li { color: var(--tx); } .md ul, .md ol { padding-left: 20px; margin: 6px 0; } .md ul { list-style: disc; } .md li:has(> .st) { list-style: none; margin-left: -20px; } .md li > .st { margin-right: 7px; vertical-align: -2px; } .md h3, .md h4 { border-bottom: 1px solid var(--edge); padding-bottom: 4px; } .md img { display: block; max-width: 100%; max-height: 360px; border-radius: 6px; margin: 6px 0; } .md blockquote { margin: 8px 0; padding-left: 10px; border-left: 3px solid var(--edge); } .md summary { cursor: pointer; } .md hr { border: 0; border-top: 1px solid var(--edge); } .tablewrap { overflow-x: auto; }
 
   footer { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; padding: 6px 14px; background: var(--s1); border-top: 1px solid var(--edge); } footer button { display: flex; align-items: center; gap: 4px; padding: 2px 8px; background: none; border-color: transparent; } footer .portrait { width: 34px; height: 38px; } footer button.idle { color: var(--mute); font-weight: 400; } footer button[aria-pressed="true"] { background: var(--s3); color: inherit; }
 
-  dialog { border: 1px solid #6b5751; border-radius: 14px; padding: 18px 20px; color: inherit; background: #27232a; width: min(620px, 96%); max-height: 88vh; overflow: auto; overflow-wrap: anywhere; } dialog::backdrop { background: #100d15aa; }
+  /* A dialog hangs in the room: walnut, a brass edge and the string of lights from the walls. */
+  dialog { border: 1px solid var(--brass); border-radius: 14px; padding: 0 22px 22px; color: inherit; background: var(--wood); box-shadow: 0 24px 60px #0b070bcc; width: min(640px, 96%); max-height: 88dvh; overflow: auto; overflow-wrap: anywhere; scrollbar-color: var(--brass) transparent; opacity: 0; transform: translateY(10px) scale(.98); transition: opacity .14s, transform .14s var(--ease), display .14s allow-discrete, overlay .14s allow-discrete; }
+  dialog[open] { opacity: 1; transform: none; transition-duration: .22s; } @starting-style { dialog[open] { opacity: 0; transform: translateY(10px) scale(.98); } }
+  dialog::backdrop { background: #120c10b8; opacity: 0; transition: opacity .14s, display .14s allow-discrete, overlay .14s allow-discrete; } dialog[open]::backdrop { opacity: 1; transition-duration: .22s; } @starting-style { dialog[open]::backdrop { opacity: 0; } }
+  .sign { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 -22px 14px; padding: 14px 14px 20px 22px; background: radial-gradient(circle at 50% 4px, #ffe6b8 1.5px, #ffcf7f73 2px, #ffcf7f1f 5px, transparent 8px) 0 100% / 26px 14px round no-repeat, linear-gradient(var(--brass), var(--brass)) 0 calc(100% - 13px) / 100% 1px no-repeat, linear-gradient(#38281f calc(100% - 13px), var(--wood) 0); }
+  .close { flex: none; position: relative; width: 36px; padding: 0; } .close::before, .close::after { content: ''; position: absolute; inset: 0; margin: auto; width: 15px; height: 2px; border-radius: 1px; background: currentColor; transform: rotate(45deg); } .close::after { transform: rotate(-45deg); }
+  dialog h3 { font: normal 17px/1.3 Georgia, serif; margin-top: 22px; } dialog .card { background: var(--s2); } .card > .row { display: flex; }
+  .copy { display: flex; align-items: flex-start; gap: 8px; margin: 10px 0 0; padding: 6px 6px 6px 12px; background: var(--well); border: 1px solid var(--edge); border-radius: 9px; } .copy pre { flex: 1; min-width: 0; margin: 0; padding: 7px 0; background: none; border: 0; } .copy button { flex: none; }
+  .role { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 345px); gap: 4px 14px; align-items: center; padding: 9px 0; border-bottom: 1px solid var(--edge); } .role b { display: block; } .role b::first-letter { text-transform: uppercase; } .role small { display: block; } .role select { width: 100%; } .role p { grid-column: 1 / -1; margin: 2px 0; }
+  .bone { height: 38px; margin: 10px 0; border-radius: 8px; background: var(--s2); animation: wait 1.1s ease-in-out infinite alternate; } @keyframes wait { to { opacity: .45; } }
   table { width: 100%; border-collapse: collapse; font-size: 13px; } th { text-align: left; font-weight: 400; color: var(--mute); } th, td { padding: 6px 8px 6px 0; border-bottom: 1px solid var(--edge); vertical-align: top; }
-  label { display: block; margin: 12px 0; } label input, label select { display: block; width: 100%; margin-top: 5px; min-height: 42px; }
-  pre { white-space: pre-wrap; font: 12.5px/1.5 var(--mono); background: #1f1b22; border: 1px solid var(--edge); border-radius: 8px; padding: 10px; margin: 8px 0; }
-  .ask { border-bottom: 1px solid var(--edge); padding-bottom: 12px; }
+  label { display: block; margin: 12px 0; } label :is(input, select) { width: 100%; margin-top: 5px; min-height: 42px; }
+  pre { white-space: pre-wrap; font: 12.5px/1.5 var(--mono); background: var(--well); border: 1px solid var(--edge); border-radius: 8px; padding: 10px; margin: 8px 0; }
+  .ask { border-bottom: 1px solid var(--edge); padding: 4px 0 18px; margin-bottom: 14px; } .ask > h3 { margin: 0; color: var(--tx); } .ask > p { margin: 2px 0 0; font-size: 13px; } .ask > p:has(button) { margin: 10px 0 0; } .ask .quiet { margin-right: -12px; } .ask > .warn { color: var(--coral); font: 600 14px/1.45 "Segoe UI", system-ui, sans-serif; margin: 10px 0 4px; }
 
   /* Narrow: the office stays on top and everything under it scrolls inside main. */
   @media (max-width: 940px) { main { display: block; overflow: auto; } .grip { display: none; } #room { position: sticky; top: 0; z-index: 4; height: 34dvh; } aside, #runs { overflow: visible; } .tabs { top: 34dvh; } footer { flex-wrap: nowrap; overflow-x: auto; } footer button { flex: none; } button { min-height: 44px; } .tag { min-height: 34px; } .run, .card { min-height: 44px; } }
-  @media (max-width: 540px) { .stage { grid-template-columns: 112px minmax(40px, 1fr) 50px; gap: 7px; } .stage > .warn { grid-column: 2 / -1; } .stage > .warn:empty { display: none; } h1 { font-size: 20px; } .tag { font-size: 11px; max-width: 180px; } .bar { inset: auto 6px 6px; } .bar .group { gap: 3px; } .bar button, .bar select { padding: 6px 8px; font-size: 13px; } dialog { padding: 14px; } }
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  @media (max-width: 540px) { .stage { grid-template-columns: 112px minmax(40px, 1fr) 50px; gap: 7px; } .stage > .warn { grid-column: 2 / -1; } .stage > .warn:empty { display: none; } h1 { font-size: 20px; } .tag { font-size: 11px; max-width: 180px; } .bar { inset: auto 6px 6px; } .bar .group { gap: 3px; } .bar button, .bar select { padding: 6px 8px; font-size: 13px; } dialog { padding: 0 14px 16px; } .sign { margin: 0 -14px 10px; padding-left: 14px; } .role { grid-template-columns: minmax(0, 1fr); } .copy { flex-direction: column; padding: 6px 10px 10px; } header nav { order: 1; flex-basis: 100%; } }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } ::backdrop { transition: none !important; } @supports (appearance: base-select) { ::picker(select), select::picker-icon { transition: none !important; } } }
 </style>
 </head>
 <body>
@@ -148,7 +179,7 @@
     { name: 'Pip', does: 'Runs the real tests', roles: ['tester'], at: [618, 742] },
     { name: 'Prism', does: 'Reviews code', roles: ['reviewer', 'task-reviewer'], at: [880, 640], flip: true },
     { name: 'Aegis', does: 'Security reviews and audits', roles: ['security-reviewer', 'auditor'], at: [924, 549], flip: true },
-    { name: 'Echo', does: 'Everything else', roles: [], at: [308, 525] },
+    { name: 'Echo', does: 'Setup, checks and everything else', roles: [], at: [308, 525] },
     { name: 'Vega', does: 'Cross-checks', roles: ['cross-check', 'cross-check-fallback'], at: [535, 333] },
   ]
   const crewOf = (role) => { const i = CREW.findIndex((c) => c.roles.includes(role)); return i < 0 ? 7 : i }
@@ -205,10 +236,12 @@
   const QUIET = 10 * 60_000 // no new action for this long is worth a look
   const open = () => st.runs.filter((r) => r.column !== 'done')
   const needy = () => open().filter((r) => r.wait)
-  /** Every worker that runs now: `{ run, row, who }`, in the order of the runs and their steps, so a card stays where it is. */
-  const jobs = () => open().flatMap((run) => (run.now ?? []).filter((row) => row.role).map((row) => ({ run, row, who: crewOf(row.role) })))
+  /** Everything that runs now, each with the coworker who does it; a step of Ardhan's own (setup, checks) has no role and no model, and is Echo's: `{ run, row, who }`, in the order of the runs and their steps, so a card stays where it is. */
+  const jobs = () => open().flatMap((run) => (run.now ?? []).map((row) => ({ run, row, who: crewOf(row.role) })))
   const newest = (list) => list.reduce((a, b) => (!a || lastAt(b.row) > lastAt(a.row) ? b : a), null)
   const lastAt = (row) => row.log?.at(-1)?.at ?? row.startedAt ?? 0
+  const quiet = (row) => row.role && now() - lastAt(row) > QUIET // a step of Ardhan's own has no actions to wait for
+  const keyOf = (j) => `${j.run.id}/${j.row.agent ?? j.row.label}`
   const shown = (r) => !st.project || r.project === st.project
   /** Every word of the search is in what names the run. */
   const found = (r) => { const hay = [r.name, r.project, r.id, r.title, r.ref, r.ticket, r.wait?.ask].filter(Boolean).join(' ').toLowerCase(); return st.query.split(/\s+/).every((w) => hay.includes(w)) }
@@ -217,7 +250,7 @@
   const VERB = { reading: 'read', searching: 'read', editing: 'edit', writing: 'edit', testing: 'test', running: 'test' }
   const verb = (v) => el('span', { class: `v-${VERB[v] ?? 'read'}` }, v)
   const portrait = (i) => el('canvas', { class: 'portrait', width: 80, height: 90, 'data-pet': i, 'aria-hidden': 'true' })
-  const nowLine = (row) => el('span', { class: 'now' }, el('i', { class: `dot${now() - lastAt(row) > QUIET ? ' still' : ''}` }), verb(row.verb), row.target && el('code', null, row.target))
+  const nowLine = (row) => el('span', { class: 'now' }, el('i', { class: `dot${quiet(row) ? ' still' : ''}` }), verb(row.verb), row.target && el('code', null, row.target))
   const WORD = { todo: 'to do', doing: 'now', claimed: 'claimed', met: 'proved', open: 'not met' }
   const mark = (state) => el('i', { class: `st ${state}`, 'aria-hidden': 'true' }, state === 'met' ? '✓' : state === 'open' ? '!' : '')
   const doing = (row) => row.items?.find((i) => i.state === 'doing')
@@ -228,12 +261,12 @@
     const words = [met && `${met} proved`, claimed && `${claimed} claimed`].filter(Boolean).join(', ') || '0 done'
     return el('span', { class: 'boxes' }, items.length <= 8 && items.map((i) => mark(i.state)), ` ${words} of ${items.length}`)
   }
-  const quietNote = (row) => now() - lastAt(row) > QUIET && el('span', { class: 'warn' }, `no new action for ${since(lastAt(row))}`)
+  const quietNote = (row) => quiet(row) && el('span', { class: 'warn' }, `no new action for ${since(lastAt(row))}`)
 
   function fillCard({ run, row, who }) {
     const item = doing(row)
     return [
-      el('span', { class: 'top' }, portrait(who), el('span', null, el('b', null, looks[who].name), el('small', null, `${run.name} · ${row.label} · ${row.model}`)), el('span', { class: 'since' }, since(row.startedAt))),
+      el('span', { class: 'top' }, portrait(who), el('span', null, el('b', null, looks[who].name), el('small', null, `${run.name} · ${row.label} · ${row.model ?? 'no model'}`)), el('span', { class: 'since' }, since(row.startedAt))),
       nowLine(row),
       el('span', { class: 'foot' }, el('span', { class: 'clip' }, quietNote(row) || (item && [el('span', { class: 'item' }, item.id), item.text])), progress(row)),
     ]
@@ -262,19 +295,18 @@
     fillOne(all.filter((j) => j.who === st.who))
   }
   const crewFrame = () => [el('h2', null, 'Live crew'), el('div', { class: 'sum', id: 'sum' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }), el('div', { class: 'list', id: 'asks' }), el('div', { id: 'plans' })]
-  const syncCards = (list) => sync($('cards'), list, (j) => `${j.run.id}/${j.row.agent}`, (j) => el('button', { class: 'card', click: () => pickWho(j.who) }), fillCard)
+  const syncCards = (list) => sync($('cards'), list, keyOf, (j) => el('button', { class: 'card', click: () => pickWho(j.who) }), fillCard)
   function fillCrew(all) {
     const list = all.filter((j) => shown(j.run)), asks = needy().filter(shown)
-    const checks = open().filter(shown).flatMap((r) => (r.now ?? []).filter((x) => !x.role).map((x) => `${r.name}: ${x.label}`))
-    sync($('sum'), [[all.length, 'working'], [needy().length, 'need you'], [new Set(open().map((r) => r.project)).size, 'projects']], (x) => x[1], () => el('span'), ([n, word]) => [el('b', null, n), ` ${word}`])
+    sync($('sum'), [[all.length, 'working'], [needy().length, 'need you'], [new Set(open().map((r) => r.project)).size, 'projects']], (x) => x[1], () => el('span'), ([n, word]) => [el('b', null, n), ` ${n === 1 ? word.replace(/^need /, 'needs ').replace(/s$/, '') : word}`])
     sync($('asks'), asks, (r) => r.id, (r) => el('button', { class: 'card need', click: () => pickRun(r.id) }), (r) => [el('b', { class: 'warn' }, `${r.name} needs you`), el('small', null, r.wait.ask)])
     syncCards(list)
     sync($('plans'), st.plans, (p) => p.provider, () => el('div', { class: 'plan' }), fillPlan)
-    $('none').textContent = !st.loaded ? 'Loading…' : checks.length ? `Ardhan's own checks run: ${checks.join(', ')}` : list.length || asks.length ? '' : open().length ? 'Nobody is working on this right now.' : 'The office is quiet: no open run. Start one in chat with /ardhan run <goal>.'
+    $('none').textContent = !st.loaded ? 'Loading…' : list.length || asks.length ? '' : open().length ? 'Nobody is working on this right now.' : 'The office is quiet: no open run. Start one in chat with /ardhan run <goal>.'
   }
   function oneFrame(i) {
     return [
-      el('button', { class: 'quiet', click: () => pickWho(null) }, '← Back'),
+      el('button', { class: 'quiet back', click: () => pickWho(null) }, '← Back'),
       el('div', { class: 'group' }, portrait(i), el('div', null, el('h2', null, looks[i].name), el('span', { class: 'sub' }, CREW[i].does))),
       el('div', { id: 'jobs' }), el('p', { id: 'idle' }),
       el('div', { class: 'group' }, el('button', { click: () => settings(i) }, 'Change model'), el('button', { class: 'quiet', click: () => customize(i) }, 'Change looks')),
@@ -289,23 +321,25 @@
     box.kinds = Object.keys(KINDS).map((k) => el('button', { class: 'quiet', click: () => { st.filter = k; render() } }, k[0].toUpperCase() + k.slice(1)))
     box.itemsTitle = el('h3')
     box.legend = el('small', { class: 'legend' }, ['doing', 'claimed', 'met'].map((s) => el('span', null, mark(s), { doing: 'now', claimed: 'the worker says done', met: 'a review proved it' }[s])))
-    box.append(box.head, box.itemsTitle, box.items, box.legend, el('div', { class: 'row' }, el('h3', null, 'Live log'), el('div', { class: 'group', role: 'group', 'aria-label': 'Log filter' }, box.kinds)), box.log)
+    box.logTitle = el('div', { class: 'row' }, el('h3', null, 'Live log'), el('div', { class: 'group', role: 'group', 'aria-label': 'Log filter' }, box.kinds))
+    box.append(box.head, box.itemsTitle, box.items, box.legend, box.logTitle, box.log)
     return box
   }
   function fillOne(mine) {
     const box = $('jobs'), old = new Map([...box.children].map((n) => [n.dataset.key, n]))
-    const nodes = mine.map((j) => { const k = `${j.run.id}/${j.row.agent}`; const n = old.get(k) ?? makeJob(); n.dataset.key = k; fillJob(n, j); return n })
+    const nodes = mine.map((j) => { const k = keyOf(j), n = old.get(k) ?? makeJob(); n.dataset.key = k; fillJob(n, j); return n })
     if (nodes.length !== box.children.length || nodes.some((n) => !n.isConnected)) box.replaceChildren(...nodes)
     $('idle').textContent = mine.length ? '' : `${looks[st.who].name} has no work right now.`
   }
   function fillJob(box, { run, row }) {
     sync(box.head, [row], () => 'head', () => el('div'), () => [
       el('div', { class: 'mono' }, `${run.project} · ${run.name} · ${row.label}`), nowLine(row),
-      el('div', { class: 'foot' }, el('span', null, quietNote(row) || `last action ${since(lastAt(row))} ago`), el('span', null, `${row.model} · ${row.effort}${row.rate == null ? '' : ` · ${amount(row.rate)}/min`}`)),
+      el('div', { class: 'foot' }, el('span', null, quietNote(row) || `${row.role ? 'last action' : 'started'} ${since(lastAt(row))} ago`), el('span', null, row.role ? `${row.model} · ${row.effort}${row.rate == null ? '' : ` · ${amount(row.rate)}/min`}` : 'Ardhan itself, no model')),
     ])
     const items = row.items ?? []
     box.itemsTitle.textContent = row.role === 'tester' ? 'Real-test cases' : /^T\d/.test(items[0]?.id ?? '') ? 'Done-when lines' : 'Acceptance criteria'
     for (const n of [box.itemsTitle, box.items, box.legend]) n.hidden = !items.length
+    for (const n of [box.logTitle, box.log]) n.hidden = !row.role
     sync(box.items, items, (i) => i.id, () => el('li'), (i, n) => { n.className = i.state; return [mark(i.state), el('code', null, i.id), el('span', null, i.text), el('small', null, WORD[i.state])] })
     for (const [i, k] of Object.keys(KINDS).entries()) box.kinds[i].setAttribute('aria-pressed', st.filter === k)
     const log = (row.log ?? []).filter(KINDS[st.filter]).reverse()
@@ -426,8 +460,8 @@
           else items[items.length - 1] += ` ${lines[i].trim()}`
         }
         out.push(el(ordered ? 'ol' : 'ul', null, items.map((t) => {
-          const box = /^\[([ xX])\]\s*/.exec(t) // a task-list item: a Lucide square, checked or not
-          return el('li', null, box && (box[1] === ' ' ? '☐ ' : '☑ '), inline(box ? t.slice(box[0].length) : t, images))
+          const box = /^\[([ xX])\]\s*/.exec(t) // a task-list item: our own box, checked or not
+          return el('li', null, box && mark(box[1] === ' ' ? '' : 'met'), inline(box ? t.slice(box[0].length) : t, images))
         })))
       } else { para.push(line.trim()); i++ }
     }
@@ -548,7 +582,7 @@
   /** Only the tabs that have something to say about this run. It opens on the first, or on what waits for the user's yes. */
   const tabsOf = (r) => (r.kind ? ['usage', 'timeline', r.kind === 'review' ? 'review' : r.kind === 'resolve' && 'files'].filter(Boolean) : ['usage', 'todo', 'proof', 'timeline', 'files', ...(shipping(r) ? ['ship'] : [])])
   const firstTab = (r) => (shipping(r) ? 'ship' : r.kind === 'review' && (r.draft || r.wait) ? 'review' : 'usage')
-  const runFrame = () => [el('button', { class: 'quiet', click: () => pickRun(null) }, '← Live crew'), el('div', { id: 'head' }), el('div', { id: 'ask' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }),
+  const runFrame = () => [el('button', { class: 'quiet back', click: () => pickRun(null) }, '← Live crew'), el('div', { id: 'head' }), el('div', { id: 'ask' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }),
     el('div', { class: 'group tabs', id: 'tabs', role: 'group', 'aria-label': 'Run details' }), el('div', { id: 'body' })]
   function fillRunView(r, list) {
     const tabs = tabsOf(r), tab = tabs.includes(st.tab) ? st.tab : firstTab(r), mr = safeUrl(String(r.mr ?? r.preview?.mr ?? ''))
@@ -557,11 +591,10 @@
     const work = (r.timeline ?? []).reduce((n, c) => n + (c.events.length && c.startedAt && c.endedAt ? c.endedAt - c.startedAt : 0), 0) // without the waits between the parts
     sync($('head'), [r], () => 'head', () => el('div'), () => [el('h2', null, r.title), el('p', null, [r.project, r.name, r.ref].filter(Boolean).join(' · ')),
       el('div', { class: 'sum' }, [r.criteria?.length > 0 && [`${met} of ${r.criteria.length}`, 'criteria met'], tests.length > 0 && [`${tests.filter((c) => c.status === 'pass').length} of ${tests.length}`, 'real tests passed'], rounds > 0 && [rounds, rounds === 1 ? 'round' : 'rounds'], work > 0 && [took(work), 'of work']].filter(Boolean).map(([n, word]) => el('span', null, el('b', null, n), ` ${word}`))),
-      el('div', { class: 'group' }, mr && link(mr, 'Open the merge request'), (r.can ?? []).map((a) => el('button', { class: 'quiet', click: () => halt(r.id, a) }, HALT[a][0])), el('small', { class: 'mono' }, r.id))])
+      el('div', { class: 'group' }, mr && link(mr, 'Open the merge request'), (r.can ?? []).map((a) => el('button', { click: () => halt(r.id, a) }, HALT[a][0])), el('small', { class: 'mono' }, r.id))])
     sync($('ask'), r.wait ? [r.wait] : [], () => 'ask', () => el('div', { class: 'job' }), askBox)
     syncCards(list)
-    const checks = (r.now ?? []).filter((x) => !x.role).map((x) => x.label)
-    $('none').textContent = checks.length ? `Ardhan's own checks run: ${checks.join(', ')}` : r.wait || list.length || r.stage === 'done' ? '' : r.live
+    $('none').textContent = r.wait || list.length || r.stage === 'done' ? '' : r.live
     sync($('tabs'), tabs, (t) => t, (t) => el('button', { class: 'quiet', click: () => openTab(t) }), (t, n) => { n.setAttribute('aria-pressed', t === tab); return [TABS[t][0]] })
     sync($('body'), [tab], (t) => t, () => el('div'), (t) => [TABS[t][1](r)])
   }
@@ -584,7 +617,7 @@
     document.querySelector('main').classList.toggle('reading', st.who === null && st.runs.some((r) => r.id === st.run))
     $('live').setAttribute('aria-pressed', st.view === 'live')
     $('ambient').setAttribute('aria-pressed', st.view === 'ambient')
-    $('needs').textContent = `Needs you · ${asks.length}`
+    $('needs').textContent = `Needs you · ${asks.length}`; $('needs').className = asks.length ? 'some' : ''
     $('motion').textContent = st.paused ? 'Play art' : 'Pause art'
     drawPanel(all)
     const names = [...new Set(st.runs.map((r) => r.project).filter(Boolean))].sort()
@@ -609,7 +642,7 @@
 
   // ---- dialogs ----
   function show(title, ...kids) {
-    dialog.replaceChildren(el('div', { class: 'row' }, el('h2', { id: 'dialog-title' }, title), el('button', { class: 'quiet', click: () => dialog.close() }, 'Close')), ...kids.flat(Infinity).filter(Boolean))
+    dialog.replaceChildren(el('div', { class: 'sign' }, el('h2', { id: 'dialog-title' }, title), el('button', { class: 'quiet close', 'aria-label': 'Close', click: () => dialog.close() })), ...kids.flat(Infinity).filter(Boolean))
     if (!dialog.open) dialog.showModal()
     dialog.scrollTop = 0
     portraits(dialog)
@@ -628,7 +661,7 @@
     if (!d) return show('This changed', el('p', null, 'It changed since the page showed it. Open it again.'))
     const approve = d.action === 'approve', say = YES[d.action]
     const err = el('p', { class: 'warn', role: 'alert' })
-    const yes = el('button', { click: async () => {
+    const yes = el('button', { class: 'main', click: async () => {
       yes.disabled = true
       err.textContent = 'Waiting for Windows Hello…'
       try {
@@ -650,7 +683,7 @@
   /** Once per machine: make the key here, then the user confirms its code in the chat, so no program can add a key of its own. */
   function setUp(d) {
     const err = el('p', { class: 'warn', role: 'alert' })
-    const make = el('button', { click: async () => {
+    const make = el('button', { class: 'main', click: async () => {
       make.disabled = true
       try {
         const made = await navigator.credentials.create({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rp: { id: 'localhost', name: 'Ardhan' }, user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Ardhan', displayName: 'Ardhan' },
@@ -670,7 +703,7 @@
     const r = st.runs.find((x) => x.id === id), [word, does] = HALT[action]
     if (!r?.can?.includes(action)) return show('This changed', el('p', null, 'The run is no longer in that state.'))
     const err = el('p', { class: 'warn', role: 'alert' })
-    const go = el('button', { click: async () => {
+    const go = el('button', { class: action === 'cancel' ? 'danger' : 'main', click: async () => {
       go.disabled = true
       err.textContent = 'Stopping…'
       try {
@@ -684,31 +717,31 @@
   }
   const copyBox = (message) => {
     const copy = el('button', { click: async () => { try { await navigator.clipboard.writeText(message); copy.textContent = 'Copied' } catch { copy.textContent = 'Select the text and copy it' } } }, 'Copy message')
-    return [el('pre', null, message), copy]
+    return el('div', { class: 'copy' }, el('pre', null, message), copy)
   }
   /** What a waiting run needs from the user: a decision to take here, and the message to paste. */
   function askBox(w) {
-    return [el('h3', { class: 'warn' }, w.ask), w.detail && el('p', { class: 'say' }, inline(w.detail)), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), w.decision && el('p', null, el('button', { click: () => decide(w.decision.run) }, YES[w.decision.action].open)), copyBox(w.message)]
+    return [el('h3', { class: 'warn' }, w.ask), w.detail && el('p', { class: 'say' }, inline(w.detail)), w.questions?.map((q, i) => el('p', null, `${i + 1}. ${q}`)), el('p', null, w.does), w.decision && el('p', null, el('button', { class: 'main', click: () => decide(w.decision.run) }, YES[w.decision.action].open)), copyBox(w.message)]
   }
   const details = (r) => el('button', { class: 'quiet', click: () => pickRun(r.id) }, 'Open details')
-  const needsYou = () => show('Needs you', needy().map((r) => el('div', { class: 'ask' }, el('p', null, `${r.project} · ${r.name} · ${r.title}`), askBox(r.wait), details(r))),
+  const needsYou = () => show('Needs you', needy().map((r) => el('div', { class: 'ask' }, el('div', { class: 'row' }, el('small', null, `${r.project} · ${r.name}`), details(r)), el('h3', null, r.title), askBox(r.wait))),
     el('p', null, needy().length ? 'Decide here where there is a button, or paste the message in your chat.' : 'Nothing waits for you.'))
   function shelf() {
     const done = st.runs.filter((r) => r.column === 'done')
-    show('Finished runs', done.map((r) => el('div', { class: 'ask' }, el('h3', null, `${r.project} · ${r.name}`), el('p', null, `${r.title} · ${clock(r.updatedAt).slice(0, 5)}, ${new Date(r.updatedAt).toLocaleDateString()}`), details(r))), !done.length && el('p', null, 'No finished run yet.'))
+    show('Finished runs', el('div', { class: 'list' }, done.map((r) => el('button', { class: 'card', click: () => pickRun(r.id) }, el('span', { class: 'row' }, el('small', null, `${r.project} · ${r.name}`), el('small', null, when(r.updatedAt))), el('b', null, r.title)))), !done.length && el('p', null, 'No finished run yet.'))
   }
   const modelName = (o) => (o.spec.endsWith('@latest') ? `${o.spec.split('/')[1].split('@')[0].replace(/^gpt$/, 'GPT').replace(/^./, (c) => c.toUpperCase())}, always newest (${o.model})` : `${o.model}, fixed`)
-  const roleName = (role) => role.replaceAll('_', ' ')
+  const roleName = (role) => role.replaceAll('_', ' ').replace(/^u[ix]\b/, (x) => x.toUpperCase())
   /** Ardhan's settings; `who`: only the roles of that coworker. */
   async function settings(who = null, note = '') {
-    show('Settings', el('p', null, 'Loading…'))
+    show('Settings', el('p', { role: 'status' }, 'Loading…'), CREW.map(() => el('div', { class: 'bone' })))
     let s
     try { const res = await fetch('/api/settings', { cache: 'no-store' }); if (!res.ok) throw new Error(); s = await res.json() } catch { return dialog.open && show('Settings', el('p', { class: 'warn' }, 'The settings could not be read. Check ~/.ardhan/config.json.'), lookList()) }
     if (dialog.open) edit(s, who, {}, note) // else closed while it loaded
   }
   /** The models to choose from. `draft`: role → spec, what the user changed so far; nothing is saved before the review. */
   function edit(s, who, draft, note = '') {
-    const review = el('button', { click: () => confirm(s, who, draft) })
+    const review = el('button', { class: 'main', click: () => confirm(s, who, draft) })
     const count = () => { const n = Object.keys(draft).length; review.disabled = !n; review.textContent = n ? `Review ${n} change${n === 1 ? '' : 's'}` : 'No changes yet' }
     const row = (r) => {
       const known = r.options.some((o) => o.spec === r.spec)
@@ -716,7 +749,7 @@
         !known && el('option', { value: r.spec, selected: !draft[r.role] }, `${r.spec}${r.error ? ` (${r.error})` : ''}`), r.options.map((o) => el('option', { value: o.spec, selected: o.spec === (draft[r.role] ?? r.spec) }, modelName(o))))
       const set = (spec) => { if (spec === r.spec) delete draft[r.role]; else draft[r.role] = spec; pick.value = spec; count() }
       const better = r.advice && r.options.find((o) => o.spec === r.advice.spec)
-      return el('div', { class: 'ask' }, el('div', { class: 'row' }, el('b', null, roleName(r.role)), el('small', null, r.effort && `effort ${r.effort}`)), r.options.length ? pick : el('code', null, r.spec),
+      return el('div', { class: 'role' }, el('div', null, el('b', null, roleName(r.role)), el('small', null, r.effort && `effort ${r.effort}`)), r.options.length ? pick : el('code', null, r.spec),
         better && el('p', null, `Advice: ${r.advice.why} `, el('button', { class: 'quiet', click: () => set(better.spec) }, `Use ${modelName(better)}`)))
     }
     const roles = s.roles.filter((r) => who === null || crewOf(r.role.replaceAll('_', '-')) === who)
@@ -733,7 +766,7 @@
   function confirm(s, who, draft) {
     const err = el('p', { class: 'warn', role: 'alert' })
     const named = (r, spec) => { const o = r.options.find((x) => x.spec === spec); return o ? modelName(o) : spec }
-    const save = el('button', { click: async () => {
+    const save = el('button', { class: 'main', click: async () => {
       save.disabled = true
       try {
         const res = await post('/api/roles', { revision: s.revision, roles: draft })
@@ -752,12 +785,13 @@
     const draft = { ...looks[i] }
     const pet = portrait(i), err = el('p', { class: 'warn', role: 'alert' })
     const again = () => { pet.look = draft; portraits(dialog) }
-    const pick = (label, options, value, set) => el('label', null, label, el('select', { change: (e) => { set(e.target.value); again() } }, options.map((o) => el('option', { selected: o === value }, o))))
+    const pick = (label, options, value, set, icon) => el('label', null, label, el('select', { change: (e) => { set(e.target.value); again() } }, options.map((o) => el('option', { value: o, selected: o === value }, icon(o), o))))
+    const animal = (o) => { const c = portrait(i); c.look = { species: SPECIES.indexOf(o), scarf: 'None' }; return c }
     const input = el('input', { maxlength: 18, value: draft.name, 'aria-label': 'Name' })
     show('Change looks', el('div', { class: 'group' }, pet, el('span', null, CREW[i].does)), el('label', null, 'Name', input),
-      pick('Animal', SPECIES, SPECIES[draft.species], (v) => { draft.species = SPECIES.indexOf(v) }), pick('Scarf', Object.keys(SCARVES), draft.scarf, (v) => { draft.scarf = v }),
+      pick('Animal', SPECIES, SPECIES[draft.species], (v) => { draft.species = SPECIES.indexOf(v) }, animal), pick('Scarf', Object.keys(SCARVES), draft.scarf, (v) => { draft.scarf = v }, (o) => el('i', { class: 'swatch', style: SCARVES[o] && `background:${SCARVES[o]}` })),
       el('p', null, 'Looks only: the role and the model stay the same.'), err,
-      el('div', { class: 'group' }, el('button', { click: () => {
+      el('div', { class: 'group' }, el('button', { class: 'main', click: () => {
         const name = input.value.trim()
         if (!name || looks.some((l, j) => j !== i && l.name.toLowerCase() === name.toLowerCase())) { err.textContent = 'Use a name no other coworker has.'; return }
         looks[i] = { ...draft, name }; remember(); dialog.close(); refresh()
@@ -834,14 +868,27 @@
       }
     })
   }
-  function sprite(ctx, look, x, y, j, flip) {
+  // these animals have a book painted into every frame, on the same pixels: [coat, hands, trousers]
+  const READERS = { 0: ['#8a552f', '#c68b4b', '#58745c'], 5: ['#94603c', '#c38a52', '#4e7d77'], 7: ['#799444', '#abc955', '#ad4841'] }
+  /** One animal at a point. `book`: whether an animal of READERS holds its book; without it the head and the legs come from the art and the body between them is drawn here. */
+  function sprite(ctx, look, x, y, j, flip, book) {
+    const part = (top, h) => ctx.drawImage(art.cast, (j % 40) * 80, (look.species * 3 + Math.floor(j / 40)) * 90 + top, 80, h, -40, top - 78, 80, h)
     ctx.save()
     ctx.translate(x, y)
     if (flip) ctx.scale(-1, 1)
-    ctx.drawImage(art.cast, (j % 40) * 80, (look.species * 3 + Math.floor(j / 40)) * 90, 80, 90, -40, -78, 80, 90)
+    if (book || !READERS[look.species]) part(0, 90)
+    else {
+      const [coat, skin, cloth] = READERS[look.species]
+      part(74, 16)
+      const dark = '#32222c', cream = '#ffeaca'
+      for (const [colour, ...box] of [[dark, -14, -21, 27, 15], [dark, -12, -25, 23, 23], [coat, -12, -21, 23, 14], [coat, -11, -25, 21, 21], [cream, -5, -19, 11, 13], [cream, -6, -17, 13, 9], [cloth, -11, -6, 21, 3], [cloth, -10, -24, 19, 4],
+        [dark, -17, -16, 8, 6], [dark, -16, -17, 6, 8], [skin, -16, -15, 6, 4], [skin, -15, -16, 4, 6], [dark, 8, -20, 8, 6], [dark, 9, -21, 6, 8], [skin, 9, -19, 6, 4], [skin, 10, -20, 4, 6]]) { ctx.fillStyle = colour; ctx.fillRect(...box) }
+      part(0, 55)
+    }
     if (SCARVES[look.scarf]) { ctx.fillStyle = SCARVES[look.scarf]; ctx.fillRect(-13, -22, 21, 4); ctx.fillRect(-11, -19, 5, 8) }
     ctx.restore()
   }
+
   /** One coworker in the room. The typing loop plays only for recorded work at its place; walking and idling use the poses that face the viewer. */
   function coworker(i, f, night) {
     const me = life[i], look = looks[i], k = look.species, walks = me.path.length > 0, works = busy.has(i) && !walks
@@ -869,8 +916,13 @@
     if (flip) g.scale(-1, 1)
     if (act === 'stretch') g.scale(1 - wave(120) * 0.06, 1 + wave(120) * 0.1)
     const still = k >= 1 && k <= 4 // their other frames type
-    sprite(g, look, 0, 0, works ? Math.floor(f / 2) : still ? facing(k) : Math.floor(f / 2) % (k === 8 ? 60 : 120))
-    if (act === 'read' && (still || k === 6 || k === 8)) { rect('#32222c', 1, -28, 22, 13); rect('#b5482f', 2, -27, 20, 11); rect('#ffe9b0', 11, -27, 2, 11) } // the others have a book of their own
+    sprite(g, look, 0, 0, works ? Math.floor(f / 2) : still ? facing(k) : Math.floor(f / 2) % (k === 8 ? 60 : 120), false, act === 'read')
+    if (works && READERS[k]) { // no typing in their art: they work on a laptop
+      rect('#32222c', -11, -21, 24, 15); rect('#1f4a4d', -9, -19, 20, 11); rect('#8d7f86', -13, -6, 28, 3); rect('#32222c', -13, -3, 28, 1)
+      for (const n of [0, 1, 2]) rect(['#7fe3cf', '#ffd490', '#a1e1c4'][n], -7 + n * 2, -17 + n * 3, 3 + ((Math.floor(f / 12) + n * 5) % 4) * 3, 1)
+      rect(READERS[k][1], -15, -9, 5, 5); rect(READERS[k][1], 12, -9, 5, 5)
+    }
+    if (act === 'read' && !READERS[k]) { rect('#32222c', 1, -28, 22, 13); rect('#b5482f', 2, -27, 20, 11); rect('#ffe9b0', 11, -27, 2, 11) } // the others have a book of their own
     if (act === 'coffee') { rect('#32222c', 11, -29, 12, 11); rect('#fff2da', 12, -28, 8, 9); rect('#6b3b28', 12, -28, 8, 2); for (const n of [0, 1]) rect('#ffffff90', 13 + n * 4 + wave(40, n * 20), -34 - ((f + n * 10) % 20) / 3, 1, 4) }
     if (act === 'water') { rect('#32222c', 13, -29, 14, 12); rect('#5f97a8', 14, -28, 12, 10); rect('#5f97a8', 26, -27, 7, 3); for (const n of [0, 1, 2]) rect('#a8dcf0', 32 + n * 2, -23 + ((f * 2 + n * 9) % 24), 2, 3) }
     if (act === 'ball') { const h = Math.abs(wave(40)) * 34; rect('#32222c', 27, -11 - h, 12, 12); rect('#f18284', 28, -10 - h, 10, 10); rect('#fff2da', 28, -6 - h, 10, 2) }
@@ -910,8 +962,7 @@
     g.drawImage(night ? art['rail-rain'] : art['rail-day'], 0, 0)
     for (const n of tags.children) {
       const [x, y] = n.place(), px = cam.ox + x * s, py = cam.oy + y * s, half = n.offsetWidth / 2 + 3
-      n.style.left = `${clamp(px, half, Math.max(half, W - half))}px`
-      n.style.top = `${clamp(py, 18, H - 70)}px`
+      n.style.transform = `translate(${clamp(px, half, Math.max(half, W - half))}px, ${clamp(py, 18, H - 70)}px) translate(-50%, -50%)`
     }
     $('fit').textContent = `${Math.round(cam.zoom * 100)}%`
   }

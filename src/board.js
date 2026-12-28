@@ -249,7 +249,7 @@ const agentOfStep = (r, s) => (s.key === 'resolve' ? [...(r.agents ?? [])].rever
 function nowRows(r, now) {
   const row = (label, startedAt, a) => {
     const base = { label, startedAt: startedAt ?? null }
-    if (!a) return { ...base, model: null, effort: null, rate: null, verb: 'engine check', target: label }
+    if (!a) return { ...base, model: null, effort: null, rate: null, verb: 'running', target: label }
     const live = a.status === 'running'
     const log = live ? a.log ?? [] : [] // already safe: host.js stores it that way
     const { verb, target } = log.at(-1) ?? doingOf(live ? a.activity : '', rootsOf(r, a))
