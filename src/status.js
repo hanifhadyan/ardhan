@@ -109,7 +109,7 @@ function preparedLine(run) {
   return `Prepared: ${what} → ardhan ship ${run.id} --head ${p.head.slice(0, 12)} --preview ${p.id.slice(0, 12)}`
 }
 
-function youLine(run) {
+function youLine(run, now) {
   if (waitsOnMainChat(run)) {
     return `You: ${mainChatSteps(run)}`
   }
@@ -127,7 +127,7 @@ function youLine(run) {
   if (run.stage === 'cancelled' && run.blocked?.reason === 'plan_failed') return 'You: start it again (it has no plan to resume)'
   if (run.stage === 'blocked' || run.stage === 'cancelled') return run.kind === 'review' ? `You: ${restartHint(run)}` : 'You: decide on the block'
   if (run.stage === 'paused' && run.paused?.reason === 'remote_diverged') return `You: ${divergedAdvice(run)}`
-  if (run.stage === 'paused') return `You: resume after ${run.paused?.resetAt ? clockDay(run.paused.resetAt) : 'the usage limit resets'}`
+  if (run.stage === 'paused') return `You: resume after ${run.paused?.resetAt ? clockDay(run.paused.resetAt, now) : 'the usage limit resets'}`
   return 'You: nothing'
 }
 
@@ -218,6 +218,6 @@ export function statusView(run, { now = Date.now(), history = [] } = {}) {
   }
   const prepared = preparedLine(run)
   if (prepared) lines.push(prepared)
-  lines.push(youLine(run))
+  lines.push(youLine(run, now))
   return lines
 }
