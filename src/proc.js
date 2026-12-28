@@ -179,9 +179,9 @@ export function commandArgv(command, platform = process.platform) {
 export const NO_GIT_SELECTORS = Object.fromEntries(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_IMPLICIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
   'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_PREFIX', 'GIT_CONFIG', 'GIT_GRAFT_FILE', 'GIT_SHALLOW_FILE', 'GIT_REPLACE_REF_BASE', 'GIT_NO_REPLACE_OBJECTS'].map((k) => [k, undefined]))
 
-/** git with safe defaults: never prompts, never runs a pager. */
+/** git with safe defaults: never prompts, never runs a pager. Long paths on: without it git for Windows stops halfway through deleting a worktree with a path over 260 characters, and the rest stays on disk. */
 export function git(run, repo, args, opts = {}) {
-  return run(['git', '-c', 'core.pager=cat', '-c', 'color.ui=false', ...args], { cwd: repo, timeoutMs: 60_000, ...opts })
+  return run(['git', '-c', 'core.pager=cat', '-c', 'color.ui=false', '-c', 'core.longpaths=true', ...args], { cwd: repo, timeoutMs: 60_000, ...opts })
 }
 
 /**

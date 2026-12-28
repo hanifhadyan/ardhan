@@ -79,7 +79,7 @@ test('a merged MR of the run: the remote branch goes with a leased delete from t
   const t = await fixture()
   const lines = await t.engine.cleanFinished({ repo: t.repo })
   assert.deepEqual(lines, [`deleted remote branch ${BRANCH} (MR !7 merged)`])
-  assert.deepEqual(t.pushes(), [`git -c core.pager=cat -c color.ui=false push origin --delete --force-with-lease=refs/heads/${BRANCH}:${t.f.sha} ${BRANCH}`])
+  assert.deepEqual(t.pushes(), [`git -c core.pager=cat -c color.ui=false -c core.longpaths=true push origin --delete --force-with-lease=refs/heads/${BRANCH}:${t.f.sha} ${BRANCH}`])
   assert.equal(t.f.cwds[t.f.calls.findIndex((c) => / push /.test(c))], t.repo)
   assert.equal(await t.origin(), '')
   const rec = t.get().remoteBranchDeleted
