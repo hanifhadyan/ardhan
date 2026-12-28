@@ -176,11 +176,13 @@ export function extractJson(text, required = []) {
 
 /** Is this text a provider refusal for quota or usage limits (pause the run), not a transient error? */
 export function isUsageLimit(text) {
-  return /usage.?limit|rate.?limit|quota|\b429\b|too many requests|plan limit|limit (was )?reached|out of credits/i.test(String(text || ''))
+  return /usage.?limit|rate.?limit|quota|\b429\b|too many requests|plan limit|limit (was )?reached|hit your ([\w-]+ ){0,3}limit|out of credits/i.test(String(text || ''))
 }
 
-/** A reset time (ms) named in an error text or a Claude rate-limit event, if any. */
-function resetAt(text, events = []) {
+/** When the limit resets (ms), if known: the last of the used-up windows, else a Claude rate-limit event or a time in the error text. */
+function resetAt(text, events = [], windows = []) {
+  const full = windows.filter((w) => w.usedPercent >= 100 && w.resetsAt).map((w) => w.resetsAt)
+  if (full.length) return Math.max(...full)
   for (const e of events) {
     const info = e?.rate_limit_info
     if (info && info.status !== 'allowed' && info.resetsAt) return Number(info.resetsAt) * 1000
@@ -275,7 +277,7 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
     else if (res.error || res.exit_code !== 0 || file?.failed) error = `hermes failed: ${String(res.error ?? file?.failure ?? res.exit_code).slice(0, 300)}`
   }
   if (schema && !structured) structured = extractJson(text, schema.required ?? [])
-  const quota = error && isUsageLimit(`${error}\n${stderr}`) ? { resetAt: resetAt(`${error}\n${stderr}`, events) } : undefined
+  const quota = error && isUsageLimit(`${error}\n${stderr}`) ? { resetAt: resetAt(`${error}\n${stderr}`, events, windows) } : undefined
   return { ok: !error, text: text.trim(), structured, error, sessionId, usage, model, provider, quota, windows }
 }
 

@@ -15,7 +15,7 @@
 //   ⏱ 12m in · <code>A-…</code>                            time so far and the run id (tap to copy)
 import { basename } from 'node:path'
 import { headline } from './review.js'
-import { mainChatSteps, testerCounts, waitsOnMainChat } from './follow.js'
+import { clockDay, mainChatSteps, testerCounts, waitsOnMainChat } from './follow.js'
 import { divergedAdvice } from './store.js'
 import { auditHeadline, AUDIT_NEXT, AUDIT_RESTART } from './audit.js'
 
@@ -183,7 +183,7 @@ export function endMessage(run, { posted = '', previewError = '' } = {}) {
     })
   }
   if (run.stage === 'paused') {
-    const until = run.paused?.resetAt ? ` until ${new Date(run.paused.resetAt).toTimeString().slice(0, 5)}` : ''
+    const until = run.paused?.resetAt ? ` until ${clockDay(run.paused.resetAt)}` : ''
     return message(run, { icon: '⏸', head: 'Paused', why: `${run.paused?.provider} usage limit${until}`, time, hint: 'resume after the limit resets' })
   }
   const reason = run.blocked?.reason

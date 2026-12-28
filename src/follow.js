@@ -19,6 +19,11 @@ const readyBeforeExec = (run) => run?.stage === 'ready' && run.ready?.at < run.e
  */
 const staleReady = (run, isAlive = alive) => readyBeforeExec(run) && Boolean(run.executor && !run.executor.endedAt && isAlive(run.executor.pid))
 const clock = (t = Date.now()) => new Date(t).toTimeString().slice(0, 5)
+/** A coming time, with its day when that is not today (a weekly limit): `18:00`, `Sun Dec 27 18:00`. */
+export const clockDay = (t, now = Date.now()) => {
+  const day = new Date(t).toDateString()
+  return `${day === new Date(now).toDateString() ? '' : `${day.slice(0, 10)} `}${clock(t)}`
+}
 export const dur = (ms) => (ms >= 60_000 ? `${Math.floor(ms / 60_000)}m${String(Math.round((ms % 60_000) / 1000)).padStart(2, '0')}s` : `${Math.round(ms / 1000)}s`)
 /** claude-sonnet-5-5 → Sonnet 5.5; gpt-6.1-sol → GPT-6.1-sol */
 export function shortModel(id = '') {
@@ -171,7 +176,7 @@ export function followLines(prev, run, { now = Date.now(), seen = SEEN, alive: i
       if (run.learn) out.push(...run.learn.split('\n')) // learn-your-project's "New in <repo>" block, no timestamps
     }
     else if (run.stage === 'paused' && run.paused?.reason === 'remote_diverged') out.push(`[${t}] ⏸ PAUSED: ${run.paused.detail} · You: ${divergedAdvice(run)}.`)
-    else if (run.stage === 'paused') out.push(`[${t}] ⏸ PAUSED: ${run.paused?.provider} usage limit${run.paused?.resetAt ? ` until ${clock(run.paused.resetAt)}` : ''} · You: resume after the reset.`)
+    else if (run.stage === 'paused') out.push(`[${t}] ⏸ PAUSED: ${run.paused?.provider} usage limit${run.paused?.resetAt ? ` until ${clockDay(run.paused.resetAt, now)}` : ''} · You: resume after the reset.`)
     else if (run.stage === 'blocked') out.push(`[${t}] ⛔ BLOCKED (${run.blocked?.reason}): ${String(run.blocked?.detail ?? '').slice(0, 300)} · You: ${run.kind === 'audit' ? AUDIT_RESTART : run.kind === 'review' ? restartHint(run) : run.kind === 'resolve' ? 'decide, then run ardhan resolve again' : 'resume it yourself with a note when the approved spec, the user\'s earlier words or a setup fix already settle it; ask the user only for a real choice'}.`)
     else if (waitsOnMainChat(run)) {
       out.push(`[${t}] ⏳ WAITING ON MAIN CHAT · ${mainChatSteps(run, { page: testerProofPage(run) })}`)

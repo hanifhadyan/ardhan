@@ -46,7 +46,7 @@ let stdin = ''; process.stdin.on('data', (d) => { stdin += d }).on('end', () => 
   const model = process.argv[process.argv.indexOf('--model') + 1]
   fs.appendFileSync(${JSON.stringify(join(dir, 'roles'))}, role + ' ' + model + '\\n')
   if (process.env.FAKE_LIMIT && fs.existsSync(process.env.FAKE_LIMIT)) {
-    console.log(JSON.stringify({ type: 'result', is_error: true, result: "You've hit your usage limit · resets 1794900000", session_id: 'x' })); process.exit(1)
+    console.log(JSON.stringify({ type: 'result', is_error: true, result: "You've hit your weekly limit · resets 1794900000", session_id: 'x' })); process.exit(1)
   }
   let result = 'done', structured
   if (role === 'planner') { result = "${SPEC}"; fs.appendFileSync(${JSON.stringify(join(dir, 'planner-prompts'))}, stdin + '\\n=====\\n') }

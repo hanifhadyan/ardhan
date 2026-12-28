@@ -105,7 +105,13 @@ test('usage limits are recognised; ordinary errors are not', () => {
   assert.ok(r.quota)
   const c = parseResult('claude', { code: 1, stdout: JSON.stringify({ type: 'result', is_error: true, result: "You've hit your usage limit · resets 1794900000" }), stderr: '', route: sonnet })
   assert.equal(c.quota.resetAt, 1794900000000)
-  assert.equal(isUsageLimit('TypeError: x is undefined'), false)
+  // what Claude Code really prints; the reset comes from the used-up window, not from the text
+  const weekly = parseResult('claude', { code: 1, stdout: [
+    { type: 'rate_limit_event', rate_limit_info: { status: 'rejected', resetsAt: 1798318800, unifiedWindows: { five_hour: { utilization: 0, resetsAt: 1798318800 }, seven_day: { utilization: 2.68, resetsAt: 1798369200 } } } },
+    { type: 'result', is_error: true, result: "You've hit your weekly limit · resets 6pm (Asia/Jakarta)" }].map((e) => JSON.stringify(e)).join('\n'), stderr: '', route: sonnet })
+  assert.deepEqual(weekly.quota, { resetAt: 1798369200000 })
+  for (const said of ["You've hit your limit", "You've hit your session limit", "You've hit your Opus weekly limit"]) assert.equal(isUsageLimit(said), true, said)
+  for (const said of ['TypeError: x is undefined', 'hit your breakpoint; the limit is 5', 'the body is over the size limit']) assert.equal(isUsageLimit(said), false, said)
   assert.equal(parseResult('codex', { code: 1, stdout: '{"type":"error","message":"sandbox denied"}', stderr: '', route: gpt }).quota, undefined)
 })
 

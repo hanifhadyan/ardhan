@@ -4,7 +4,7 @@
 import { upcomingSteps, divergedAdvice } from './store.js'
 import { auditHeadline, auditLines, AUDIT_NEXT, AUDIT_RESTART } from './audit.js'
 import { RUN_DEFAULTS } from './engine.js'
-import { activityOfAgent, dur, shortModel, stepAgent, stepCount, mainChatSteps, testerCounts, testerProofPage, waitsOnMainChat } from './follow.js'
+import { activityOfAgent, clockDay, dur, shortModel, stepAgent, stepCount, mainChatSteps, testerCounts, testerProofPage, waitsOnMainChat } from './follow.js'
 import { localMediaPaths, minorKey, openMinors } from './forge.js'
 import { headline, restartHint } from './review.js'
 import { tokenSummary } from './usage.js'
@@ -127,7 +127,7 @@ function youLine(run) {
   if (run.stage === 'cancelled' && run.blocked?.reason === 'plan_failed') return 'You: start it again (it has no plan to resume)'
   if (run.stage === 'blocked' || run.stage === 'cancelled') return run.kind === 'review' ? `You: ${restartHint(run)}` : 'You: decide on the block'
   if (run.stage === 'paused' && run.paused?.reason === 'remote_diverged') return `You: ${divergedAdvice(run)}`
-  if (run.stage === 'paused') return `You: resume after ${run.paused?.resetAt ? clock(run.paused.resetAt) : 'the usage limit resets'}`
+  if (run.stage === 'paused') return `You: resume after ${run.paused?.resetAt ? clockDay(run.paused.resetAt) : 'the usage limit resets'}`
   return 'You: nothing'
 }
 
