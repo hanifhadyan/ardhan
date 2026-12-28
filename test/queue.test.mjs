@@ -58,7 +58,7 @@ test('queueTask: quotes survive in the task, a refusal is told, other systems ge
   const calls = []
   const t = queueTask(async (argv) => { calls.push(argv); return { code: 0, stdout: '', stderr: '' } }, "C:/it's here/ardhan.mjs", 'win32')
   await t.on()
-  assert.match(calls[0].at(-1), /-Argument '--headless "[^"]+" "C:\/it''s here\/ardhan\.mjs" queue tick'/)
+  assert.match(calls[0].at(-1), /-Argument '--headless node "C:\/it''s here\/ardhan\.mjs" queue tick'/)
   assert.match(calls[0].at(-1), /-AllowStartIfOnBatteries -DontStopIfGoingOnBatteries/)
   assert.equal(await t.isOn(), true)
   await assert.rejects(queueTask(async () => ({ code: 1, stdout: '', stderr: 'Access is denied.\nmore' }), 'x', 'win32').on(), /refused: Access is denied\.$/)

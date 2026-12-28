@@ -56,10 +56,11 @@ export function queueTask(run, cli, platform = process.platform) {
   const onlyWindows = () => { if (platform !== 'win32') throw new Error(`this turns on a Windows task; here, add a cron line: * * * * * ${process.execPath} ${cli} queue tick`) }
   return {
     isOn: async () => platform === 'win32' && (await run(['schtasks.exe', '/Query', '/TN', TASK], { timeoutMs: 20_000 })).code === 0,
-    /** Also after the checkout moved: it replaces the task. conhost --headless: no window opens every minute. */
+    /** Also after the checkout moved: it replaces the task. conhost --headless: no window opens every minute.
+     * `node` from the user's PATH, as the host hooks use it: a full path goes stale when that node is updated, and the queue would stop unnoticed. */
     on: async () => {
       onlyWindows()
-      await shell([`$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${ps(`--headless "${process.execPath}" "${cli}" queue tick`)}`,
+      await shell([`$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument ${ps(`--headless node "${cli}" queue tick`)}`,
         '$t = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)',
         '$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)',
         `Register-ScheduledTask -TaskName ${ps(TASK)} -Description 'Starts approved Ardhan runs (ardhan queue off removes this task)' -Action $a -Trigger $t -Settings $s -Force -ErrorAction Stop | Out-Null`].join('; '))
