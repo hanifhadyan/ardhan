@@ -199,7 +199,7 @@ test('finished runs: the shelf lists them and opens their details', async () => 
   const pg = await open()
   pg.$('shelf').fire('click')
   assert.match(pg.$('dialog').textContent, /Shop · PROJ-100/)
-  pg.button('Open details', pg.$('dialog')).fire('click')
+  pg.find(pg.$('dialog'), (n) => n.tag === 'button' && /PROJ-100/.test(n.textContent))[0].fire('click') // the whole row opens it
   assert.equal(pg.$('dialog').open, false)
   assert.match(pg.$('head').textContent, /PROJ-100/)
 })
@@ -525,6 +525,11 @@ test('office: idle coworkers live away from every desk; work brings one back to 
     assert.ok(far(o.crew()[5], DESKS[5]) < 4) // Prism stays at work
     for (const i of [0, 1, 2, 3, 4, 6, 7, 8]) assert.ok(far(o.crew()[i], [890, 652]) > 4 , 'nobody sleeps beside working Prism')
   }
+  await o.work([mk('A-w', { now: [{ label: 'Worktree + deps', startedAt: NOW, model: null, verb: 'running', target: 'Worktree + deps' }] })])
+  o.frames(1500)
+  assert.ok(far(o.crew()[7], DESKS[7]) < 4) // a step of Ardhan's own is Echo's work, so a run that moves never shows an office where nobody works
+  assert.match(o.says(7), /A-w · running Worktree \+ deps/)
+  assert.match(o.pg.child('cards', 'A-w/Worktree + deps').textContent, /Echo.*Worktree \+ deps · no model/)
   o.pg.$('motion').fire('click') // pause
   await o.work(working('implementer'))
   o.frames(1)
