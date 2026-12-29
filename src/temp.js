@@ -1,8 +1,8 @@
 // Ardhan's temporary files: where they go (`tempDir` in config.json) and when old ones are deleted.
 import { lstatSync, mkdirSync, mkdtempSync, rmdirSync } from 'node:fs'
-import { lstat, readdir, rmdir, unlink } from 'node:fs/promises'
+import { lstat, readdir, realpath, rmdir, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, isAbsolute, join, resolve, sep } from 'node:path'
 import { engineAlive } from './queue.js'
 
 const OWN = 'ardhan-tmp'
@@ -50,17 +50,31 @@ export async function removeTree(path, isDir) {
   await rmdir(path)
 }
 
+// a folder as written and with its links and Windows short names resolved, so that two names of one folder match
+const fold = (path) => (process.platform === 'win32' ? path.toLowerCase() : path)
+const spellings = async (path) => [resolve(path), await realpath(path).catch(() => resolve(path))].map(fold)
+
 /**
  * Delete temporary entries whose own modification time is older than 24 hours, and older than the start of every live run: all of
  * `tempDir` (what `useTempDir` returned), `ardhan-*` in the system temp folder, leftover base checkouts in `<home>/baseline`.
- * A link or junction is removed, never followed. An entry that cannot be deleted stays for the next time. → how many went.
+ * An entry of the system temp folder that is or holds Ardhan's home or the user's folder (`chosen`: `tempDir` in config.json,
+ * also when it is refused) stays. A link or junction is removed, never followed. An entry that cannot be deleted stays for the
+ * next time. → how many went.
  */
-export async function pruneTemp(store, tempDir, { now = Date.now() } = {}) {
+export async function pruneTemp(store, tempDir, { now = Date.now(), chosen } = {}) {
   // nothing a live run made is older than its engine's start
   const cutoff = Math.min(now - IDLE_MS, ...store.list(Infinity).filter((r) => engineAlive(r)).map((r) => r.executor.at ?? 0))
+  const system = systemTmp()
+  const kept = (await Promise.all([store.root, tempDir, chosen].filter((p) => p && typeof p === 'string').map(spellings))).flat()
+  const bases = await spellings(system)
+  const holdsKept = (name) => bases.some((base) => {
+    const entry = fold(join(base, name))
+    return kept.some((path) => path === entry || path.startsWith(entry + sep))
+  })
   const places = [
     [tempDir, () => true],
-    [systemTmp(), (e) => e.name.startsWith('ardhan-') && e.name !== OWN], // an ardhan-tmp there is a temp folder, not an entry of one
+    // an ardhan-tmp there is a temp folder, not an entry of one
+    [system, (e) => e.name.startsWith('ardhan-') && e.name !== OWN && !holdsKept(e.name)],
     [join(store.root, 'baseline'), (e) => e.isDirectory() && OLD_BASE.test(e.name)],
   ]
   const found = []

@@ -226,6 +226,41 @@ test('ardhan clean: deletes old entries with tempDir set and says how many; says
   assert.deepEqual(await clean(), ['No finished worktrees to clean.'])
 }))
 
+// [case, the folder in the system temp folder that must stay, the tempDir that is or lies in it (may first make links)]
+const HOLDS_TEMP_DIR = [
+  ['is tempDir', 'ardhan-files', ({ holder }) => holder],
+  ['holds tempDir', 'ardhan-files', ({ holder }) => join(holder, 'deeper')],
+  ['is tempDir, written through a link', 'ardhan-files', ({ holder, root }) => { symlinkSync(holder, join(root, 'alias'), 'junction'); return join(root, 'alias') }],
+  ['is tempDir, refused because ardhan-tmp is a link', 'ardhan-files', ({ holder, root }) => { symlinkSync(folder(join(root, 'target')), join(holder, 'ardhan-tmp'), 'junction'); return holder }],
+  ...(process.platform === 'win32' ? [['is tempDir, written in another case', 'ardhan-files', ({ holder }) => holder.toUpperCase()]] : []),
+]
+for (const [what, name, chosen] of HOLDS_TEMP_DIR) {
+  test(`ardhan clean: an old ardhan-* folder in the system temp folder that ${what} keeps the user's files`, () => sandbox(async ({ root, system, home }) => {
+    const holder = join(system, name)
+    mkdirSync(holder)
+    const tempDir = chosen({ holder, root })
+    mkdirSync(tempDir, { recursive: true })
+    writeFileSync(join(tempDir, 'mine.txt'), 'x')
+    writeFileSync(join(home, 'config.json'), JSON.stringify({ host: 'terminal', tempDir, style: { rtk: false } }))
+    useTempDir(tempDir, () => {}) // ardhan-tmp is there from an earlier day; the refused case changes nothing
+    Object.assign(process.env, { TMPDIR: system, TEMP: system, TMP: system })
+    aged(holder)
+    assert.equal(await main(['clean'], () => {}), 0)
+    assert.equal(readFileSync(join(tempDir, 'mine.txt'), 'utf8'), 'x')
+  }))
+}
+
+for (const [what, below] of [['is', []], ['holds', ['home']]]) {
+  test(`ardhan clean: an old ardhan-* folder in the system temp folder that ${what} ARDHAN_HOME keeps the run records`, () => sandbox(async ({ system }) => {
+    const holder = join(system, 'ardhan-state')
+    process.env.ARDHAN_HOME = join(holder, ...below)
+    new Store().save({ id: 'A-kept', createdAt: Date.now() })
+    aged(holder)
+    assert.equal(await main(['clean'], () => {}), 0)
+    assert.equal(new Store().get('A-kept')?.id, 'A-kept')
+  }))
+}
+
 test('ardhan _exec: deletes old entries beside the run, also when the run fails', () => sandbox(({ system }) => {
   folder(join(system, 'ardhan-old'))
   const cli = fileURLToPath(new URL('../bin/ardhan.mjs', import.meta.url))
