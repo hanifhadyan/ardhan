@@ -1,4 +1,5 @@
 // Ardhan's temporary files (src/temp.js): the `tempDir` setting and the deletion of old entries.
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs, { mkdtempSync, writeFileSync, mkdirSync, existsSync, readdirSync, symlinkSync, realpathSync, utimesSync, lutimesSync, chmodSync, readFileSync, renameSync, rmSync } from 'node:fs'
@@ -8,7 +9,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { useTempDir, systemTmp, pruneTemp } from '../src/temp.js'
+import { useTempDir, systemTmp, pruneTemp, driveTemp } from '../src/temp.js'
 import { Store } from '../src/store.js'
 import { main } from '../bin/ardhan.mjs'
 import { makeHost } from '../src/host.js'
@@ -28,8 +29,8 @@ async function sandbox(work) {
   const home = join(root, 'home')
   for (const d of [system, home]) mkdirSync(d)
   try {
-    delete process.env.ARDHAN_SYSTEM_TMP
-    Object.assign(process.env, { TMPDIR: system, TEMP: system, TMP: system, ARDHAN_HOME: home })
+    // ARDHAN_SYSTEM_TMP keeps useTempDir off this machine's drive folder; only tests that pass their own one delete it
+    Object.assign(process.env, { TMPDIR: system, TEMP: system, TMP: system, ARDHAN_HOME: home, ARDHAN_SYSTEM_TMP: system })
     return await work({ root, system, home })
   } finally {
     for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v
@@ -46,6 +47,34 @@ const folder = (path, hours = 48) => { mkdirSync(path, { recursive: true }); wri
 const file = (path, hours = 48) => { writeFileSync(path, 'x'); return aged(path, hours) }
 const names = (dir) => readdirSync(dir).sort()
 
+test('every test file that imports the CLI or host.js also imports own-temp.mjs', () => {
+  const imports = (path) => new RegExp(`(?:\\bfrom|^import|\\bimport\\()\\s*['"]${path}['"]`, 'm')
+  const here = dirname(fileURLToPath(import.meta.url))
+  const users = readdirSync(here).filter((f) => f.endsWith('.test.mjs'))
+    .map((f) => [f, readFileSync(join(here, f), 'utf8')])
+    .filter(([, text]) => imports('\\.\\./(?:bin/ardhan\\.mjs|src/host\\.js)').test(text))
+  assert.ok(users.length > 14, `only ${users.length} found`)
+  assert.deepEqual(users.filter(([, text]) => !imports('\\./own-temp\\.mjs').test(text)).map(([f]) => f), [])
+})
+
+test('driveTemp: <drive>\\tmp of the repository, on Windows with the system temp folder on another drive', () => {
+  const temp = 'C:\\Users\\u\\AppData\\Local\\Temp'
+  const cases = [
+    ['win32', 'D:\\tools\\ardhan', temp, 'D:\\tmp'],
+    ['win32', 'E:\\tools\\ardhan', temp, 'E:\\tmp'],
+    ['win32', 'D:\\tmpx\\ardhan', temp, 'D:\\tmp'],
+    ['win32', 'C:\\tools\\ardhan', temp, undefined],
+    ['win32', 'c:\\tools\\ardhan', temp, undefined],
+    ['win32', '\\\\server\\share\\ardhan', temp, undefined],
+    ['linux', 'D:\\tools\\ardhan', temp, undefined],
+    ['darwin', 'D:\\tools\\ardhan', temp, undefined],
+    ['win32', 'D:\\', temp, undefined],
+    ['win32', 'D:\\tmp', temp, undefined],
+    ['win32', 'D:\\TMP\\ardhan', temp, undefined],
+  ]
+  for (const [platform, repo, system, expected] of cases) assert.equal(driveTemp(platform, repo, system), expected, `${platform} ${repo}`)
+})
+
 test('makeHost: tempDir moves the temp folder of Ardhan and of what it starts to <tempDir>/ardhan-tmp', () => sandbox(async ({ root, system }) => {
   const tempDir = join(root, 'chosen')
   const { run, tempDir: used } = makeHost({ host: 'terminal', config: { tempDir, style: { rtk: false } } })
@@ -61,16 +90,22 @@ test('makeHost: tempDir moves the temp folder of Ardhan and of what it starts to
   assert.equal(tester.stdout, own, tester.stderr)
 }))
 
-/** A child process that builds its host from the variables it inherits → [its temp folder, its system temp folder, stderr]. */
-function child(tempDir) {
-  const url = (f) => new URL(`../src/${f}`, import.meta.url).href
-  const code = `import { tmpdir } from 'node:os'; import { makeHost } from '${url('host.js')}'; import { systemTmp } from '${url('temp.js')}'
-    makeHost({ host: 'terminal', config: ${JSON.stringify({ tempDir, style: { rtk: false } })} })
-    process.stdout.write(JSON.stringify([tmpdir(), systemTmp()]))`
+const url = (f) => new URL(`../src/${f}`, import.meta.url).href
+/** A child process with the inherited variables runs `code`, which prints a JSON list → that list, then its stderr. */
+function spawned(code) {
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
   return [...JSON.parse(r.stdout), r.stderr]
 }
+/** A child that builds its host → [its temp folder, its system temp folder, stderr]. */
+const child = (tempDir) => spawned(`import { tmpdir } from 'node:os'; import { makeHost } from '${url('host.js')}'; import { systemTmp } from '${url('temp.js')}'
+  makeHost({ host: 'terminal', config: ${JSON.stringify({ tempDir, style: { rtk: false } })} })
+  process.stdout.write(JSON.stringify([tmpdir(), systemTmp()]))`)
+/** A child without `tempDir` → [the temp folder it got, what useTempDir returned, its system temp folder, ...`extra`, stderr]. */
+const driveChild = (drive, ...extra) => spawned(`import { tmpdir } from 'node:os'; import { useTempDir, systemTmp } from '${url('temp.js')}'
+  const got = tmpdir()
+  const used = useTempDir(undefined, undefined, ${JSON.stringify(drive)})
+  process.stdout.write(JSON.stringify([got, used, systemTmp(), ${extra}]))`)
 
 test('a child Ardhan with the inherited variables keeps the same ardhan-tmp and the system temp folder', () => sandbox(({ root, system }) => {
   const tempDir = join(root, 'chosen')
@@ -100,7 +135,7 @@ test('systemTmp: a process given another temp folder on purpose does not use the
 test('useTempDir: without the setting nothing changes and nothing is said', () => sandbox(({ system }) => {
   const said = []
   assert.equal(useTempDir(undefined, (t) => said.push(t)), null)
-  assert.deepEqual([tmpdir(), process.env.ARDHAN_SYSTEM_TMP, said], [system, undefined, []])
+  assert.deepEqual([tmpdir(), process.env.ARDHAN_SYSTEM_TMP, said], [system, system, []])
 }))
 
 test('useTempDir: a tempDir that cannot be used gives one warning with the reason and keeps the system temp folder', () => sandbox(({ root, system }) => {
@@ -127,6 +162,119 @@ test('useTempDir: a tempDir that cannot be used gives one warning with the reaso
     assert.deepEqual([tmpdir(), process.env.TEMP, process.env.TMP], [system, system, system])
   }
   assert.ok(existsSync(target) && readdirSync(target).length === 0) // nothing went through the link
+}))
+
+test('useTempDir: with the isolation of own-temp.mjs a usable drive folder is not used or created', () => {
+  const drive = join(scratch(), 'drive', 'tmp')
+  assert.equal(useTempDir(undefined, undefined, drive), null)
+  assert.ok(!existsSync(drive))
+})
+
+/**
+ * For the default without `tempDir`: the isolation is off and `drive` is a scratch stand-in for `<drive>\tmp`. Every call must
+ * pass it (or null): a call without the third argument would take this machine's real folder.
+ */
+const onDrive = (work) => sandbox((dirs) => {
+  delete process.env.ARDHAN_SYSTEM_TMP
+  return work({ ...dirs, drive: join(dirs.root, 'drive', 'tmp') })
+})
+const temps = () => [tmpdir(), process.env.TMPDIR, process.env.TEMP, process.env.TMP]
+
+test('useTempDir: without tempDir, ardhan-tmp in the drive folder is the temp folder, also of a child', () => onDrive(({ system, drive }) => {
+  const said = []
+  const own = join(drive, 'ardhan-tmp')
+  assert.equal(useTempDir(undefined, (t) => said.push(t), drive), own)
+  assert.deepEqual(temps(), [own, own, own, own])
+  assert.deepEqual([readdirSync(own), said], [[], []])
+  assert.deepEqual(driveChild(drive), [own, own, system, ''])
+  // the drive letter's case can differ between two starts
+  if (process.platform === 'win32') assert.deepEqual(driveChild(drive.toUpperCase()), [own, own, system, ''])
+}))
+
+test('useTempDir: a child that cannot use the inherited drive folder goes back to the system temp folder', () => onDrive(({ root, system, drive }) => {
+  const own = useTempDir(undefined, undefined, drive)
+  rmSync(own, { recursive: true })
+  symlinkSync(folder(join(root, 'target')), own, 'junction') // after the parent's setup
+  const [got, used, remembered, temp, said] = driveChild(drive, 'tmpdir()')
+  assert.deepEqual([got, used, remembered, temp], [own, null, system, system])
+  assert.match(said, /is a link/)
+}))
+
+test('useTempDir: a child without tempDir keeps the inherited ardhan-tmp, not the drive folder, and returns null', () => onDrive(({ root, system, drive }) => {
+  const own = useTempDir(join(root, 'chosen'), undefined, drive)
+  assert.deepEqual(driveChild(drive, 'tmpdir()'), [own, null, system, own, ''])
+  rmSync(own, { recursive: true })
+  symlinkSync(folder(join(root, 'target')), own, 'junction') // after the parent's setup
+  const [, used, , said] = driveChild(drive)
+  assert.equal(used, null)
+  assert.ok(said.includes(own) && /is a link/.test(said), said) // the folder that was tried
+  assert.doesNotMatch(said, /tempDir|config\.json/)
+  assert.ok(!existsSync(drive))
+}))
+
+test('ardhan clean: a child with its own home does not prune the chosen ardhan-tmp of its parent', () => sandbox(({ root }) => {
+  const own = useTempDir(join(root, 'chosen'))
+  folder(join(own, 'x-old'))
+  // on Windows, a system temp folder on another drive than the code's: the child then has a drive folder of its own
+  const away = process.platform === 'win32' && { ARDHAN_SYSTEM_TMP: `${/^c/i.test(CLI) ? 'Z' : 'C'}:\\no-such-temp` }
+  const r = spawnSync(process.execPath, [CLI, 'clean', '--host', 'terminal'], { encoding: 'utf8', env: { ...process.env, ...away } })
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(names(own), ['x-old'])
+}))
+
+test('useTempDir: tempDir wins over the drive folder, and a refused one never falls back to it', () => onDrive(({ root, system, drive }) => {
+  const tempDir = join(root, 'chosen')
+  assert.equal(useTempDir(tempDir, undefined, drive), join(tempDir, 'ardhan-tmp'))
+  const said = []
+  assert.equal(useTempDir('relative', (t) => said.push(t), drive), null)
+  assert.equal(said.length, 1)
+  assert.match(said[0], /tempDir "relative" in config\.json is not used/)
+  assert.deepEqual(temps(), [system, system, system, system])
+  assert.ok(!existsSync(drive))
+}))
+
+test('useTempDir: a drive folder that cannot be used gives one line with the path and the reason', () => onDrive(async ({ root, system }) => {
+  const target = folder(join(root, 'target'))
+  const linked = join(root, 'linked')
+  mkdirSync(linked)
+  symlinkSync(target, join(linked, 'ardhan-tmp'), 'junction')
+  writeFileSync(join(root, 'file'), '')
+  const refused = (drive, why) => {
+    const said = []
+    assert.equal(useTempDir(undefined, (t) => said.push(t), drive), null)
+    assert.equal(said.length, 1)
+    assert.ok(said[0].includes(join(drive, 'ardhan-tmp')), said[0])
+    assert.match(said[0], why)
+    assert.doesNotMatch(said[0], /tempDir|config\.json|\n/)
+    assert.deepEqual(temps(), [system, system, system, system])
+  }
+  refused(linked, /is a link/)
+  refused(join(root, 'file', 'below'), /ENOTDIR|ENOENT|EEXIST/) // cannot be created
+  await patched(fs, 'mkdtempSync', (real) => (prefix, ...rest) => { // cannot be written
+    if (basename(prefix) === 'probe-') throw new Error('EACCES: permission denied')
+    return real(prefix, ...rest)
+  }, async () => refused(join(root, 'locked'), /EACCES/))
+  assert.deepEqual(names(target), ['f'])
+  const said = []
+  assert.equal(useTempDir(undefined, (t) => said.push(t), null), null) // no drive folder on this machine
+  assert.deepEqual([tmpdir(), said], [system, []])
+}))
+
+test('pruneTemp: the drive folder is treated like a configured one', () => onDrive(async ({ root, drive }) => {
+  const own = useTempDir(undefined, undefined, drive)
+  const target = folder(join(root, 'target'))
+  folder(join(drive, 'mine-old')) // beside ardhan-tmp
+  folder(join(own, 'x-old'))
+  folder(join(own, 'x-during'), -1) // made after the live run started
+  symlinkSync(target, join(own, 'link-old'), 'junction')
+  aged(join(own, 'link-old'), 48, lutimesSync)
+  const store = new Store(join(own, 'state')) // Ardhan's home in there
+  store.save({ id: 'A-live', createdAt: Date.now(), executor: { pid: process.pid, at: Date.now() - 1000 } })
+  aged(store.root)
+  assert.equal(await pruneTemp(store, own, { now: Date.now() + 100 * HOUR }), 2)
+  assert.deepEqual(names(own), ['state', 'x-during'])
+  assert.deepEqual(names(drive), ['ardhan-tmp', 'mine-old'])
+  assert.deepEqual(names(target), ['f'])
 }))
 
 test('pruneTemp: old entries go from the three places, and nothing else', () => sandbox(async ({ root, system, home }) => {

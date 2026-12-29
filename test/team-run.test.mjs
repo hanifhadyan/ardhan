@@ -1,5 +1,6 @@
 // Team mode, phase 2b-2: a spec with tasks is built by parallel engineers, an integrator merges each finished task
 // into the run's branch, and the merged branch gets one verification round (whole-suite checks, senior review).
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs'

@@ -1,5 +1,6 @@
 // The spec's `- Base: <branch | !N>` line sets the worktree base and the draft MR target. Origin is a real bare repo on
 // disk; the forge (glab / gh) is a fake runner. Nothing touches the network.
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'

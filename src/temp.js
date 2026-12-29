@@ -1,10 +1,12 @@
-// Ardhan's temporary files: where they go (`tempDir` in config.json) and when old ones are deleted.
+// Ardhan's temporary files: where they go (`tempDir` in config.json, else maybe a folder on Ardhan's drive) and when old ones are
+// deleted.
 import { lstatSync, mkdirSync, mkdtempSync, rmdirSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, realpath, rename, rmdir, unlink } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from 'node:path'
 import { engineAlive } from './queue.js'
+import { SELF_REPO } from './self.js'
 
 const OWN = 'ardhan-tmp'
 const IDLE_MS = 24 * 60 * 60_000
@@ -19,23 +21,46 @@ export const systemTmp = () => (basename(tmpdir()) === OWN && process.env.ARDHAN
 const useAsTemp = (dir) => { process.env.TMPDIR = process.env.TEMP = process.env.TMP = dir }
 
 /**
- * Make `<tempDir>/ardhan-tmp` the temp folder of this process and of every process it starts. A `tempDir` that cannot be used
- * gives one warning and leaves the system temp folder, also in a child that inherited the redirect. → the folder, or null.
+ * The folder that holds `ardhan-tmp` without a `tempDir`: `<drive>\tmp` of Ardhan's repository `repo`, on Windows when the system
+ * temp folder `temp` is on another drive. Else undefined, also for a repository that is the drive root or lies in `<drive>\tmp`:
+ * the prune must never reach the code.
  */
-export function useTempDir(tempDir, warn = (text) => process.stderr.write(`${text}\n`)) {
-  if (tempDir === undefined) return null
+export function driveTemp(platform, repo, temp) {
+  if (platform !== 'win32') return undefined
+  const { root } = win32.parse(repo)
+  if (!/^[a-z]:/i.test(root) || root.slice(0, 2).toLowerCase() === temp.slice(0, 2).toLowerCase()) return undefined
+  const [first] = win32.relative(root, repo).toLowerCase().split(win32.sep)
+  return first === '' || first === 'tmp' ? undefined : win32.join(root, 'tmp')
+}
+
+/**
+ * Make `<tempDir>/ardhan-tmp` the temp folder of this process and of every process it starts; without a `tempDir`,
+ * `<driveFolder>/ardhan-tmp` when there is one, or the `ardhan-tmp` a parent already redirected to. A folder that cannot be used
+ * gives one warning and leaves the system temp folder, also in a child that inherited the redirect. → the folder for `pruneTemp` to
+ * empty, or null when there is none. That is also so for an inherited `ardhan-tmp` that is not the drive folder's: it stays the
+ * temp folder, but the live runs that protect its entries may be in the parent's home, which this process does not see.
+ */
+export function useTempDir(tempDir, warn = (text) => process.stderr.write(`${text}\n`), driveFolder = driveTemp(process.platform, SELF_REPO, systemTmp())) {
+  const configured = tempDir !== undefined
+  // beside a remembered system temp folder, an ardhan-tmp is the parent's redirect, which this process keeps; any other TEMP
+  // was given on purpose (the tests): no drive folder then
+  const remembered = Boolean(process.env.ARDHAN_SYSTEM_TMP)
+  const inherited = remembered && basename(tmpdir()) === OWN
+  if (!configured && (!driveFolder || (remembered && !inherited))) return null
+  const parent = configured ? tempDir : inherited ? dirname(tmpdir()) : driveFolder
   try {
-    if (typeof tempDir !== 'string' || !isAbsolute(tempDir)) throw new Error('it is not an absolute path')
-    const dir = resolve(tempDir, OWN) // resolve: a path without a drive means the same folder in every child
+    if (typeof parent !== 'string' || !isAbsolute(parent)) throw new Error('it is not an absolute path')
+    const dir = resolve(parent, OWN) // resolve: a path without a drive means the same folder in every child
     mkdirSync(dir, { recursive: true })
     if (lstatSync(dir).isSymbolicLink()) throw new Error(`${dir} is a link`) // the prune empties it: never through a link
     rmdirSync(mkdtempSync(join(dir, 'probe-'))) // throws when nothing can be written there
     process.env.ARDHAN_SYSTEM_TMP = systemTmp()
     useAsTemp(dir)
-    return dir
+    return !configured && inherited && fold(dir) !== fold(resolve(driveFolder, OWN)) ? null : dir
   } catch (e) {
     if (systemTmp() !== tmpdir()) useAsTemp(systemTmp()) // inherited from the parent: off the refused folder
-    warn(`ardhan: tempDir ${JSON.stringify(tempDir)} in config.json is not used: ${e.message}. The system temp folder stays.`)
+    const refused = configured ? `tempDir ${JSON.stringify(tempDir)} in config.json` : `the temporary folder ${join(parent, OWN)}`
+    warn(`ardhan: ${refused} is not used: ${e.message}. The system temp folder stays.`)
     return null
   }
 }

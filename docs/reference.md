@@ -583,14 +583,21 @@ draft) and runs the tap. Only the home channel's own user can tap. Shipping and 
 preview, then the yes button on it, bound to the head (or draft sha) the preview showed. Messages wait in the outbox
 while the gateway is down.
 Model ids come from `config.catalog`, else Hermes' live provider cache, else a built-in list.
-`"tempDir": "D:\\ardhan"` (an absolute folder) puts Ardhan's temporary files on another drive: Ardhan makes
+On Windows, without a `tempDir`, Ardhan uses `<drive>\tmp\ardhan-tmp` (it makes the folder) when its own repository is on
+another drive than the system temp folder: a repository on `D:` with the system temp folder on `C:` gives `D:\tmp\ardhan-tmp`.
+It redirects the same variables and deletes old entries there as below. The system temp folder stays when both are on one drive,
+on Linux and macOS, and when the repository is on a `\\server\share`, is the root of its drive or lies in `<drive>\tmp`. When the
+folder cannot be used (not writable, `ardhan-tmp` is a link), Ardhan says so in one line and uses the system temp folder. After
+the repository moved to another drive, delete the old `ardhan-tmp` by hand: Ardhan no longer prunes it. A folder at the root of a
+second drive is often readable and writable by other accounts on the machine; use `tempDir` to choose a private one.
+`"tempDir": "D:\\ardhan"` (an absolute folder) always wins over that and puts Ardhan's temporary files where you want: Ardhan makes
 `<tempDir>/ardhan-tmp` and sets `TMPDIR`, `TEMP` and `TMP` to it for itself and for everything it starts (checks, installs,
 agents, the tester; `ardhan skills export|import` too, with `--home DIR` from `DIR/.ardhan/config.json`). Only that subfolder
 is Ardhan's; other files in `tempDir` are never touched. When it cannot be used (not an absolute path, a missing drive, not
 writable, `ardhan-tmp` is a link), Ardhan warns once and keeps the system temp folder.
 Ardhan deletes its old temporary files itself, at the start of every run (beside it) and in `ardhan clean` (which says how many
 entries went): entries whose own modification time is more than 24 hours old, and older than the start of every run that is
-still working. That is every entry in `<tempDir>/ardhan-tmp`, only `ardhan-*` entries in the system temp folder, and only
+still working. That is every entry in Ardhan's `ardhan-tmp`, only `ardhan-*` entries in the system temp folder, and only
 leftover `wt-…` base checkouts in `~/.ardhan/baseline` (the cached results there stay). An entry that is or holds your
 `tempDir` folder or Ardhan's home is never deleted, and nothing is deleted from a folder that is Ardhan's home itself. When a
 run record cannot be read, nothing is deleted and Ardhan says which file. A link or junction is removed as a link; what it

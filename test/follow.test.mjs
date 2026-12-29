@@ -1,3 +1,4 @@
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { followLines, isEnd, nowLine, reviewDraftAtEnd, shortActivity, shortModel, stepCount } from '../src/follow.js'

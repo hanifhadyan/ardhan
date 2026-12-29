@@ -1,5 +1,6 @@
 // The run board: recorded run shapes for every stage → the three lists, newest first, no secrets (AC1); the CLI prints
 // the same JSON (AC2).
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync } from 'node:fs'
