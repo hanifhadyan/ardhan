@@ -101,11 +101,11 @@ function spawned(code) {
 const child = (tempDir) => spawned(`import { tmpdir } from 'node:os'; import { makeHost } from '${url('host.js')}'; import { systemTmp } from '${url('temp.js')}'
   makeHost({ host: 'terminal', config: ${JSON.stringify({ tempDir, style: { rtk: false } })} })
   process.stdout.write(JSON.stringify([tmpdir(), systemTmp()]))`)
-/** A child without `tempDir` → [the temp folder it got, what useTempDir returned, its system temp folder, stderr]. */
-const driveChild = (drive) => spawned(`import { tmpdir } from 'node:os'; import { useTempDir, systemTmp } from '${url('temp.js')}'
+/** A child without `tempDir` → [the temp folder it got, what useTempDir returned, its system temp folder, ...`extra`, stderr]. */
+const driveChild = (drive, ...extra) => spawned(`import { tmpdir } from 'node:os'; import { useTempDir, systemTmp } from '${url('temp.js')}'
   const got = tmpdir()
   const used = useTempDir(undefined, undefined, ${JSON.stringify(drive)})
-  process.stdout.write(JSON.stringify([got, used, systemTmp()]))`)
+  process.stdout.write(JSON.stringify([got, used, systemTmp(), ${extra}]))`)
 
 test('a child Ardhan with the inherited variables keeps the same ardhan-tmp and the system temp folder', () => sandbox(({ root, system }) => {
   const tempDir = join(root, 'chosen')
@@ -193,8 +193,8 @@ test('useTempDir: a child that cannot use the inherited drive folder goes back t
   const own = useTempDir(undefined, undefined, drive)
   rmSync(own, { recursive: true })
   symlinkSync(folder(join(root, 'target')), own, 'junction') // after the parent's setup
-  const [got, used, remembered, said] = driveChild(drive)
-  assert.deepEqual([got, used, remembered], [own, null, system])
+  const [got, used, remembered, temp, said] = driveChild(drive, 'tmpdir()')
+  assert.deepEqual([got, used, remembered, temp], [own, null, system, system])
   assert.match(said, /is a link/)
 }))
 
