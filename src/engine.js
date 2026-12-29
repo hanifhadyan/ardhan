@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { basename, dirname, extname, join, isAbsolute, relative, resolve, sep } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
 import { createServer, connect } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
 import { constants as fsConstants, openSync, fstatSync, readSync, closeSync, mkdirSync, mkdtempSync, existsSync, readFileSync, writeFileSync, lstatSync, readlinkSync, realpathSync, renameSync, unlinkSync, rmdirSync, rmSync, copyFileSync, readdirSync, statSync } from 'node:fs'
 import { alive, git, gitIdentity, NO_GIT_SELECTORS } from './proc.js'
 import { AGENT_DIRS, DEFAULT_RISKY, detectChecks, homeProjectFile, appMapFile, levelOf, onlyTests, projectConfig, saveMrReviewer, hasTests, roundChecks, finalChecks, installCommand, jsWorkspace, installEnv, homeInstallScripts, skippedScriptHint } from './checks.js'
@@ -50,6 +51,9 @@ export function freshAttempts(unit) {
 export const RUN_DEFAULTS = Object.freeze({ maxRounds: 5, crossCheck: 'risky', gptMaxUsedPercent: 70, maxRunMinutes: 180, agentTimeoutMinutes: 45, stallMinutes: 10, maxEngineers: 3 })
 
 const RETRO_TIMEOUT_MS = 2 * 60_000
+/** The waits before an agent the Hermes gateway cut off is started again: one retry per entry. */
+export const GATEWAY_WAITS = Object.freeze([30_000, 120_000])
+const GATEWAY_NOTE = 'Note: an earlier attempt at this task was cut off. Read `git log` and `git status` first and go on from there.'
 const LOCAL_ONLY = 'no origin on a known code host (GitLab, GitHub): this run stays local only, nothing is pushed'
 const NO_COMMITS_YET = 'branch pushed; the draft MR opens at the first commit'
 const NO_ASSIGNEE = 'the draft MR opens without an assignee: the forge did not say who you are'
@@ -652,7 +656,8 @@ function checkBranchName(name, where, what = 'base branch') {
 
 /**
  * The engine. `deps`: { run, store, subagents, roles: () => resolved roles, usage: (provider) => ProviderUsage?,
- *   setCwd?: (agent, path) => Promise, emit, remoteUrl?: string (tests: the URL that forgeOf reads instead of origin's) }.
+ *   setCwd?: (agent, path) => Promise, emit, remoteUrl?: string (tests: the URL that forgeOf reads instead of origin's),
+ *   gatewayWaits?: number[] (tests: instead of GATEWAY_WAITS) }.
  */
 export class Engine {
   constructor(deps) {
@@ -836,9 +841,10 @@ export class Engine {
       onLine: (line) => this.d.onAgentLine?.(runId, id, line) }
     const identity = await this.identity(runId)
     const backend = this.d.runAgent ?? ((a) => runAgent({ ...a, subagents: this.d.subagents }))
-    // The one way into the backend, for the first launch and the quota fallback alike: a stopped job is never started (the CLI backend
-    // would spawn before it looks at the signal).
+    // The one way into the backend, for the first launch, a gateway retry and the quota fallback alike: a stopped job is never started
+    // (the CLI backend would spawn before it looks at the signal).
     let dispatched = false
+    let prompt = args.prompt
     let win, joined
     const me = { dirty: false } // set when a restore found the tree changed while this agent ran
     const call = async (rt, eff) => {
@@ -847,7 +853,7 @@ export class Engine {
       dispatched = true
       if (win) { win.dispatched = true; win.running.add(me) }
       const limit = AbortSignal.timeout(timeoutMs)
-      const res = await backend({ ...args, ...limits, env: { ...identity, ...args.env }, signal: AbortSignal.any([args.signal ?? new AbortController().signal, limit]),
+      const res = await backend({ ...args, ...limits, prompt, env: { ...identity, ...args.env }, signal: AbortSignal.any([args.signal ?? new AbortController().signal, limit]),
         role, route: rt, effort: eff, onStart: started })
       // this limit reaches the backend as an abort; it is a timeout (a failed attempt that is retried), not a cancelled run
       return !res.ok && limit.aborted && !args.signal?.aborted ? { ...res, stopReason: 'timeout', error: `${role} ran past its time limit, stopped` } : res
@@ -886,6 +892,22 @@ export class Engine {
       r.usage.byModel[key] = (r.usage.byModel[key] || 0) + (u.input || 0) + (u.output || 0)
       return u
     }
+    // The gateway going away ends the turn, not the task: the same agent starts again on the worktree as it was left. Ardhan's own
+    // stop, stall and time limit are not `error`; the tester has its own retry, with a fresh port and folders.
+    const waits = [...(this.d.gatewayWaits ?? GATEWAY_WAITS)]
+    const tries = waits.length + 1
+    const launch = async (rt, eff) => {
+      let out = await call(rt, eff)
+      while (!out.ok && out.gatewayLost && out.stopReason === 'error' && role !== 'tester' && waits.length) {
+        const wait = waits.shift()
+        this.log({ id: runId }, `${role}${task ? ` (${task})` : ''} was cut off (${out.error}); trying again in ${wait / 1000} s (try ${tries - waits.length} of ${tries})`)
+        this.d.store.update(runId, (r) => { bill(r, r.agents.find((x) => x.id === id), out, rt) })
+        await delay(wait, undefined, { signal: args.signal }).catch((e) => { if (e.name !== 'AbortError') throw e }) // a stop ends the wait; `call` then answers cancelled
+        prompt = `${args.prompt}\n\n${GATEWAY_NOTE}`
+        out = await call(rt, eff)
+      }
+      return out
+    }
     try {
       const base = guard ? await win.baseline : null
       // An agent that starts in an open window on a tree that is not the baseline (the tester's retry after its own stray edits) is
@@ -902,7 +924,7 @@ export class Engine {
         })
       }
       // The awaits above are where a peer's throw can abort the jobs signal: `call` starts nothing after it.
-      res = await call(route, effort)
+      res = await launch(route, effort)
       if (!res.ok && isQuotaError(res.error) && route.provider !== 'claude' && roles.cross_check_fallback && !roles.cross_check_fallback.error) {
         this.log({ id: runId }, `${route.provider} quota hit for ${role}; retrying on ${roles.cross_check_fallback.model}`)
         // the first attempt is billed to its own provider and model now: the agent's `tokens` stay the retry's (shortcut: the first attempt is in `ardhan usage` only)
@@ -910,7 +932,7 @@ export class Engine {
         res = undefined // a retry that throws must not leave the first attempt's answer to be billed again
         route = roles.cross_check_fallback
         this.d.store.update(runId, (r) => { const a = r.agents.find((x) => x.id === id); if (a) a.effort = DEFAULT_EFFORT.cross_check_fallback })
-        res = await call(route, DEFAULT_EFFORT.cross_check_fallback)
+        res = await launch(route, DEFAULT_EFFORT.cross_check_fallback)
       }
       status = agentStatus(res)
       if (!res.ok) backendError = res.error // the guard below rewrites it; a put-back error tells it too

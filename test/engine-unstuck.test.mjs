@@ -11,6 +11,7 @@ import { Engine, freshAttempts, redactCommand } from '../src/engine.js'
 import { Store, newRun } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { endMessage } from '../src/phone.js'
+import { parseResult } from '../src/cli-agents.js'
 
 const run = nodeRunner()
 const catalog = { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], codex: ['gpt-6.1-sol'] }
@@ -1098,4 +1099,192 @@ test('the filtered base run runs in the base checkout with the pattern as one ar
   assert.ok(new RegExp(argv[6], 'i').test(JEST_NEW[0].replaceAll(' › ', ' ')))
   assert.notEqual(t.filtered[0].cwd, t.out.worktree.path)
   assert.notEqual(t.filtered[0].cwd, t.out.repo)
+})
+
+// ---------------------------------------------------------------- the Hermes gateway goes away under an agent
+
+const DISCONNECTED = 'Gateway disconnected; turn outcome is unknown. Resume the printed session ID to check whether it completed or was interrupted; do not resend the work.'
+/** What the CLI backend hands the engine for one Hermes result line. */
+const hermesEnds = (result) => {
+  const res = parseResult('hermes', { code: 1, stdout: JSON.stringify({ type: 'result', text: '', tokens: { input: 100, output: 10 }, ...result }), stderr: '', route: { provider: 'claude', model: 'claude-sonnet-5-5' } })
+  return { ...res, stopReason: res.ok ? 'completed' : 'error' }
+}
+const gatewayDown = (error = DISCONNECTED) => hermesEnds({ exit_code: 1, error })
+const answered = () => ({ ok: true, text: 'done', structured: clear.structured })
+const writeApp = (cwd, text = 'export const a = 2\n') => writeFileSync(join(cwd, 'app.js'), text)
+
+/** A repo, a run and an engine whose agents are `backend(args, n)`; `n` counts the calls of that role. */
+async function gatewayRun(backend, deps = { gatewayWaits: [0, 0] }) {
+  const repo = await makeRepo()
+  const store = setup()
+  const calls = []
+  const runAgent = async (a) => {
+    calls.push(a)
+    return backend(a, calls.filter((c) => c.role === a.role).length)
+  }
+  const engine = new Engine({ run, store, runAgent, roles: () => resolveRoles(catalog), ...deps })
+  const id = store.save(newRun(store, { sessionId: 's', repo, goal: 'a=2' })).id
+  return { repo, store, engine, id, calls, roles: () => calls.map((c) => c.role), execute: () => engine.execute(id, {}) }
+}
+
+test('gateway lost: a repairer cut off mid-repair is started again in the same round and worktree, with no debugger and no extra round', async () => {
+  let seen
+  const t = await gatewayRun(async (a, n) => {
+    if (a.role === 'implementer') { writeApp(a.cwd, 'export const a = 2 // BUG\n'); return answered() }
+    if (a.role === 'repairer' && n === 1) {
+      writeApp(a.cwd)
+      await git(run, a.cwd, ['commit', '-qam', 'half of the repair'])
+      writeFileSync(join(a.cwd, 'wip.js'), 'export const wip = 1\n')
+      return gatewayDown()
+    }
+    if (a.role === 'repairer') {
+      seen = { log: (await git(run, a.cwd, ['log', '--format=%s'])).stdout, status: (await git(run, a.cwd, ['status', '--porcelain'])).stdout.trim() }
+      return { ...answered(), usage: { input: 5, output: 7, cacheRead: 0, cacheWrite: 0 } }
+    }
+    return answered()
+  })
+  const out = await t.execute()
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked))
+  assert.deepEqual(t.roles(), ['implementer', 'repairer', 'repairer', 'reviewer'])
+  const [, first, second] = t.calls
+  assert.equal(second.cwd, first.cwd)
+  assert.match(seen.log, /half of the repair/)
+  assert.equal(seen.status, '?? wip.js')
+  assert.deepEqual(out.history.map((h) => h.round), [1, 2])
+  assert.ok(Object.values(out.counts).every((n) => n === 1), JSON.stringify(out.counts))
+  // the whole brief again, plus the one note
+  assert.ok(second.prompt.startsWith(first.prompt))
+  assert.match(second.prompt.slice(first.prompt.length), /cut off.*`git log`.*`git status`/s)
+  assert.equal(out.notes.filter((n) => /^repairer was cut off \(.*Gateway disconnected.*in 0 s \(try 2 of 3\)/.test(n.text)).length, 1, JSON.stringify(out.notes))
+  const records = out.agents.filter((a) => a.role === 'repairer')
+  assert.equal(records.length, 1)
+  assert.equal(records[0].status, 'done')
+  assert.equal(out.usage.input, 105) // the lost attempt and the one that answered
+  assert.equal(out.usage.output, 17)
+})
+
+test('gateway lost: an implementer in round 1 and a reviewer in review are started again; the tester is not', async () => {
+  const t = await gatewayRun(async (a, n) => {
+    if (a.role === 'implementer' && n === 1) { // cut off after it had committed everything
+      writeApp(a.cwd)
+      await git(run, a.cwd, ['commit', '-qam', 'a=2'])
+      return gatewayDown()
+    }
+    if (a.role === 'reviewer' && n === 1) return hermesEnds({ exit_code: 130, interrupted: true })
+    if (a.role === 'tester') return gatewayDown()
+    return answered()
+  })
+  const out = await t.execute()
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked))
+  assert.deepEqual(t.roles(), ['implementer', 'implementer', 'reviewer', 'reviewer'])
+  assert.deepEqual(out.history.map((h) => h.round), [1])
+  assert.ok(!out.notes.some((n) => /asking it once more/.test(n.text)))
+  t.calls.length = 0
+  const res = await t.engine.agent(t.id, 'tester', 'tester', { cwd: out.worktree.path, prompt: 'p' })
+  assert.equal(res.ok, false)
+  assert.deepEqual(t.roles(), ['tester'])
+})
+
+test('gateway lost: two retries, then the run blocks as agent_failed with the gateway\'s own text; a resume works once it is back', async () => {
+  const { GATEWAY_WAITS } = await import('../src/engine.js')
+  assert.deepEqual(GATEWAY_WAITS, [30_000, 120_000])
+  let up = false
+  const t = await gatewayRun(async (a) => {
+    if (!up) return gatewayDown('Gateway draining: an update is paused')
+    if (a.role === 'implementer') writeApp(a.cwd)
+    return answered()
+  })
+  const out = await t.execute()
+  assert.equal(out.stage, 'blocked')
+  assert.equal(out.blocked.reason, 'agent_failed', JSON.stringify(out.blocked))
+  assert.equal(out.blocked.detail, 'hermes failed: Gateway draining: an update is paused')
+  assert.deepEqual(t.roles(), ['implementer', 'implementer', 'implementer'])
+  assert.equal(t.calls[2].prompt, t.calls[1].prompt) // one note, not one per try
+  up = true
+  t.store.update(t.id, (x) => { freshAttempts(x); delete x.blocked; x.outcome = null }) // what `ardhan resume` does
+  assert.equal((await t.execute()).stage, 'ready')
+})
+
+test('gateway lost: ardhan stop during the wait ends the run as cancelled at once, with no further agent', async () => {
+  const t = await gatewayRun(async () => gatewayDown(), {}) // the default waits
+  const emit = t.store.emit.bind(t.store)
+  t.store.emit = (e) => { emit(e); if (e.type === 'note' && / was cut off /.test(e.text)) setImmediate(() => t.engine.cancel(t.id)) }
+  const t0 = Date.now()
+  const out = await t.execute()
+  assert.equal(out.stage, 'cancelled', JSON.stringify(out.blocked))
+  assert.equal(out.blocked.detail, 'stopped by you')
+  assert.ok(Date.now() - t0 < 25_000, `${Date.now() - t0} ms: the wait was not ended`)
+  assert.deepEqual(t.roles(), ['implementer'])
+  assert.ok(out.notes.some((n) => /in 30 s \(try 2 of 3\)/.test(n.text)), JSON.stringify(out.notes))
+  assert.equal(out.agents[0].status, 'cancelled')
+  assert.equal(out.usage.input, 100)
+})
+
+test('gateway lost: an agent Ardhan stopped, stalled or timed out is not started again by this path', async () => {
+  let stopReason
+  const t = await gatewayRun(async () => ({ ...gatewayDown(), stopReason }))
+  const wt = await t.engine.worktree(t.id)
+  for (stopReason of ['cancelled', 'stalled', 'timeout']) {
+    t.calls.length = 0
+    const res = await t.engine.agent(t.id, 'implementer', 'implementer', { cwd: wt.path, prompt: 'p' })
+    assert.equal(res.stopReason, stopReason)
+    assert.equal(t.calls.length, 1, stopReason)
+  }
+})
+
+test('gateway lost: a usage limit on the retry pauses the run', async () => {
+  const t = await gatewayRun(async (a, n) => (n === 1 ? gatewayDown() : hermesEnds({ exit_code: 1, error: "You've hit your usage limit (429)" })))
+  const out = await t.execute()
+  assert.equal(out.stage, 'paused', JSON.stringify(out.blocked))
+  assert.deepEqual(t.roles(), ['implementer', 'implementer'])
+})
+
+test('gateway lost: a reviewer still cut off after its retries is asked once more, then the run blocks as unverified', async () => {
+  const t = await gatewayRun(async (a) => {
+    if (a.role === 'reviewer') return gatewayDown()
+    writeApp(a.cwd)
+    return answered()
+  })
+  const out = await t.execute()
+  assert.equal(out.blocked?.reason, 'unverified', JSON.stringify(out.blocked))
+  assert.match(out.blocked.detail, /Gateway disconnected/)
+  assert.equal(t.roles().filter((r) => r === 'reviewer').length, 6)
+  assert.equal(t.roles().filter((r) => r === 'implementer').length, 1)
+})
+
+test('gateway lost: team tasks cut off together are each started again in their own worktree', async () => {
+  const lost = new Set()
+  const t = await gatewayRun(async (a) => {
+    if (lost.has(a.cwd)) return answered()
+    lost.add(a.cwd)
+    return gatewayDown()
+  })
+  t.store.update(t.id, (x) => { x.tasks = [{ id: 'T1', files: ['app.js'] }, { id: 'T2', files: ['b.js'] }] })
+  const wt = await t.engine.worktree(t.id)
+  const base = (await git(run, wt.path, ['rev-parse', 'HEAD'])).stdout.trim()
+  const trees = [await t.engine.taskWorktree(t.id, 'T1', base), await t.engine.taskWorktree(t.id, 'T2', base)]
+  const results = await Promise.all(trees.map((tw, i) => t.engine.agent(t.id, 'implementer', 'implementer', { cwd: tw.path, prompt: 'p' }, `T${i + 1}`)))
+  assert.deepEqual(results.map((r) => r.ok), [true, true])
+  for (const tw of trees) assert.equal(t.calls.filter((c) => c.cwd === tw.path).length, 2)
+})
+
+test('gateway lost: the Claude fallback of a quota-hit GPT agent is started again too', async () => {
+  const t = await gatewayRun(async (a, n) => {
+    if (a.route.provider === 'codex') return { ok: false, text: '', stopReason: 'error', error: 'codex failed: usage limit reached' }
+    return n === 2 ? gatewayDown() : answered()
+  })
+  const res = await t.engine.agent(t.id, 'cross-check', { provider: 'codex', model: 'gpt-6.1-sol' }, { cwd: t.repo, prompt: 'p' })
+  assert.equal(res.ok, true, res.error)
+  assert.deepEqual(t.calls.map((c) => c.route.provider), ['codex', 'claude', 'claude'])
+})
+
+test('gateway lost: a retry that throws does not bill the lost attempt twice', async () => {
+  const t = await gatewayRun(async (a, n) => {
+    if (n === 1) return gatewayDown()
+    throw new Error('backend exploded')
+  })
+  await assert.rejects(t.engine.agent(t.id, 'implementer', 'implementer', { cwd: t.repo, prompt: 'p' }), /backend exploded/)
+  const out = t.store.get(t.id)
+  assert.equal(out.usage.input, 100)
+  assert.equal(out.agents[0].status, 'failed')
 })
