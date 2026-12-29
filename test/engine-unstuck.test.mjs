@@ -1152,7 +1152,6 @@ test('gateway lost: a repairer cut off mid-repair is started again in the same r
   assert.equal(seen.status, '?? wip.js')
   assert.deepEqual(out.history.map((h) => h.round), [1, 2])
   assert.ok(Object.values(out.counts).every((n) => n === 1), JSON.stringify(out.counts))
-  // the whole brief again, plus the one note
   assert.ok(second.prompt.startsWith(first.prompt))
   assert.match(second.prompt.slice(first.prompt.length), /cut off.*`git log`.*`git status`/s)
   assert.equal(out.notes.filter((n) => /^repairer was cut off \(.*Gateway disconnected.*in 0 s \(try 2 of 3\)/.test(n.text)).length, 1, JSON.stringify(out.notes))
@@ -1220,12 +1219,15 @@ test('gateway lost: ardhan stop during the wait ends the run as cancelled at onc
   assert.equal(out.usage.input, 100)
 })
 
-test('gateway lost: ardhan stop while a planner waits (no signal, only the record is marked) starts no further planner', async () => {
-  const t = await gatewayRun(async () => gatewayDown())
+test('gateway lost: ardhan stop while a planner waits (no signal, only the record is marked) ends the wait at once and starts no further planner', async () => {
+  const t = await gatewayRun(async () => gatewayDown(), { gatewayWaits: [0, 60_000] })
   const emit = t.store.emit.bind(t.store)
-  t.store.emit = (e) => { emit(e); if (e.type === 'note' && / was cut off /.test(e.text)) t.store.update(t.id, (x) => { x.stage = 'cancelled' }) }
+  let stopped
+  // a little later, so the stop lands inside the second wait and not before it
+  t.store.emit = (e) => { emit(e); if (e.type === 'note' && / \(try 3 of 3\)/.test(e.text)) setTimeout(() => { stopped = Date.now(); t.store.update(t.id, (x) => { x.stage = 'cancelled' }) }, 50) }
   await assert.rejects(t.engine.plan(t.id), /was stopped/)
-  assert.deepEqual(t.roles(), ['planner'])
+  assert.ok(Date.now() - stopped < 20_000, `${Date.now() - stopped} ms: the 60 s wait was not ended`)
+  assert.deepEqual(t.roles(), ['planner', 'planner'])
   assert.equal(t.store.get(t.id).agents[0].status, 'cancelled')
 })
 

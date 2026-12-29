@@ -902,10 +902,13 @@ export class Engine {
         const wait = waits.shift()
         this.log({ id: runId }, `${role}${task ? ` (${task})` : ''} was cut off (${out.error}); trying again in ${wait / 1000} s (try ${tries - waits.length} of ${tries})`)
         this.d.store.update(runId, (r) => { bill(r, r.agents.find((x) => x.id === id), out, rt) })
-        await delay(wait, undefined, { signal: args.signal }).catch((e) => { if (e.name !== 'AbortError') throw e }) // a stop ends the wait; `call` then answers cancelled
+        // a planning run has no executor: `ardhan stop` only marks its record, so no signal fires and the record is polled
+        const stopped = () => run.stage !== 'cancelled' && this.d.store.get(runId).stage === 'cancelled'
+        for (let left = wait; left > 0 && !args.signal?.aborted && !stopped(); left -= 500) {
+          await delay(Math.min(left, 500), undefined, { signal: args.signal }).catch((e) => { if (e.name !== 'AbortError') throw e }) // a stop ends the wait; `call` then answers cancelled
+        }
         prompt = `${args.prompt}\n\n${GATEWAY_NOTE}`
-        // a planning run has no executor: `ardhan stop` only marks its record, so no signal fires
-        if (run.stage !== 'cancelled' && this.d.store.get(runId).stage === 'cancelled') return { ok: false, text: '', error: 'cancelled', stopReason: 'cancelled' }
+        if (stopped()) return { ok: false, text: '', error: 'cancelled', stopReason: 'cancelled' }
         out = await call(rt, eff)
       }
       return out
