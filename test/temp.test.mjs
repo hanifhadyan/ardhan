@@ -187,6 +187,8 @@ test('useTempDir: without tempDir, ardhan-tmp in the drive folder is the temp fo
   assert.deepEqual(temps(), [own, own, own, own])
   assert.deepEqual([readdirSync(own), said], [[], []])
   assert.deepEqual(driveChild(drive), [own, own, system, ''])
+  // the drive letter's case can differ between two starts
+  if (process.platform === 'win32') assert.deepEqual(driveChild(drive.toUpperCase()), [own, own, system, ''])
 }))
 
 test('useTempDir: a child that cannot use the inherited drive folder goes back to the system temp folder', () => onDrive(({ root, system, drive }) => {
@@ -198,9 +200,9 @@ test('useTempDir: a child that cannot use the inherited drive folder goes back t
   assert.match(said, /is a link/)
 }))
 
-test('useTempDir: a child without tempDir keeps the inherited ardhan-tmp, not the drive folder', () => onDrive(({ root, system, drive }) => {
+test('useTempDir: a child without tempDir keeps the inherited ardhan-tmp, not the drive folder, and returns null', () => onDrive(({ root, system, drive }) => {
   const own = useTempDir(join(root, 'chosen'), undefined, drive)
-  assert.deepEqual(driveChild(drive), [own, own, system, ''])
+  assert.deepEqual(driveChild(drive, 'tmpdir()'), [own, null, system, own, ''])
   rmSync(own, { recursive: true })
   symlinkSync(folder(join(root, 'target')), own, 'junction') // after the parent's setup
   const [, used, , said] = driveChild(drive)
@@ -208,6 +210,16 @@ test('useTempDir: a child without tempDir keeps the inherited ardhan-tmp, not th
   assert.ok(said.includes(own) && /is a link/.test(said), said) // the folder that was tried
   assert.doesNotMatch(said, /tempDir|config\.json/)
   assert.ok(!existsSync(drive))
+}))
+
+test('ardhan clean: a child with its own home does not prune the chosen ardhan-tmp of its parent', () => sandbox(({ root }) => {
+  const own = useTempDir(join(root, 'chosen'))
+  folder(join(own, 'x-old'))
+  // on Windows, a system temp folder on another drive than the code's: the child then has a drive folder of its own
+  const away = process.platform === 'win32' && { ARDHAN_SYSTEM_TMP: `${/^c/i.test(CLI) ? 'Z' : 'C'}:\\no-such-temp` }
+  const r = spawnSync(process.execPath, [CLI, 'clean', '--host', 'terminal'], { encoding: 'utf8', env: { ...process.env, ...away } })
+  assert.equal(r.status, 0, r.stderr)
+  assert.deepEqual(names(own), ['x-old'])
 }))
 
 test('useTempDir: tempDir wins over the drive folder, and a refused one never falls back to it', () => onDrive(({ root, system, drive }) => {

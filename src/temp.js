@@ -36,7 +36,9 @@ export function driveTemp(platform, repo, temp) {
 /**
  * Make `<tempDir>/ardhan-tmp` the temp folder of this process and of every process it starts; without a `tempDir`,
  * `<driveFolder>/ardhan-tmp` when there is one, or the `ardhan-tmp` a parent already redirected to. A folder that cannot be used
- * gives one warning and leaves the system temp folder, also in a child that inherited the redirect. → the folder, or null.
+ * gives one warning and leaves the system temp folder, also in a child that inherited the redirect. → the folder for `pruneTemp` to
+ * empty, or null when there is none. That is also so for an inherited `ardhan-tmp` that is not the drive folder's: it stays the
+ * temp folder, but the live runs that protect its entries may be in the parent's home, which this process does not see.
  */
 export function useTempDir(tempDir, warn = (text) => process.stderr.write(`${text}\n`), driveFolder = driveTemp(process.platform, SELF_REPO, systemTmp())) {
   const configured = tempDir !== undefined
@@ -54,7 +56,7 @@ export function useTempDir(tempDir, warn = (text) => process.stderr.write(`${tex
     rmdirSync(mkdtempSync(join(dir, 'probe-'))) // throws when nothing can be written there
     process.env.ARDHAN_SYSTEM_TMP = systemTmp()
     useAsTemp(dir)
-    return dir
+    return !configured && inherited && fold(dir) !== fold(resolve(driveFolder, OWN)) ? null : dir
   } catch (e) {
     if (systemTmp() !== tmpdir()) useAsTemp(systemTmp()) // inherited from the parent: off the refused folder
     const refused = configured ? `tempDir ${JSON.stringify(tempDir)} in config.json` : `the temporary folder ${join(parent, OWN)}`
