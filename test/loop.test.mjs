@@ -1,8 +1,9 @@
+import './own-temp.mjs' // first: leftovers() reads the temp folder
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync, existsSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
 import { evaluateStop, decideStop, baseFailuresAt, regressionGate } from '../src/loop.js'
 import { isHarnessFailure, ranNoTest } from '../src/runner.js'
@@ -270,7 +271,7 @@ test('decideStop', () => {
 // --- baseFailuresAt: workspace repos get a real install in the base worktree ---
 // A real temp git repo (committed `files`); `run` wraps nodeRunner and answers the install argv, so no network is used.
 async function makeBase(files) {
-  const repo = mkdtempSync(join(tmpdir(), 'ardhan-base-'))
+  const repo = mkdtempSync(join(tmpdir(), 'ardhan-repo-'))
   await git(run, repo, ['init', '-q', '-b', 'main'])
   await git(run, repo, ['config', 'user.email', 't@t'])
   await git(run, repo, ['config', 'user.name', 't'])
@@ -296,7 +297,8 @@ function installStub(installs, { code = 0, stderr = '' } = {}) {
 }
 const wsCheck = "import {existsSync} from 'node:fs'; if (existsSync('node_modules')) { console.error('root node_modules is linked'); process.exit(1) } if (!existsSync('apps/web/node_modules/marker')) { console.error('apps/web has no install'); process.exit(1) }"
 const unit = [{ name: 'unit', command: 'node apps/web/check.mjs', stage: 'fast' }]
-const leftovers = (cacheDir) => readdirSync(cacheDir).filter((f) => f.startsWith('wt-'))
+/** Base checkout folders still in the temp folder, and checkouts left in the cache folder. */
+const leftovers = (cacheDir) => [...readdirSync(tmpdir()).filter((f) => f.startsWith('ardhan-base-')), ...readdirSync(cacheDir).filter((f) => f.startsWith('wt-'))]
 
 test('baseFailuresAt: pnpm workspace is installed in the base worktree, root node_modules is not linked', async () => {
   const { repo, commit, cacheDir } = await makeBase({ 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n', 'pnpm-lock.yaml': 'lockfileVersion: 9\n', 'apps/web/check.mjs': wsCheck })
@@ -309,6 +311,8 @@ test('baseFailuresAt: pnpm workspace is installed in the base worktree, root nod
   assert.equal(installs.length, 1)
   assert.deepEqual(installs[0].argv, ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'])
   assert.match(installs[0].cwd, /wt-[0-9a-f]+-\d+-[0-9a-f]+$/)
+  assert.equal(dirname(dirname(installs[0].cwd)), tmpdir()) // in an ardhan-base- folder of the temp folder, not in the cache
+  assert.match(basename(dirname(installs[0].cwd)), /^ardhan-base-/)
   assert.equal(installs[0].signal, ac.signal)
   assert.ok(installs[0].timeoutMs > 0)
   assert.equal(readdirSync(cacheDir).filter((f) => f.endsWith('.json')).length, 1)
@@ -418,9 +422,9 @@ test('baseFailuresAt: a worktree removed during the check gives {} and caches no
   const notes = []
   const p = baseFailuresAt(run, repo, commit, checks, { cacheDir, onNote: (t) => notes.push(t) })
   await waitStarted()
-  const wts = leftovers(cacheDir)
-  assert.equal(wts.length, 1)
-  rmSync(join(cacheDir, wts[0]), { recursive: true, force: true })
+  const boxes = leftovers(cacheDir)
+  assert.equal(boxes.length, 1)
+  rmSync(join(tmpdir(), boxes[0]), { recursive: true, force: true })
   assert.deepEqual(await p, {})
   assert.equal(notes.length, 1)
   assert.match(notes[0], /baseline tree was disturbed/)
@@ -643,9 +647,14 @@ test('regressionGate: a base failure that is a harness failure is "not reproduce
 
 test('regressionGate: a long cache path does not push the module name out of the harness reason', async () => {
   const g = await gateRepo({ base: { 'sum.js': BUGGY }, head: { 'math.js': 'export const add = () => {}\n', 'test/sum.test.mjs': 'import test from \'node:test\'\nimport { add } from \'../math.js\'\ntest(\'t\', () => add())\n' } })
-  const cacheDir = join(g.cacheDir, 'x'.repeat(150)) // the checkout lives under it
-  const out = await regressionGate(rt, g.repo, { ...g.opts, cacheDir })
-  assert.match(out.reason, /module or import not found: .*math\.js/s, out.reason)
+  const long = join(tmpdir(), 'x'.repeat(150)) // the checkout lives under the temp folder
+  mkdirSync(long)
+  const before = [process.env.TMPDIR, process.env.TEMP, process.env.TMP]
+  process.env.TMPDIR = process.env.TEMP = process.env.TMP = long
+  try {
+    const out = await regressionGate(rt, g.repo, g.opts)
+    assert.match(out.reason, /module or import not found: .*math\.js/s, out.reason)
+  } finally { [process.env.TMPDIR, process.env.TEMP, process.env.TMP] = before }
 })
 
 test('regressionGate: a timeout on base is a harness failure and is not cached', async () => {
@@ -946,4 +955,34 @@ test('baseFailuresAt: turning install scripts on runs the base again instead of 
     if (had === undefined) delete process.env.ARDHAN_HOME
     else process.env.ARDHAN_HOME = had
   }
+})
+
+test('baseFailuresAt: a checkout git could not remove goes with its folder, and the linked node_modules stays', async () => {
+  const { repo, commit, cacheDir } = await makeBase({ 'check.mjs': '' })
+  mkdirSync(join(repo, 'node_modules'))
+  writeFileSync(join(repo, 'node_modules', 'marker'), '')
+  const noRemove = async (argv, o) => (argv.includes('worktree') && argv.includes('remove') ? { code: 1, stdout: '', stderr: 'locked' } : run(argv, o))
+  await baseFailuresAt(noRemove, repo, commit, [{ name: 'unit', command: 'node check.mjs', stage: 'fast' }], { cacheDir })
+  assert.deepEqual(leftovers(cacheDir), [])
+  assert.ok(existsSync(join(repo, 'node_modules', 'marker')))
+  const rejects = async (argv, o) => {
+    if (argv.includes('worktree') && argv.includes('remove')) throw new Error('runner gone')
+    return run(argv, o)
+  }
+  await baseFailuresAt(rejects, repo, commit, [{ name: 'other', command: 'node check.mjs', stage: 'fast' }, { name: 'unit', command: 'node check.mjs', stage: 'fast' }], { cacheDir })
+  assert.deepEqual(leftovers(cacheDir), [])
+  assert.ok(existsSync(join(repo, 'node_modules', 'marker')))
+})
+
+test('baseFailuresAt: no temp folder for the checkout gives {} and says why', async () => {
+  const { repo, commit, cacheDir } = await makeBase({ 'check.mjs': '' })
+  const notes = []
+  const before = [process.env.TMPDIR, process.env.TEMP, process.env.TMP]
+  process.env.TMPDIR = process.env.TEMP = process.env.TMP = join(repo, 'check.mjs', 'below')
+  try {
+    assert.deepEqual(await baseFailuresAt(run, repo, commit, [{ name: 'unit', command: 'node check.mjs', stage: 'fast' }], { cacheDir, onNote: (t) => notes.push(t) }), {})
+  } finally { [process.env.TMPDIR, process.env.TEMP, process.env.TMP] = before }
+  assert.equal(notes.length, 1)
+  assert.match(notes[0], /no folder for the base checkout/)
+  assert.deepEqual(readdirSync(cacheDir), [])
 })

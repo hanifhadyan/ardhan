@@ -1,5 +1,6 @@
 // `ardhan audit` end to end with a fake `claude` (it answers `plugin list --json`, records what it was given and writes a
 // report, none, or a usage limit) and a local bare repository as origin.
+import './own-temp.mjs' // first: `clean` and `_exec` delete old temporary files
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, existsSync, readdirSync, unlinkSync, realpathSync } from 'node:fs'

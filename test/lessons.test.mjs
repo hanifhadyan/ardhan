@@ -1,5 +1,6 @@
 // Lessons: what went wrong in a repo feeds the next run. The store, the facts a finished run yields, the retro the
 // engine holds after each run, the lessons block in the briefs and the `ardhan lessons` command.
+import './own-temp.mjs' // first: a foreground run deletes old temporary files
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync } from 'node:fs'

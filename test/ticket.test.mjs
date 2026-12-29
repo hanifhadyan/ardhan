@@ -1,5 +1,6 @@
 // The ticket flow: scope paths, the planner's ticket fence, ticket state following a run (engine), and
 // `ardhan run REF` end to end. GitLab / GitHub / Orca are fakes; origin is a real bare repo on disk. No network.
+import './own-temp.mjs' // first: a foreground run deletes old temporary files
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, existsSync } from 'node:fs'

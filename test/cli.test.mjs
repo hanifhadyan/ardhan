@@ -1,8 +1,9 @@
 // The command line end to end with a fake `claude` and a fake `hermes`: plan → approve (sha-bound) → start → READY,
 // models from the Hermes catalog, usage limits that pause and resume.
+import './own-temp.mjs' // first: `clean` and `_exec` delete old temporary files
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, cpSync, readFileSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, cpSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, basename, relative, isAbsolute } from 'node:path'
@@ -86,9 +87,15 @@ test('plan → approve with the sha the user saw → start → READY, through a 
   await assert.rejects(cli(['approve', id, '--sha', 'deadbeefdead']), /the spec may have changed/)
   await assert.rejects(cli(['start', id, '--foreground']), /not approved/)
   assert.match((await cli(['approve', id, '--sha', sha256.slice(0, 12)])).text, /Approved/)
+  const stale = join(tmpdir(), 'ardhan-stale') // two days idle: a foreground run prunes too
+  mkdirSync(stale)
+  const then = new Date(Date.now() - 48 * 60 * 60_000)
+  utimesSync(stale, then, then)
   const done = await cli(['start', id, '--foreground'])
   assert.equal(done.code, 0, done.text)
   assert.match(done.text, /— ready/)
+  for (let i = 0; i < 500 && existsSync(stale); i++) await new Promise((r) => setTimeout(r, 10)) // beside the run: not waited for
+  assert.ok(!existsSync(stale))
   const roles = readFileSync(join(bin, 'roles'), 'utf8').trim().split('\n')
   assert.deepEqual(roles, ['planner claude-opus-5-5', 'implementer claude-sonnet-5-5', 'reviewer claude-opus-5-5'])
   assert.deepEqual(learnStub.calls(), [`update --from-run ${id}`], 'READY asked the stub learn on PATH, once')
