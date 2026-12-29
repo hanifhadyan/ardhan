@@ -198,6 +198,18 @@ test('useTempDir: a child that cannot use the inherited drive folder goes back t
   assert.match(said, /is a link/)
 }))
 
+test('useTempDir: a child without tempDir keeps the inherited ardhan-tmp, not the drive folder', () => onDrive(({ root, system, drive }) => {
+  const own = useTempDir(join(root, 'chosen'), undefined, drive)
+  assert.deepEqual(driveChild(drive), [own, own, system, ''])
+  rmSync(own, { recursive: true })
+  symlinkSync(folder(join(root, 'target')), own, 'junction') // after the parent's setup
+  const [, used, , said] = driveChild(drive)
+  assert.equal(used, null)
+  assert.ok(said.includes(own) && /is a link/.test(said), said) // the folder that was tried
+  assert.doesNotMatch(said, /tempDir|config\.json/)
+  assert.ok(!existsSync(drive))
+}))
+
 test('useTempDir: tempDir wins over the drive folder, and a refused one never falls back to it', () => onDrive(({ root, system, drive }) => {
   const tempDir = join(root, 'chosen')
   assert.equal(useTempDir(tempDir, undefined, drive), join(tempDir, 'ardhan-tmp'))

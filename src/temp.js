@@ -4,7 +4,7 @@ import { lstatSync, mkdirSync, mkdtempSync, rmdirSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, realpath, rename, rmdir, unlink } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { basename, isAbsolute, join, resolve, sep, win32 } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve, sep, win32 } from 'node:path'
 import { engineAlive } from './queue.js'
 import { SELF_REPO } from './self.js'
 
@@ -35,14 +35,17 @@ export function driveTemp(platform, repo, temp) {
 
 /**
  * Make `<tempDir>/ardhan-tmp` the temp folder of this process and of every process it starts; without a `tempDir`,
- * `<driveFolder>/ardhan-tmp` when there is one. A folder that cannot be used gives one warning and leaves the system temp folder,
- * also in a child that inherited the redirect. → the folder, or null.
+ * `<driveFolder>/ardhan-tmp` when there is one, or the `ardhan-tmp` a parent already redirected to. A folder that cannot be used
+ * gives one warning and leaves the system temp folder, also in a child that inherited the redirect. → the folder, or null.
  */
 export function useTempDir(tempDir, warn = (text) => process.stderr.write(`${text}\n`), driveFolder = driveTemp(process.platform, SELF_REPO, systemTmp())) {
   const configured = tempDir !== undefined
-  // beside a remembered system temp folder, a TEMP that is no ardhan-tmp was given on purpose (the tests): no drive folder then
-  if (!configured && (!driveFolder || (process.env.ARDHAN_SYSTEM_TMP && basename(tmpdir()) !== OWN))) return null
-  const parent = configured ? tempDir : driveFolder
+  // beside a remembered system temp folder, an ardhan-tmp is the parent's redirect, which this process keeps; any other TEMP
+  // was given on purpose (the tests): no drive folder then
+  const remembered = Boolean(process.env.ARDHAN_SYSTEM_TMP)
+  const inherited = remembered && basename(tmpdir()) === OWN
+  if (!configured && (!driveFolder || (remembered && !inherited))) return null
+  const parent = configured ? tempDir : inherited ? dirname(tmpdir()) : driveFolder
   try {
     if (typeof parent !== 'string' || !isAbsolute(parent)) throw new Error('it is not an absolute path')
     const dir = resolve(parent, OWN) // resolve: a path without a drive means the same folder in every child
@@ -54,7 +57,7 @@ export function useTempDir(tempDir, warn = (text) => process.stderr.write(`${tex
     return dir
   } catch (e) {
     if (systemTmp() !== tmpdir()) useAsTemp(systemTmp()) // inherited from the parent: off the refused folder
-    const refused = configured ? `tempDir ${JSON.stringify(tempDir)} in config.json` : `the temporary folder ${join(driveFolder, OWN)}`
+    const refused = configured ? `tempDir ${JSON.stringify(tempDir)} in config.json` : `the temporary folder ${join(parent, OWN)}`
     warn(`ardhan: ${refused} is not used: ${e.message}. The system temp folder stays.`)
     return null
   }
