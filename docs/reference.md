@@ -589,7 +589,7 @@ It redirects the same variables and deletes old entries there as below. The syst
 on Linux and macOS, and when the repository is on a `\\server\share`, is the root of its drive or lies in `<drive>\tmp`. When the
 folder cannot be used (not writable, `ardhan-tmp` is a link), Ardhan says so in one line and uses the system temp folder. After
 the repository moved to another drive, delete the old `ardhan-tmp` by hand: Ardhan no longer prunes it. A folder at the root of a
-second drive is often readable by other accounts on the machine; use `tempDir` to choose a private one.
+second drive is often readable and writable by other accounts on the machine; use `tempDir` to choose a private one.
 `"tempDir": "D:\\ardhan"` (an absolute folder) always wins over that and puts Ardhan's temporary files where you want: Ardhan makes
 `<tempDir>/ardhan-tmp` and sets `TMPDIR`, `TEMP` and `TMP` to it for itself and for everything it starts (checks, installs,
 agents, the tester; `ardhan skills export|import` too, with `--home DIR` from `DIR/.ardhan/config.json`). Only that subfolder
