@@ -1208,12 +1208,12 @@ test('gateway lost: two retries, then the run blocks as agent_failed with the ga
 test('gateway lost: ardhan stop during the wait ends the run as cancelled at once, with no further agent', async () => {
   const t = await gatewayRun(async () => gatewayDown(), {}) // the default waits
   const emit = t.store.emit.bind(t.store)
-  t.store.emit = (e) => { emit(e); if (e.type === 'note' && / was cut off /.test(e.text)) setImmediate(() => t.engine.cancel(t.id)) }
-  const t0 = Date.now()
+  let stopped
+  t.store.emit = (e) => { emit(e); if (e.type === 'note' && / was cut off /.test(e.text)) setImmediate(() => { stopped = Date.now(); t.engine.cancel(t.id) }) }
   const out = await t.execute()
   assert.equal(out.stage, 'cancelled', JSON.stringify(out.blocked))
   assert.equal(out.blocked.detail, 'stopped by you')
-  assert.ok(Date.now() - t0 < 25_000, `${Date.now() - t0} ms: the wait was not ended`)
+  assert.ok(Date.now() - stopped < 25_000, `${Date.now() - stopped} ms: the 30 s wait was not ended`) // timed from the stop: making the worktree is slow on some hosts
   assert.deepEqual(t.roles(), ['implementer'])
   assert.ok(out.notes.some((n) => /in 30 s \(try 2 of 3\)/.test(n.text)), JSON.stringify(out.notes))
   assert.equal(out.agents[0].status, 'cancelled')
