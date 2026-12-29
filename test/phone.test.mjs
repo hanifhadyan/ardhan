@@ -1,4 +1,5 @@
 // The phone messages: which work (repo and title), what Ardhan does now, what the user has to do.
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readdirSync, readFileSync } from 'node:fs'

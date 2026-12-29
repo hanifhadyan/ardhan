@@ -1,4 +1,5 @@
 // `ardhan proof-report`: manifest → offline report, MR section and per-flow videos. The CLI runs in-process (main) on a temp ARDHAN_HOME.
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, existsSync, symlinkSync, lstatSync } from 'node:fs'

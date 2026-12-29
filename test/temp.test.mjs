@@ -1,4 +1,5 @@
 // Ardhan's temporary files (src/temp.js): the `tempDir` setting and the deletion of old entries.
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs, { mkdtempSync, writeFileSync, mkdirSync, existsSync, readdirSync, symlinkSync, realpathSync, utimesSync, lutimesSync, chmodSync, readFileSync, renameSync, rmSync } from 'node:fs'
@@ -28,8 +29,8 @@ async function sandbox(work) {
   const home = join(root, 'home')
   for (const d of [system, home]) mkdirSync(d)
   try {
-    delete process.env.ARDHAN_SYSTEM_TMP
-    Object.assign(process.env, { TMPDIR: system, TEMP: system, TMP: system, ARDHAN_HOME: home })
+    // ARDHAN_SYSTEM_TMP keeps useTempDir off this machine's drive folder; only tests that pass their own one delete it
+    Object.assign(process.env, { TMPDIR: system, TEMP: system, TMP: system, ARDHAN_HOME: home, ARDHAN_SYSTEM_TMP: system })
     return await work({ root, system, home })
   } finally {
     for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v
@@ -45,6 +46,16 @@ const aged = (path, hours = 48, set = utimesSync) => { const at = new Date(Date.
 const folder = (path, hours = 48) => { mkdirSync(path, { recursive: true }); writeFileSync(join(path, 'f'), 'x'); return hours ? aged(path, hours) : path }
 const file = (path, hours = 48) => { writeFileSync(path, 'x'); return aged(path, hours) }
 const names = (dir) => readdirSync(dir).sort()
+
+test('every test file that imports the CLI or host.js also imports own-temp.mjs', () => {
+  const imports = (path) => new RegExp(`(?:\\bfrom|^import|\\bimport\\()\\s*['"]${path}['"]`, 'm')
+  const here = dirname(fileURLToPath(import.meta.url))
+  const users = readdirSync(here).filter((f) => f.endsWith('.test.mjs'))
+    .map((f) => [f, readFileSync(join(here, f), 'utf8')])
+    .filter(([, text]) => imports('\\.\\./(?:bin/ardhan\\.mjs|src/host\\.js)').test(text))
+  assert.ok(users.length > 14, `only ${users.length} found`)
+  assert.deepEqual(users.filter(([, text]) => !imports('\\./own-temp\\.mjs').test(text)).map(([f]) => f), [])
+})
 
 test('makeHost: tempDir moves the temp folder of Ardhan and of what it starts to <tempDir>/ardhan-tmp', () => sandbox(async ({ root, system }) => {
   const tempDir = join(root, 'chosen')
@@ -100,7 +111,7 @@ test('systemTmp: a process given another temp folder on purpose does not use the
 test('useTempDir: without the setting nothing changes and nothing is said', () => sandbox(({ system }) => {
   const said = []
   assert.equal(useTempDir(undefined, (t) => said.push(t)), null)
-  assert.deepEqual([tmpdir(), process.env.ARDHAN_SYSTEM_TMP, said], [system, undefined, []])
+  assert.deepEqual([tmpdir(), process.env.ARDHAN_SYSTEM_TMP, said], [system, system, []])
 }))
 
 test('useTempDir: a tempDir that cannot be used gives one warning with the reason and keeps the system temp folder', () => sandbox(({ root, system }) => {

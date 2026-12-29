@@ -1,5 +1,6 @@
 // `ardhan ui`: the local page server and its /proof/ route (AC3). The server runs on a random free port. The page itself
 // is tested in ui-page.test.mjs.
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import http from 'node:http'

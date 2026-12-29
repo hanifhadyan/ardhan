@@ -1,6 +1,7 @@
 // Self-improvement: the retro files lessons about Ardhan itself, a repeated one is fixed on Ardhan's own repo and landed
 // with a fast-forward push when the diff keeps the rules (locked files, no fewer or skipped tests); `ardhan self revert`
 // undoes it. The user's corrections (re-plan, stop, a resume note) become facts for the retro.
+import './own-temp.mjs' // first: no test may use or prune the machine's own temporary folders
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs'
