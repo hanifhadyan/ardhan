@@ -965,6 +965,13 @@ test('baseFailuresAt: a checkout git could not remove goes with its folder, and 
   await baseFailuresAt(noRemove, repo, commit, [{ name: 'unit', command: 'node check.mjs', stage: 'fast' }], { cacheDir })
   assert.deepEqual(leftovers(cacheDir), [])
   assert.ok(existsSync(join(repo, 'node_modules', 'marker')))
+  const rejects = async (argv, o) => {
+    if (argv.includes('worktree') && argv.includes('remove')) throw new Error('runner gone')
+    return run(argv, o)
+  }
+  await baseFailuresAt(rejects, repo, commit, [{ name: 'other', command: 'node check.mjs', stage: 'fast' }, { name: 'unit', command: 'node check.mjs', stage: 'fast' }], { cacheDir })
+  assert.deepEqual(leftovers(cacheDir), [])
+  assert.ok(existsSync(join(repo, 'node_modules', 'marker')))
 })
 
 test('baseFailuresAt: no temp folder for the checkout gives {} and says why', async () => {

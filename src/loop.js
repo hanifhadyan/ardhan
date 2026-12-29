@@ -61,7 +61,8 @@ async function withCheckout(run, repo, commit, { key, timeoutMs, signal, exactDe
     if (!existsSync(wt) || (await git(run, wt, ['rev-parse', 'HEAD'])).stdout.trim() !== commit) return { error: 'the baseline tree was disturbed while the checks ran' }
     return out
   } finally {
-    await git(run, repo, ['worktree', 'remove', '--force', wt])
+    // a removal that rejects must neither keep the folder nor replace the error of the work
+    await git(run, repo, ['worktree', 'remove', '--force', wt]).catch(() => {})
     // a dependency junction that git left is unlinked, never followed; a folder that stays does not change the result
     await removeTree(box).catch(() => {})
   }

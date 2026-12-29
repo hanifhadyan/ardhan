@@ -34,8 +34,8 @@ export function hostHome() {
  * `orca: true` (only `true`) gives each run's worktree an Orca card and a progress tab (orca.js).
  * `selfImprove: true` (only `true`) lets Ardhan fix its own code and push it without asking (self.js).
  */
-export function loadConfig() {
-  const p = join(hostHome(), 'config.json')
+export function loadConfig(dir = hostHome()) {
+  const p = join(dir, 'config.json')
   if (!existsSync(p)) return {}
   try { return JSON.parse(readFileSync(p, 'utf8')) } catch (e) { throw new Error(`${p}: ${e.message}`) }
 }

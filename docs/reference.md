@@ -585,16 +585,17 @@ while the gateway is down.
 Model ids come from `config.catalog`, else Hermes' live provider cache, else a built-in list.
 `"tempDir": "D:\\ardhan"` (an absolute folder) puts Ardhan's temporary files on another drive: Ardhan makes
 `<tempDir>/ardhan-tmp` and sets `TMPDIR`, `TEMP` and `TMP` to it for itself and for everything it starts (checks, installs,
-agents, the tester). Only that subfolder is Ardhan's; other files in `tempDir` are never touched. When it cannot be used
-(not an absolute path, a missing drive, not writable, `ardhan-tmp` is a link), Ardhan warns once and keeps the system temp
-folder.
-Ardhan deletes its old temporary files itself, at the start of every background run (beside it) and in `ardhan clean` (which
-says how many entries went): entries whose own modification time is more than 24 hours old, and older than the start of every
-run that is still working. That is every entry in `<tempDir>/ardhan-tmp`, only `ardhan-*` entries in the system temp folder
-(never one that is or holds your `tempDir` folder or Ardhan's home), and only leftover `wt-…` base checkouts in
-`~/.ardhan/baseline` (the cached results there stay). A link or junction is removed as a link; what it points to stays. An
-entry that cannot be deleted is left for the next time. So a task you keep open by hand in a tester folder for more than a day
-loses that folder.
+agents, the tester; `ardhan skills export|import` too, with `--home DIR` from `DIR/.ardhan/config.json`). Only that subfolder
+is Ardhan's; other files in `tempDir` are never touched. When it cannot be used (not an absolute path, a missing drive, not
+writable, `ardhan-tmp` is a link), Ardhan warns once and keeps the system temp folder.
+Ardhan deletes its old temporary files itself, at the start of every run (beside it) and in `ardhan clean` (which says how many
+entries went): entries whose own modification time is more than 24 hours old, and older than the start of every run that is
+still working. That is every entry in `<tempDir>/ardhan-tmp`, only `ardhan-*` entries in the system temp folder, and only
+leftover `wt-…` base checkouts in `~/.ardhan/baseline` (the cached results there stay). An entry that is or holds your
+`tempDir` folder or Ardhan's home is never deleted, and nothing is deleted from a folder that is Ardhan's home itself. When a
+run record cannot be read, nothing is deleted and Ardhan says which file. A link or junction is removed as a link; what it
+points to stays. An entry that cannot be deleted is left for the next time. So a task you keep open by hand in a tester folder
+for more than a day loses that folder.
 `"orca": true` turns on the Orca cards, tabs and links (see the Orca section of `skills/ardhan/SKILL.md`). It is off by default
 (`ardhan install` writes no `orca` key): Ardhan then makes no Orca call at all. Set it only on a device that has Orca
 installed. The card, board status and progress tab only show the run: the main chat that planned and started it still owns

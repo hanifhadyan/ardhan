@@ -82,7 +82,7 @@ import { privatePattern } from '../src/private.js'
 import { SELF_REPO, nextIssue, selfGoal, landFix, revertFix, selfView } from '../src/self.js'
 import { auditProblem, auditLines, AUDIT_COST, AUDIT_NEXT } from '../src/audit.js'
 import { install } from '../src/install.js'
-import { pruneTemp } from '../src/temp.js'
+import { pruneTemp, useTempDir } from '../src/temp.js'
 import { exportSkills, importSkills } from '../src/skills-bundle.js'
 
 const SELF = fileURLToPath(import.meta.url)
@@ -239,7 +239,12 @@ export async function findReviewRepo(h, parsed, { repo: repoFlag, cwd = process.
 /** Did the run end well: a change at READY, an audit with its report. */
 const succeeded = (r) => r.stage === 'ready' || (r.kind === 'audit' && r.stage === 'done')
 
+/** Delete idle temporary files (temp.js) → how many went. Never throws. */
+const prune = (h) => pruneTemp(h.store, h.tempDir, { chosen: h.config.tempDir })
+  .catch((e) => { process.stderr.write(`ardhan: old temporary files were not deleted: ${e.message}\n`); return 0 })
+
 async function execute(h, id) {
+  prune(h) // beside the run
   h.store.update(id, (x) => { x.executor = { pid: process.pid, at: Date.now(), host: h.host } })
   const stop = () => h.engine.cancel(id)
   process.on('SIGTERM', stop)
@@ -284,6 +289,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     const [verb, file] = rest
     if (!['export', 'import'].includes(verb) || !file) throw new Error('usage: ardhan skills export|import FILE')
     const home = a.flags.home && resolve(a.flags.home)
+    useTempDir(loadConfig(home && join(home, '.ardhan')).tempDir) // before the staging folder is made
     const r = verb === 'export' ? exportSkills(file, { home }) : importSkills(file, { home, replace: a.flags.replace, dry: a.flags['dry-run'] })
     r.lines.forEach((l) => out(l))
     return r.ok ? 0 : 1
@@ -587,7 +593,6 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       const lock = join(hostHome(), 'locks', `${rest[0]}.lock`) // taken by the process that started this one
       try {
         if (h.store.get(rest[0])?.kind === 'audit') await claimAudit(h, rest[0])
-        pruneTemp(h.store, h.tempDir, { chosen: h.config.tempDir }).catch((e) => console.log(`old temporary files were not deleted: ${e.message}`)) // beside the run
         const done = await execute(h, rest[0])
         return succeeded(done) ? 0 : 4
       } finally { releaseLock(lock) }
@@ -1038,7 +1043,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     case 'clean': {
       const repo = a.flags.repo ? await toplevel(h.run, resolve(a.flags.repo)) : null
       out((await h.engine.cleanFinished({ repo })).join('\n') || 'No finished worktrees to clean.')
-      const old = await pruneTemp(h.store, h.tempDir, { chosen: h.config.tempDir })
+      const old = await prune(h)
       if (old) out(`Removed ${old} temporary ${old === 1 ? 'entry' : 'entries'} idle for over 24 hours.`)
       return 0
     }

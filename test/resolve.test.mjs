@@ -1,5 +1,6 @@
 // `ardhan resolve` end to end: a local bare origin, a fake glab and a fake claude (the resolver). The MR branch and the
 // target branch both change app.js, so the merge conflicts; the fake resolver writes the agreed line and `git add`s it.
+import './own-temp.mjs' // first: a foreground run deletes old temporary files
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, readFileSync, existsSync, rmSync } from 'node:fs'

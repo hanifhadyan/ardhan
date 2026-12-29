@@ -1,11 +1,12 @@
 // Ardhan's temporary files (src/temp.js): the `tempDir` setting and the deletion of old entries.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readdirSync, symlinkSync, realpathSync, utimesSync, lutimesSync, chmodSync, readFileSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
+import fs, { mkdtempSync, writeFileSync, mkdirSync, existsSync, readdirSync, symlinkSync, realpathSync, utimesSync, lutimesSync, chmodSync, readFileSync, renameSync, rmSync } from 'node:fs'
+import fsp, { rm } from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { useTempDir, systemTmp, pruneTemp } from '../src/temp.js'
 import { Store } from '../src/store.js'
@@ -17,6 +18,7 @@ import { testerEnv, streamRun, noForgeEnv } from '../src/cli-agents.js'
 const VARS = ['TMPDIR', 'TEMP', 'TMP', 'ARDHAN_SYSTEM_TMP', 'ARDHAN_HOME']
 const scratch = () => realpathSync(mkdtempSync(join(tmpdir(), 'ardhan-temptest-')))
 const PRINT = ['-e', "process.stdout.write(require('node:os').tmpdir())"]
+const CLI = fileURLToPath(new URL('../bin/ardhan.mjs', import.meta.url))
 
 /** Run `work` with a throwaway ARDHAN_HOME and system temp folder; the process gets its own variables back after it. */
 async function sandbox(work) {
@@ -59,12 +61,33 @@ test('makeHost: tempDir moves the temp folder of Ardhan and of what it starts to
   assert.equal(tester.stdout, own, tester.stderr)
 }))
 
+/** A child process that builds its host from the variables it inherits → [its temp folder, its system temp folder, stderr]. */
+function child(tempDir) {
+  const url = (f) => new URL(`../src/${f}`, import.meta.url).href
+  const code = `import { tmpdir } from 'node:os'; import { makeHost } from '${url('host.js')}'; import { systemTmp } from '${url('temp.js')}'
+    makeHost({ host: 'terminal', config: ${JSON.stringify({ tempDir, style: { rtk: false } })} })
+    process.stdout.write(JSON.stringify([tmpdir(), systemTmp()]))`
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', code], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  return [...JSON.parse(r.stdout), r.stderr]
+}
+
 test('a child Ardhan with the inherited variables keeps the same ardhan-tmp and the system temp folder', () => sandbox(({ root, system }) => {
   const tempDir = join(root, 'chosen')
   useTempDir(tempDir)
-  assert.equal(useTempDir(tempDir), join(tempDir, 'ardhan-tmp'))
-  assert.equal(tmpdir(), join(tempDir, 'ardhan-tmp'))
-  assert.equal(systemTmp(), system)
+  assert.deepEqual(child(tempDir), [join(tempDir, 'ardhan-tmp'), system, ''])
+}))
+
+test('a child Ardhan that refuses the inherited ardhan-tmp goes back to the system temp folder', () => sandbox(({ root, system }) => {
+  const tempDir = join(root, 'chosen')
+  const own = useTempDir(tempDir)
+  rmSync(own, { recursive: true })
+  symlinkSync(folder(join(root, 'target')), own, 'junction') // after the parent's setup
+  const [temp, remembered, said] = child(tempDir)
+  assert.deepEqual([temp, remembered], [system, system])
+  assert.match(said, /is a link/)
+  assert.equal(useTempDir(tempDir, () => {}), null)
+  assert.deepEqual([process.env.TMPDIR, process.env.TEMP, process.env.TMP], [system, system, system])
 }))
 
 test('systemTmp: a process given another temp folder on purpose does not use the remembered one', () => sandbox(({ root }) => {
@@ -158,6 +181,124 @@ test('pruneTemp: a link or junction goes as a link, its target keeps its content
   assert.equal(await pruneTemp(new Store(home), null), 2)
   assert.deepEqual(names(system), [])
   assert.equal(readFileSync(join(target, 'f'), 'utf8'), 'x')
+}))
+
+/** Run `work` while `module[name]` is `wrap(real)`, also for the modules that imported it by name. */
+async function patched(module, name, wrap, work) {
+  const real = module[name]
+  module[name] = wrap(real)
+  syncBuiltinESMExports()
+  try { return await work() } finally { module[name] = real; syncBuiltinESMExports() }
+}
+
+// another process puts a junction where a folder was, at the two moments of the walk
+for (const [when, swapAt, afterList, removed] of [
+  ['after its parent was listed', 'ardhan-race', true, 1],
+  ['between the look at it and its listing', 'sub', false, 0],
+]) {
+  test(`pruneTemp: a folder replaced by a junction ${when} is not followed`, () => sandbox(async ({ root, system, home }) => {
+    const target = folder(join(root, 'target'))
+    const entry = join(system, 'ardhan-race')
+    folder(join(entry, 'sub'), 0)
+    aged(entry)
+    const walked = []
+    const swap = (path) => {
+      walked.push(path)
+      renameSync(path, join(root, 'aside'))
+      symlinkSync(target, path, 'junction')
+    }
+    const count = await patched(fsp, 'readdir', (real) => async (path, ...rest) => {
+      const here = !walked.length && basename(String(path)) === swapAt
+      if (here && !afterList) swap(String(path))
+      const list = await real(path, ...rest)
+      if (here && afterList) swap(join(String(path), 'sub'))
+      return list
+    }, () => pruneTemp(new Store(home), null))
+    assert.equal(walked.length, 1)
+    assert.notEqual(dirname(walked[0]), entry) // walked where the old path does not lead
+    assert.equal(readFileSync(join(target, 'f'), 'utf8'), 'x')
+    assert.equal(count, removed)
+    assert.deepEqual(names(system), removed ? [] : ['ardhan-race'])
+  }))
+}
+
+for (const [what, below] of [['is', []], ['lies below', ['state', 'deeper']]]) {
+  test(`pruneTemp: an ARDHAN_HOME that ${what} <tempDir>/ardhan-tmp keeps its data`, () => sandbox(async ({ root }) => {
+    const own = join(root, 'chosen', 'ardhan-tmp')
+    const home = join(own, ...below)
+    const store = new Store(home)
+    store.save({ id: 'A-kept', createdAt: Date.now() })
+    folder(join(home, 'proof'))
+    file(join(home, 'config.json'))
+    aged(store.runsDir)
+    if (below.length) { aged(join(own, below[0])); folder(join(own, 'x-old')) }
+    assert.equal(await pruneTemp(store, own), below.length ? 1 : 0)
+    assert.equal(store.get('A-kept')?.id, 'A-kept')
+    assert.ok(existsSync(join(home, 'proof', 'f')) && existsSync(join(home, 'config.json')))
+  }))
+}
+
+test('pruneTemp: a live run record that cannot be read stops the whole prune', () => sandbox(async ({ system, home }) => {
+  const store = new Store(home)
+  const started = Date.now()
+  store.save({ id: 'A-live', createdAt: started, executor: { pid: process.pid, at: started } })
+  store.newRunId('reserved') // holds `null`: no reason to stop
+  folder(join(system, 'ardhan-during'), -1)
+  const now = started + 100 * HOUR
+  await patched(fsp, 'readFile', (real) => async (path, ...rest) => {
+    if (String(path) === store.path('A-live')) throw Object.assign(new Error('EPERM: locked'), { code: 'EPERM' })
+    return real(path, ...rest)
+  }, () => assert.rejects(pruneTemp(store, null, { now }), /A-live\.json cannot be read \(EPERM/))
+  assert.deepEqual(names(system), ['ardhan-during'])
+  assert.equal(await pruneTemp(store, null, { now }), 0) // readable again: the live run's start protects it
+}))
+
+test('ardhan clean: with a broken run record it deletes nothing, says why and still succeeds', () => sandbox(({ system, home }) => {
+  new Store(home)
+  writeFileSync(join(home, 'runs', 'A-broken.json'), '{')
+  folder(join(system, 'ardhan-old'))
+  const r = spawnSync(process.execPath, [CLI, 'clean', '--host', 'terminal'], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stderr, /old temporary files were not deleted: .*A-broken\.json cannot be read/)
+  assert.deepEqual(names(system), ['ardhan-old'])
+}))
+
+test('ardhan _exec: the run does not wait for the read of the run records', () => sandbox(async ({ system }) => {
+  new Store().save({ id: 'A-other', createdAt: 1 })
+  const old = folder(join(system, 'ardhan-old'))
+  const gate = Promise.withResolvers()
+  let asked = 0
+  await patched(fsp, 'readFile', (real) => async (path, ...rest) => {
+    if (String(path).endsWith('A-other.json')) { asked++; await gate.promise }
+    return real(path, ...rest)
+  }, async () => {
+    // the run's first step (it looks its record up and refuses) is done while the census is held back
+    await assert.rejects(main(['_exec', 'A-none', '--host', 'terminal']), /no run A-none/)
+    assert.ok(existsSync(old))
+    gate.resolve()
+    for (let i = 0; i < 500 && existsSync(old); i++) await new Promise((r) => setTimeout(r, 10))
+  })
+  assert.equal(asked, 1)
+  assert.ok(!existsSync(old))
+}))
+
+test('ardhan skills export and import make their staging folder in the tempDir of the home they work on', () => sandbox(async ({ root, system }) => {
+  const user = join(root, 'user')
+  const tempDir = join(root, 'chosen')
+  const bundle = join(root, 'skills.tgz')
+  mkdirSync(join(user, '.claude', 'skills', 'mine'), { recursive: true })
+  writeFileSync(join(user, '.claude', 'skills', 'mine', 'SKILL.md'), '# mine')
+  mkdirSync(join(user, '.ardhan'))
+  writeFileSync(join(user, '.ardhan', 'config.json'), JSON.stringify({ tempDir }))
+  for (const verb of ['export', 'import']) {
+    Object.assign(process.env, { TMPDIR: system, TEMP: system, TMP: system })
+    const staged = []
+    await patched(fs, 'mkdtempSync', (real) => (prefix, ...rest) => {
+      if (basename(prefix) === 'ardhan-skills-') staged.push(dirname(prefix))
+      return real(prefix, ...rest)
+    }, async () => assert.equal(await main(['skills', verb, bundle, '--home', user], () => {}), 0))
+    assert.deepEqual(staged, [join(tempDir, 'ardhan-tmp')], verb)
+  }
 }))
 
 // an ACL that denies deleting the junction: `fs.rm` answers by emptying the folder it points to
@@ -273,8 +414,7 @@ test('pruneTemp: the shared empty forge folder of the agents stays while a live 
 
 test('ardhan _exec: deletes old entries beside the run, also when the run fails', () => sandbox(({ system }) => {
   folder(join(system, 'ardhan-old'))
-  const cli = fileURLToPath(new URL('../bin/ardhan.mjs', import.meta.url))
-  const r = spawnSync(process.execPath, [cli, '_exec', 'A-none', '--host', 'terminal'], { encoding: 'utf8' })
+  const r = spawnSync(process.execPath, [CLI, '_exec', 'A-none', '--host', 'terminal'], { encoding: 'utf8' })
   assert.match(r.stderr, /no run A-none/)
   assert.deepEqual(names(system), [])
 }))
