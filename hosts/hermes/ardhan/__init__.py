@@ -128,8 +128,10 @@ def pre_llm_call(session_id="", user_message="", **kw):
     # neither is the human answering now, so neither may count as a yes.
     if kw.get("parent_session_id") or str(kw.get("platform") or "").lower() == "cron":
         return None
-    _hook("prompt", {"session_id": session_id, "cwd": _cwd(kw.get("cwd")), "extra": {"user_message": user_message}})
-    return None
+    _, data, _ = _hook("prompt", {"session_id": session_id, "cwd": _cwd(kw.get("cwd")), "extra": {"user_message": user_message}})
+    out = (data or {}).get("hookSpecificOutput")
+    text = out.get("additionalContext") if isinstance(out, dict) else None
+    return {"context": str(text)} if text else None  # Hermes adds it to this turn's user message
 
 
 def _guarded(tool_name, args):

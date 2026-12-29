@@ -1,6 +1,7 @@
 // Host hooks: the one protocol Hermes shell/plugin hooks, Claude Code hooks and Codex hooks share (JSON payload on
 // stdin, `{"decision": "block", "reason": "..."}` on stdout). `ardhan hook <prompt|tool|stop>` calls these handlers.
-//   onPrompt  records the human's last message (text + time) for the session; a Hermes gateway notice is not one
+//   onPrompt  records the human's last message (text + time) for the session; a Hermes gateway notice is not one.
+//             A message that names Ardhan gets a line that sends the chat agent to the `ardhan` skill
 //   onTool    refuses `ardhan approve` / `ship` / `review-post` / `resolve-push` / `proof` unless that last message is a yes given after the
 //             spec (its first line) / push preview / review draft / waiting merge / proof file was shown (`ship` and `review-post`
 //             also pass on one yes that names the run's id, sent after the engine prepared the preview or draft; for `review-post`
@@ -312,24 +313,37 @@ function promptText(payload) {
   return m.map((p) => (typeof p === 'string' ? p : p?.type === 'text' || p?.type === 'input_text' ? String(p.text ?? '') : '')).filter(Boolean).join('\n')
 }
 
+// The user calls Ardhan by name in plain words. Not a path, a file or another name (`~/.ardhan`, `ardhan.mjs`, `ardhan-run-ops`),
+// and not the typed `/ardhan`, which the host's own command handles.
+const NAMES_ARDHAN = /(?<![\w./\\-])ardhan(?![\w/\\-]|\.\w)/i
+const CALLED = '[ardhan] The user named Ardhan in this message. Load the `ardhan` skill now, before any other tool call, unless it is already loaded in this chat, and follow it. A code change they ask for here goes through `ardhan run`, a small one too; edit by hand only when they say so or Ardhan cannot run, and say that before the first edit. A question needs no run.'
+
+/** The context line for a prompt that names Ardhan (Claude Code and Codex read this shape; the Hermes plugin unwraps it), else null. */
+function calledHint(text) {
+  // ARDHAN_ROLE: a run's own agent, whose brief starts with "You are Ardhan's ..."
+  if (process.env.ARDHAN === 'off' || process.env.ARDHAN_ROLE || isGatewayNotice(text) || !NAMES_ARDHAN.test(text)) return null
+  return { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: CALLED } }
+}
+
 export async function onPrompt(payload, { host, home }) {
   const text = promptText(payload)
   if (text === undefined) return null
   // Every human turn replaces the record, a turn without text too: an earlier yes must not outlive a newer message.
   // A Hermes gateway notice is not a human turn: it must not replace the user's last words.
   if (!isGatewayNotice(text)) writeJson(fileOf(home, 'sessions', host, payload.session_id), { text: text.slice(0, MAX_PROMPT), at: Date.now() })
+  const hint = calledHint(text)
   // Start point for this turn's automatic check; without it the first turn would only record one at its end.
   try {
-    if (process.env.ARDHAN === 'off' || !payload.cwd || inWorktree(payload.cwd, home)) return null
+    if (process.env.ARDHAN === 'off' || !payload.cwd || inWorktree(payload.cwd, home)) return hint
     const file = fileOf(home, 'loop', host, payload.session_id)
     const state = readJson(file) ?? {}
-    if (state.base) return null
+    if (state.base) return hint
     const run = nodeRunner()
     const repo = await toplevel(run, payload.cwd)
-    if (!repo || inWorktree(repo, home)) return null
+    if (!repo || inWorktree(repo, home)) return hint
     writeJson(file, { ...state, repo, base: await baseline(run, repo), rounds: 0 })
   } catch { /* the check records its own start point at the first stop */ }
-  return null
+  return hint
 }
 
 export async function onTool(payload, { host, home }) {

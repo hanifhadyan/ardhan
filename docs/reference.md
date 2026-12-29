@@ -701,6 +701,9 @@ the links Ardhan made. A foreign file at a link path is left alone and reported.
 removed only by `all --uninstall`. A settings file that is not valid JSON is never overwritten.
 `--home DIR` works in another home folder (the tests use a temporary one).
 
+When a message names Ardhan in plain words ("hey ardhan, fix X"), the prompt hook adds one line that sends the chat agent to the
+`ardhan` skill, so the change goes through `ardhan run` and not a hand edit.
+
 ## Move your skills to another machine
 
 ```bash
