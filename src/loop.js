@@ -6,12 +6,12 @@ import { runChecks, checkItems, baseRecord, isHarnessFailure, ranNoTest } from '
 import { changedSince, fingerprint, baseline as takeBaseline, linkedPart } from './repo.js'
 import { git, commandArgv } from './proc.js'
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, copyFileSync, symlinkSync, lstatSync, realpathSync } from 'node:fs'
-import { rm } from 'node:fs/promises'
 import { join, dirname, isAbsolute, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
 import { atomicWrite } from './store.js'
 import { redact } from './proof-report.js'
+import { removeTree } from './temp.js'
 
 // What a dependency folder was installed from: when these files are the same in two trees, one tree's node_modules or venv serves the other.
 const DEP_INPUTS = ['package.json', 'package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'yarn.lock', 'requirements.txt', 'requirements-dev.txt', 'pyproject.toml', 'poetry.lock', 'Pipfile.lock', 'uv.lock', 'setup.py', 'setup.cfg']
@@ -62,8 +62,8 @@ async function withCheckout(run, repo, commit, { key, timeoutMs, signal, exactDe
     return out
   } finally {
     await git(run, repo, ['worktree', 'remove', '--force', wt])
-    // unlinks a dependency junction that git left, never follows it; a folder that stays does not change the result
-    await rm(box, { recursive: true, force: true }).catch(() => {})
+    // a dependency junction that git left is unlinked, never followed; a folder that stays does not change the result
+    await removeTree(box).catch(() => {})
   }
 }
 
