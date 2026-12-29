@@ -613,6 +613,7 @@ ticket text into `ardhan run`.
 | Related tests first | A check with `"related": "npx vitest related --run {files}"` runs only the affected tests each round; its whole suite runs once, on the final candidate (Vitest and Jest are detected). |
 | Time limits | Every agent: 45 min, and stopped after 10 min with no output (`agentTimeoutMinutes`, `stallMinutes`). Every run: 180 min (`maxRunMinutes`). A stalled agent is a failed attempt, not a hang. |
 | Usage limits | A Claude or ChatGPT usage limit PAUSES the run (with the reset time when known); `ardhan resume` goes on. A role that ran on another provider or model than requested is refused, never counted. |
+| Gateway restarts | When the Hermes gateway goes away under an agent (`Gateway disconnected`, `draining`, `starting`, a failed connection, or an interrupt with no error text), the same agent starts again in the same round, on the worktree as it was left: after 30 s, then after 120 s. If the third try is lost too, the run is blocked as `agent_failed` with the gateway's error. A stop ends the wait. The tester keeps its own single retry. |
 | Read-only roles | A reviewer, debugger or planner that edits the worktree has its edits stashed and the run is not READY. |
 
 ## Lessons
