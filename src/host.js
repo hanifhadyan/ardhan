@@ -15,6 +15,7 @@ import { cliAgentBackend, HERMES_PROVIDER } from './cli-agents.js'
 import { detectRtk } from './style.js'
 import { actionsOf, plain, splitLearn } from './phone.js'
 import { orcaCards } from './orca.js'
+import { useTempDir } from './temp.js'
 
 export const HOSTS = ['hermes', 'claude-code', 'codex', 'terminal']
 
@@ -27,7 +28,9 @@ export function hostHome() {
 
 /**
  * ~/.ardhan/config.json (all optional): { host, harness: {claude, codex}, exe: {claude, codex, hermes}, roles,
- * catalog: {claude: [...], codex: [...]}, notify: {command: [argv...]} or {outbox: true}, style, orca: true, selfImprove: true }.
+ * catalog: {claude: [...], codex: [...]}, notify: {command: [argv...]} or {outbox: true}, style, orca: true, selfImprove: true,
+ * tempDir: "<absolute folder>" }.
+ * `tempDir`: `<tempDir>/ardhan-tmp` is the temp folder of Ardhan and of everything it starts (temp.js).
  * `orca: true` (only `true`) gives each run's worktree an Orca card and a progress tab (orca.js).
  * `selfImprove: true` (only `true`) lets Ardhan fix its own code and push it without asking (self.js).
  */
@@ -382,6 +385,7 @@ export async function notifyCommand(config, run, text, record) {
 /** Everything a host command needs: store, engine, roles. */
 export function makeHost({ host, config = loadConfig() } = {}) {
   hostHome()
+  const tempDir = useTempDir(config.tempDir) // before anything makes a temporary file or starts a process
   const h = detectHost(host, config)
   const run = nodeRunner()
   const store = new Store()
@@ -401,5 +405,5 @@ export function makeHost({ host, config = loadConfig() } = {}) {
     progress: (r, text) => notifyCommand(config, run, text, r), // each new stage of a run: which work, what Ardhan does now
     orca: orcaCards({ config, run, store }), // Orca task cards: opt-in (null when off)
   })
-  return { host: h, run, store, engine, usage, roles, catalog, catalogSource: source, config, ready, rtk: () => rtk }
+  return { host: h, run, store, engine, usage, roles, catalog, catalogSource: source, config, tempDir, ready, rtk: () => rtk }
 }

@@ -74,7 +74,7 @@ export function noForgeEnv(emptyDir = join(tmpdir(), 'ardhan-no-forge')) {
  * `HOME=<dataDir>`, which the agent's own `HOME` cannot do.
  * shortcut: the environment is cleaned, not the filesystem or the network (no sandbox); upgrade when a tester must be isolated from `$HOME`.
  */
-const TESTER_ENV = /^(?:PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|TERM|TZ|TMPDIR|DISPLAY|WAYLAND_DISPLAY|XDG_\w+|LC_\w+|(?:ALL|HTTPS?|NO)_PROXY|SSL_CERT_(?:FILE|DIR)|NODE_EXTRA_CA_CERTS)$/i
+const TESTER_ENV = /^(?:PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|TERM|TZ|TMPDIR|TEMP|TMP|DISPLAY|WAYLAND_DISPLAY|XDG_\w+|LC_\w+|(?:ALL|HTTPS?|NO)_PROXY|SSL_CERT_(?:FILE|DIR)|NODE_EXTRA_CA_CERTS)$/i
 export function testerEnv(base = process.env, dataDir) {
   const out = { CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1' }
   for (const [k, v] of Object.entries(base)) if ((TESTER_ENV.test(k) || AGENT_ENV.test(k)) && v !== undefined) out[k] = v

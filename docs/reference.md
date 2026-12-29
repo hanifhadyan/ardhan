@@ -583,6 +583,11 @@ draft) and runs the tap. Only the home channel's own user can tap. Shipping and 
 preview, then the yes button on it, bound to the head (or draft sha) the preview showed. Messages wait in the outbox
 while the gateway is down.
 Model ids come from `config.catalog`, else Hermes' live provider cache, else a built-in list.
+`"tempDir": "D:\\ardhan"` (an absolute folder) puts Ardhan's temporary files on another drive: Ardhan makes
+`<tempDir>/ardhan-tmp` and sets `TMPDIR`, `TEMP` and `TMP` to it for itself and for everything it starts (checks, installs,
+agents, the tester). Only that subfolder is Ardhan's; other files in `tempDir` are never touched. When it cannot be used
+(not an absolute path, a missing drive, not writable, `ardhan-tmp` is a link), Ardhan warns once and keeps the system temp
+folder.
 `"orca": true` turns on the Orca cards, tabs and links (see the Orca section of `skills/ardhan/SKILL.md`). It is off by default
 (`ardhan install` writes no `orca` key): Ardhan then makes no Orca call at all. Set it only on a device that has Orca
 installed. The card, board status and progress tab only show the run: the main chat that planned and started it still owns
