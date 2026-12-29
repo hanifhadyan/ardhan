@@ -278,10 +278,10 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
     }
     if (!res) error = `hermes printed no result (${code}): ${String(stderr || stdout).trim().slice(-300)}`
     else if (res.error || res.exit_code !== 0 || file?.failed) {
-      error = `hermes failed: ${String(res.error ?? file?.failure ?? res.exit_code).slice(0, 300)}`
+      const why = res.error || file?.failure // an empty `error` must not hide the usage file's reason
+      error = `hermes failed: ${String(why || res.exit_code).slice(0, 300)}`
       // The turn was lost with the gateway, not failed by the agent: the engine starts it again. An interrupt with no text is one too.
-      const why = res.error || file?.failure
-      gatewayLost = why ? /^Gateway (disconnected|draining|starting|connection\/read failed)/.test(why) : res.exit_code === 130
+      gatewayLost = why ? /^Gateway (disconnected|draining|starting|connection(\/read)? failed)/.test(why) : res.exit_code === 130
     }
   }
   if (schema && !structured) structured = extractJson(text, schema.required ?? [])

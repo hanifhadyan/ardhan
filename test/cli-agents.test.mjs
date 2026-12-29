@@ -107,11 +107,15 @@ test('a Hermes turn lost with the gateway is flagged gatewayLost; other failures
     'Gateway draining: an update is paused',
     'Gateway starting: deadline. Your message was not sent.',
     'Gateway connection/read failed; no local fallback',
+    'Gateway connection failed; no local fallback',
   ]) assert.equal(lost({ exit_code: 1, error }), true, error)
   assert.equal(lost({ exit_code: 130, interrupted: true }), true)
   const usage = join(mkdtempSync(join(tmpdir(), 'ardhan-gw-')), 'usage.json')
   writeFileSync(usage, JSON.stringify({ failed: true, failure: 'Gateway disconnected' }))
   assert.equal(lost({ exit_code: 1 }, { files: { usage } }), true) // the reason only in the usage file
+  const empty = parseResult('hermes', { code: 1, stdout: JSON.stringify({ type: 'result', text: '', exit_code: 1, error: '' }), stderr: '', files: { usage }, route: sonnet })
+  assert.equal(empty.error, 'hermes failed: Gateway disconnected')
+  assert.equal(empty.gatewayLost, true)
   assert.equal(lost({ exit_code: 0, text: 'ok' }), undefined)
   assert.equal(lost({ exit_code: 1 }), undefined)
   assert.equal(lost({ exit_code: 1, error: "You've hit your usage limit (429)" }), undefined)
