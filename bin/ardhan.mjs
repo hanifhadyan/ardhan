@@ -36,7 +36,7 @@
 //                                                       Pushes the merge when the checks pass; else it waits for resolve-push
 //   ardhan resolve-preview [RUN] | resolve-push RUN --head SHA   show a merge whose checks failed, then push it after the user's yes
 //   ardhan models                                       which model does which role
-//   ardhan clean [--repo DIR]                           delete finished runs' worktrees; a merged run's own branch is deleted on origin and locally, other branches stay; a run whose MR was merged or closed counts as done
+//   ardhan clean [--repo DIR]                           delete finished runs' worktrees; a merged run's own branch is deleted on origin and locally, other branches stay; a run whose MR was merged or closed counts as done; temporary files idle for 24 hours are deleted
 //   ardhan lessons [--repo DIR] [--remove ID | --clear] what earlier runs taught this repo (id, hits, kind, text)
 //   ardhan self [revert ID]                             what runs taught Ardhan about itself, and the fixes it landed on its own
 //                                                       code; revert ID undoes one (only with "selfImprove": true in config.json)
@@ -82,6 +82,7 @@ import { privatePattern } from '../src/private.js'
 import { SELF_REPO, nextIssue, selfGoal, landFix, revertFix, selfView } from '../src/self.js'
 import { auditProblem, auditLines, AUDIT_COST, AUDIT_NEXT } from '../src/audit.js'
 import { install } from '../src/install.js'
+import { pruneTemp } from '../src/temp.js'
 import { exportSkills, importSkills } from '../src/skills-bundle.js'
 
 const SELF = fileURLToPath(import.meta.url)
@@ -586,6 +587,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       const lock = join(hostHome(), 'locks', `${rest[0]}.lock`) // taken by the process that started this one
       try {
         if (h.store.get(rest[0])?.kind === 'audit') await claimAudit(h, rest[0])
+        pruneTemp(h.store, h.tempDir).catch((e) => console.log(`old temporary files were not deleted: ${e.message}`)) // beside the run
         const done = await execute(h, rest[0])
         return succeeded(done) ? 0 : 4
       } finally { releaseLock(lock) }
@@ -1036,6 +1038,8 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     case 'clean': {
       const repo = a.flags.repo ? await toplevel(h.run, resolve(a.flags.repo)) : null
       out((await h.engine.cleanFinished({ repo })).join('\n') || 'No finished worktrees to clean.')
+      const old = await pruneTemp(h.store, h.tempDir)
+      if (old) out(`Removed ${old} temporary ${old === 1 ? 'entry' : 'entries'} idle for over 24 hours.`)
       return 0
     }
     case 'self': {

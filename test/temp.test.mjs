@@ -1,10 +1,15 @@
-// Ardhan's temporary files (src/temp.js): the `tempDir` setting.
+// Ardhan's temporary files (src/temp.js): the `tempDir` setting and the deletion of old entries.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readdirSync, symlinkSync, realpathSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readdirSync, symlinkSync, realpathSync, utimesSync, lutimesSync, chmodSync, readFileSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { useTempDir, systemTmp } from '../src/temp.js'
+import { fileURLToPath } from 'node:url'
+import { useTempDir, systemTmp, pruneTemp } from '../src/temp.js'
+import { Store } from '../src/store.js'
+import { main } from '../bin/ardhan.mjs'
 import { makeHost } from '../src/host.js'
 import { scrubEnv } from '../src/proc.js'
 import { testerEnv, streamRun } from '../src/cli-agents.js'
@@ -26,8 +31,18 @@ async function sandbox(work) {
     return await work({ root, system, home })
   } finally {
     for (const [k, v] of Object.entries(before)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+    await rm(root, { recursive: true, force: true }).catch(() => {})
   }
 }
+
+const HOUR = 60 * 60_000
+const WT = `wt-${'0a'.repeat(12)}-123-89abcdef`
+/** Set the own modification time of `path`, `hours` before now (of a link: the link's, not its target's). */
+const aged = (path, hours = 48, set = utimesSync) => { const at = new Date(Date.now() - hours * HOUR); set(path, at, at); return path }
+/** A folder with one file in it, aged after the file is there. */
+const folder = (path, hours = 48) => { mkdirSync(path, { recursive: true }); writeFileSync(join(path, 'f'), 'x'); return hours ? aged(path, hours) : path }
+const file = (path, hours = 48) => { writeFileSync(path, 'x'); return aged(path, hours) }
+const names = (dir) => readdirSync(dir).sort()
 
 test('makeHost: tempDir moves the temp folder of Ardhan and of what it starts to <tempDir>/ardhan-tmp', () => sandbox(async ({ root, system }) => {
   const tempDir = join(root, 'chosen')
@@ -89,4 +104,132 @@ test('useTempDir: a tempDir that cannot be used gives one warning with the reaso
     assert.deepEqual([tmpdir(), process.env.TEMP, process.env.TMP], [system, system, system])
   }
   assert.ok(existsSync(target) && readdirSync(target).length === 0) // nothing went through the link
+}))
+
+test('pruneTemp: old entries go from the three places, and nothing else', () => sandbox(async ({ root, system, home }) => {
+  const own = join(root, 'chosen', 'ardhan-tmp')
+  const baseline = join(home, 'baseline')
+  folder(join(system, 'ardhan-old'))
+  file(join(system, 'ardhan-file'))
+  folder(join(system, 'ardhan-new'), 0)
+  folder(join(system, 'other-old'))
+  folder(join(system, 'ardhan-tmp')) // the temp folder of another config
+  folder(join(own, 'x-old'))
+  file(join(own, 'y-old'))
+  folder(join(own, 'x-new'), 23)
+  folder(join(root, 'chosen', 'mine-old')) // the user's own files beside ardhan-tmp
+  folder(join(baseline, WT))
+  file(join(baseline, `wt-${'1'.repeat(24)}-1-00000000`)) // the name of a checkout, but a file
+  for (const n of ['wt-short-1-00000000', `${WT}-kept`, 'other']) folder(join(baseline, n))
+  file(join(baseline, 'abc.json'))
+  assert.equal(await pruneTemp(new Store(home), own), 5)
+  assert.deepEqual(names(system), ['ardhan-new', 'ardhan-tmp', 'other-old'])
+  assert.deepEqual(names(own), ['x-new'])
+  assert.deepEqual(names(join(root, 'chosen')), ['ardhan-tmp', 'mine-old'])
+  assert.deepEqual(names(baseline), ['abc.json', 'other', `wt-${'1'.repeat(24)}-1-00000000`, `${WT}-kept`, 'wt-short-1-00000000'].sort())
+}))
+
+test('pruneTemp: what is newer than the start of the oldest live run stays, however old', () => sandbox(async ({ system, home }) => {
+  const store = new Store(home)
+  const started = Date.now()
+  const run = (id, executor) => store.save({ id, createdAt: started, executor })
+  run('A-live', { pid: process.pid, at: started })
+  run('A-later', { pid: process.pid, at: started + 10 * HOUR })
+  run('A-ended', { pid: process.pid, at: started - HOUR / 2, endedAt: started })
+  run('A-gone', { pid: spawnSync(process.execPath, ['-e', '']).pid, at: started - HOUR / 2 })
+  folder(join(system, 'ardhan-before'), 1)
+  folder(join(system, 'ardhan-during'), -1) // an hour after the run started
+  const now = started + 100 * HOUR // days later, both entries are long idle
+  assert.equal(await pruneTemp(store, null, { now }), 1)
+  assert.deepEqual(names(system), ['ardhan-during'])
+  for (const id of ['A-live', 'A-later']) store.update(id, (x) => { x.executor.endedAt = now })
+  assert.equal(await pruneTemp(store, null, { now }), 1) // no live run: the 24 hours alone decide
+  assert.deepEqual(names(system), [])
+}))
+
+test('pruneTemp: a link or junction goes as a link, its target keeps its content, at the top and nested', () => sandbox(async ({ root, system, home }) => {
+  const target = folder(join(root, 'target'))
+  const link = (path) => { symlinkSync(target, path, 'junction'); return path }
+  mkdirSync(join(system, 'ardhan-link', 'deeper'), { recursive: true })
+  link(join(system, 'ardhan-link', 'to'))
+  link(join(system, 'ardhan-link', 'deeper', 'to'))
+  aged(join(system, 'ardhan-link'))
+  aged(link(join(system, 'ardhan-direct')), 48, lutimesSync)
+  assert.equal(await pruneTemp(new Store(home), null), 2)
+  assert.deepEqual(names(system), [])
+  assert.equal(readFileSync(join(target, 'f'), 'utf8'), 'x')
+}))
+
+// an ACL that denies deleting the junction: `fs.rm` answers by emptying the folder it points to
+test('pruneTemp: a junction that cannot be deleted stays, and so does what it points to', { skip: process.platform !== 'win32' && 'Windows ACLs' }, () => sandbox(async ({ root, system, home }) => {
+  const target = folder(join(root, 'target'))
+  const box = join(system, 'ardhan-link')
+  const link = join(box, 'to')
+  mkdirSync(box)
+  symlinkSync(target, link, 'junction')
+  aged(box)
+  const icacls = (...args) => execFileSync('icacls', args, { stdio: 'pipe' })
+  icacls(link, '/deny', '*S-1-1-0:(DE)', '/L')
+  icacls(box, '/deny', '*S-1-1-0:(DC)')
+  try {
+    assert.equal(await pruneTemp(new Store(home), null), 0)
+    assert.deepEqual([names(box), names(target)], [['to'], ['f']])
+  } finally {
+    icacls(box, '/remove:d', '*S-1-1-0')
+    icacls(link, '/remove:d', '*S-1-1-0', '/L')
+  }
+}))
+
+test('pruneTemp: read-only files do not keep an entry', () => sandbox(async ({ system, home }) => {
+  const dir = folder(join(system, 'ardhan-ro'))
+  chmodSync(join(dir, 'f'), 0o444) // git's object files are
+  assert.equal(await pruneTemp(new Store(home), null), 1)
+  assert.deepEqual(names(system), [])
+}))
+
+test('pruneTemp: missing folders are nothing to do, and two prunes at once are no error', () => sandbox(async ({ root, system, home }) => {
+  const store = new Store(home)
+  assert.equal(await pruneTemp(store, join(root, 'no-such', 'ardhan-tmp')), 0)
+  for (let i = 0; i < 20; i++) folder(join(system, `ardhan-${i}`))
+  const [a, b] = await Promise.all([pruneTemp(store, null), pruneTemp(store, null)])
+  assert.ok(a + b >= 20, `${a} + ${b}`)
+  assert.deepEqual(names(system), [])
+}))
+
+test('pruneTemp: an entry that cannot be deleted is skipped, the others go', { skip: process.getuid?.() === 0 && 'root deletes anything' }, () => sandbox(async ({ system, home }) => {
+  const stuck = folder(join(system, 'ardhan-stuck'))
+  folder(join(system, 'ardhan-old'))
+  // Windows refuses to delete a running process's folder; elsewhere a folder without write permission refuses
+  const holder = process.platform === 'win32' ? spawn(process.execPath, ['-e', "console.log('up'); setInterval(() => {}, 1000)"], { cwd: stuck }) : null
+  if (holder) await new Promise((r) => holder.stdout.once('data', r))
+  else chmodSync(stuck, 0o500)
+  try {
+    assert.equal(await pruneTemp(new Store(home), null), 1)
+    assert.deepEqual(names(system), ['ardhan-stuck'])
+  } finally {
+    if (holder) { holder.kill(); await new Promise((r) => holder.once('exit', r)) } else chmodSync(stuck, 0o700)
+  }
+}))
+
+test('ardhan clean: deletes old entries with tempDir set and says how many; says nothing when there are none', () => sandbox(async ({ root, system, home }) => {
+  writeFileSync(join(home, 'config.json'), JSON.stringify({ host: 'terminal', tempDir: join(root, 'chosen'), style: { rtk: false } }))
+  folder(join(system, 'ardhan-old'))
+  folder(join(system, 'other-old'))
+  folder(join(system, 'ardhan-new'), 0)
+  folder(join(root, 'chosen', 'ardhan-tmp', 'x-old'))
+  folder(join(home, 'baseline', WT))
+  file(join(home, 'baseline', 'abc.json'))
+  const clean = async () => { const lines = []; assert.equal(await main(['clean'], (t) => lines.push(t)), 0); return lines }
+  assert.deepEqual(await clean(), ['No finished worktrees to clean.', 'Removed 3 temporary entries idle for over 24 hours.'])
+  assert.deepEqual(names(system), ['ardhan-new', 'other-old'])
+  assert.deepEqual(names(join(home, 'baseline')), ['abc.json'])
+  assert.deepEqual(await clean(), ['No finished worktrees to clean.'])
+}))
+
+test('ardhan _exec: deletes old entries beside the run, also when the run fails', () => sandbox(({ system }) => {
+  folder(join(system, 'ardhan-old'))
+  const cli = fileURLToPath(new URL('../bin/ardhan.mjs', import.meta.url))
+  const r = spawnSync(process.execPath, [cli, '_exec', 'A-none', '--host', 'terminal'], { encoding: 'utf8' })
+  assert.match(r.stderr, /no run A-none/)
+  assert.deepEqual(names(system), [])
 }))

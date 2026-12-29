@@ -1,3 +1,4 @@
+import './own-temp.mjs' // first: `clean` and `_exec` delete old temporary files
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs'

@@ -1,5 +1,6 @@
 // The command line end to end with a fake `claude` and a fake `hermes`: plan → approve (sha-bound) → start → READY,
 // models from the Hermes catalog, usage limits that pause and resume.
+import './own-temp.mjs' // first: `clean` and `_exec` delete old temporary files
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, cpSync, readFileSync, existsSync, rmSync } from 'node:fs'
