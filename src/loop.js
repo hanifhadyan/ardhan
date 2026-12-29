@@ -5,7 +5,8 @@ import { levelOf, detectChecks, projectConfig, hasTests, jsWorkspace, installCom
 import { runChecks, checkItems, baseRecord, isHarnessFailure, ranNoTest } from './runner.js'
 import { changedSince, fingerprint, baseline as takeBaseline, linkedPart } from './repo.js'
 import { git, commandArgv } from './proc.js'
-import { mkdirSync, existsSync, readFileSync, copyFileSync, symlinkSync, lstatSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, existsSync, readFileSync, copyFileSync, symlinkSync, lstatSync, realpathSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { join, dirname, isAbsolute, sep } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
@@ -27,13 +28,18 @@ const sameDeps = (a, b) => DEP_INPUTS.every((f) => {
  * own lockfile, a Python one cannot be, so it is an error. `work` answers `{ value }` or `{ error }`. Returns that, or `{ error }` (and
  * `reason`: the same in words that hold no command output, safe to store and publish) when the checkout could not be made or was
  * disturbed while `work` ran (another process or a cleanup may have removed or moved the folder: then the result is not about `commit`).
- * The folder is always removed.
+ * The checkout is in a folder of its own in the temp folder, always removed; what a killed process leaves there is pruned (temp.js).
  */
-async function withCheckout(run, repo, commit, { dir, key, timeoutMs, signal, exactDeps = false }, work) {
-  const wt = join(dir, `wt-${key}-${process.pid}-${randomBytes(4).toString('hex')}`)
-  const add = await git(run, repo, ['worktree', 'add', '--detach', '--force', wt, commit])
-  if (add.code !== 0) return { error: `git worktree add failed: ${tail(add.stderr, 5)}`, reason: 'git worktree add failed' }
+async function withCheckout(run, repo, commit, { key, timeoutMs, signal, exactDeps = false }, work) {
+  let box
+  try { box = mkdtempSync(join(tmpdir(), 'ardhan-base-')) } catch (e) {
+    const reason = `no folder for the base checkout (${e.code ?? 'error'})`
+    return { error: reason, reason }
+  }
+  const wt = join(box, `wt-${key}-${process.pid}-${randomBytes(4).toString('hex')}`)
   try {
+    const add = await git(run, repo, ['worktree', 'add', '--detach', '--force', wt, commit])
+    if (add.code !== 0) return { error: `git worktree add failed: ${tail(add.stderr, 5)}`, reason: 'git worktree add failed' }
     const mismatch = exactDeps && !sameDeps(repo, wt)
     const workspace = jsWorkspace(wt)
     // exactDeps: a JS base whose dependencies are not the checkout's installs its own
@@ -56,6 +62,8 @@ async function withCheckout(run, repo, commit, { dir, key, timeoutMs, signal, ex
     return out
   } finally {
     await git(run, repo, ['worktree', 'remove', '--force', wt])
+    // unlinks a dependency junction that git left, never follows it; a folder that stays does not change the result
+    await rm(box, { recursive: true, force: true }).catch(() => {})
   }
 }
 
@@ -74,7 +82,7 @@ export async function baseFailuresAt(run, repo, commit, checks, { cacheDir, time
   const dir = cacheDir || join(tmpdir(), 'ardhan-baseline')
   const file = join(dir, `${key}.json`)
   if (existsSync(file)) { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { /* recompute */ } }
-  const out = await withCheckout(run, repo, commit, { dir, key, timeoutMs, signal }, async (wt) => {
+  const out = await withCheckout(run, repo, commit, { key, timeoutMs, signal }, async (wt) => {
     const { results } = await runChecks(run, wt, list, { timeoutMs, signal })
     const broken = results.find((r) => r.status === 'ERROR')
     return broken ? { error: `check \`${broken.name}\` returned ERROR` } : { value: baseRecord(results) } // the base could not be checked: do not trust it
@@ -145,7 +153,7 @@ export async function regressionGate(run, repo, { worktree, baseCommit, files, c
   let base
   if (existsSync(file)) { try { base = JSON.parse(readFileSync(file, 'utf8')) } catch { /* recompute */ } }
   if (!base) {
-    const out = await withCheckout(run, repo, baseCommit, { dir, key, timeoutMs, signal, exactDeps: true }, async (wt) => {
+    const out = await withCheckout(run, repo, baseCommit, { key, timeoutMs, signal, exactDeps: true }, async (wt) => {
       const state = async () => (await git(run, wt, ['status', '--porcelain', '--untracked-files=no'])).stdout
       if (await state()) return { error: 'setting up the base changed tracked files: it is no longer the base commit' }
       for (const f of files) {
