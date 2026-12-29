@@ -12,7 +12,7 @@ import { Store } from '../src/store.js'
 import { main } from '../bin/ardhan.mjs'
 import { makeHost } from '../src/host.js'
 import { scrubEnv } from '../src/proc.js'
-import { testerEnv, streamRun } from '../src/cli-agents.js'
+import { testerEnv, streamRun, noForgeEnv } from '../src/cli-agents.js'
 
 const VARS = ['TMPDIR', 'TEMP', 'TMP', 'ARDHAN_SYSTEM_TMP', 'ARDHAN_HOME']
 const scratch = () => realpathSync(mkdtempSync(join(tmpdir(), 'ardhan-temptest-')))
@@ -260,6 +260,16 @@ for (const [what, below] of [['is', []], ['holds', ['home']]]) {
     assert.equal(new Store().get('A-kept')?.id, 'A-kept')
   }))
 }
+
+test('pruneTemp: the shared empty forge folder of the agents stays while a live run uses it', () => sandbox(async ({ system, home }) => {
+  const store = new Store(home)
+  const shared = noForgeEnv().GH_CONFIG_DIR
+  aged(shared) // made days ago by an earlier run
+  store.save({ id: 'A-live', createdAt: Date.now(), executor: { pid: process.pid, at: Date.now() - 1000 } }) // not long ago: a start before the boot counts as dead
+  assert.equal(noForgeEnv().GH_CONFIG_DIR, shared) // the live run's next agent
+  assert.equal(await pruneTemp(store, null, { now: Date.now() + 100 * HOUR }), 0)
+  assert.deepEqual(names(system), ['ardhan-no-forge'])
+}))
 
 test('ardhan _exec: deletes old entries beside the run, also when the run fails', () => sandbox(({ system }) => {
   folder(join(system, 'ardhan-old'))

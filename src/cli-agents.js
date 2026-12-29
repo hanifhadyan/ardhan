@@ -4,7 +4,7 @@
 // result has the same shape as agents.js runAgent: {ok, text, structured?, stopReason, childId?, error?} plus
 // {usage, model, provider, quota?}.
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_ENV, cpuSince, descendantCpu, endTree, scrubEnv, NO_GIT_SELECTORS } from './proc.js'
@@ -60,6 +60,8 @@ const AUDIT_GIT_ENV = { ...NO_GIT_SELECTORS, GIT_CONFIG_COUNT: undefined, GIT_CO
  */
 export function noForgeEnv(emptyDir = join(tmpdir(), 'ardhan-no-forge')) {
   mkdirSync(emptyDir, { recursive: true })
+  // the shared folder outlives its runs: a fresh time keeps the prune (temp.js) off it while a live run uses it
+  try { utimesSync(emptyDir, new Date(), new Date()) } catch { /* another user's folder in a shared /tmp: not ours to prune */ }
   return { GLAB_CONFIG_DIR: emptyDir, GH_CONFIG_DIR: emptyDir, GITLAB_TOKEN: '', GITLAB_ACCESS_TOKEN: '', GLAB_TOKEN: '', GH_TOKEN: '', GITHUB_TOKEN: '', GH_ENTERPRISE_TOKEN: '', GITHUB_ENTERPRISE_TOKEN: '' }
 }
 
