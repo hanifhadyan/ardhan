@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, mkdtempSync, rmdirSync } from 'node:fs'
 import { lstat, mkdir, readdir, readFile, realpath, rename, rmdir, unlink } from 'node:fs/promises'
 import { randomBytes } from 'node:crypto'
 import { tmpdir } from 'node:os'
-import { basename, isAbsolute, join, resolve, sep } from 'node:path'
+import { basename, isAbsolute, join, resolve, sep, win32 } from 'node:path'
 import { engineAlive } from './queue.js'
 
 const OWN = 'ardhan-tmp'
@@ -17,6 +17,19 @@ const OLD_BASE = /^wt-[0-9a-f]{24}-\d+-[0-9a-f]{8}$/ // a base checkout in <home
  */
 export const systemTmp = () => (basename(tmpdir()) === OWN && process.env.ARDHAN_SYSTEM_TMP) || tmpdir()
 const useAsTemp = (dir) => { process.env.TMPDIR = process.env.TEMP = process.env.TMP = dir }
+
+/**
+ * The folder that holds `ardhan-tmp` without a `tempDir`: `<drive>\tmp` of Ardhan's repository `repo`, on Windows when the system
+ * temp folder `temp` is on another drive. Else undefined, also for a repository that is the drive root or lies in `<drive>\tmp`:
+ * the prune must never reach the code.
+ */
+export function driveTemp(platform, repo, temp) {
+  if (platform !== 'win32') return undefined
+  const { root } = win32.parse(repo)
+  if (!/^[a-z]:/i.test(root) || root.slice(0, 2).toLowerCase() === temp.slice(0, 2).toLowerCase()) return undefined
+  const [first] = win32.relative(root, repo).toLowerCase().split(win32.sep)
+  return first === '' || first === 'tmp' ? undefined : win32.join(root, 'tmp')
+}
 
 /**
  * Make `<tempDir>/ardhan-tmp` the temp folder of this process and of every process it starts. A `tempDir` that cannot be used

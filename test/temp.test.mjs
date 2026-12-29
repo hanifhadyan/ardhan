@@ -9,7 +9,7 @@ import { spawn, spawnSync, execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { useTempDir, systemTmp, pruneTemp } from '../src/temp.js'
+import { useTempDir, systemTmp, pruneTemp, driveTemp } from '../src/temp.js'
 import { Store } from '../src/store.js'
 import { main } from '../bin/ardhan.mjs'
 import { makeHost } from '../src/host.js'
@@ -55,6 +55,24 @@ test('every test file that imports the CLI or host.js also imports own-temp.mjs'
     .filter(([, text]) => imports('\\.\\./(?:bin/ardhan\\.mjs|src/host\\.js)').test(text))
   assert.ok(users.length > 14, `only ${users.length} found`)
   assert.deepEqual(users.filter(([, text]) => !imports('\\./own-temp\\.mjs').test(text)).map(([f]) => f), [])
+})
+
+test('driveTemp: <drive>\\tmp of the repository, on Windows with the system temp folder on another drive', () => {
+  const temp = 'C:\\Users\\u\\AppData\\Local\\Temp'
+  const cases = [
+    ['win32', 'D:\\tools\\ardhan', temp, 'D:\\tmp'],
+    ['win32', 'E:\\tools\\ardhan', temp, 'E:\\tmp'],
+    ['win32', 'D:\\tmpx\\ardhan', temp, 'D:\\tmp'],
+    ['win32', 'C:\\tools\\ardhan', temp, undefined],
+    ['win32', 'c:\\tools\\ardhan', temp, undefined],
+    ['win32', '\\\\server\\share\\ardhan', temp, undefined],
+    ['linux', 'D:\\tools\\ardhan', temp, undefined],
+    ['darwin', 'D:\\tools\\ardhan', temp, undefined],
+    ['win32', 'D:\\', temp, undefined],
+    ['win32', 'D:\\tmp', temp, undefined],
+    ['win32', 'D:\\TMP\\ardhan', temp, undefined],
+  ]
+  for (const [platform, repo, system, expected] of cases) assert.equal(driveTemp(platform, repo, system), expected, `${platform} ${repo}`)
 })
 
 test('makeHost: tempDir moves the temp folder of Ardhan and of what it starts to <tempDir>/ardhan-tmp', () => sandbox(async ({ root, system }) => {
