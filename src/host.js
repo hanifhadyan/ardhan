@@ -30,7 +30,10 @@ export function hostHome() {
  * ~/.ardhan/config.json (all optional): { host, harness: {claude, codex}, exe: {claude, codex, hermes}, roles,
  * catalog: {claude: [...], codex: [...]}, notify: {command: [argv...]} or {outbox: true}, style, orca: true, selfImprove: true,
  * tempDir: "<absolute folder>" }.
- * `tempDir`: `<tempDir>/ardhan-tmp` is the temp folder of Ardhan and of everything it starts (temp.js).
+ * `tempDir`: `<tempDir>/ardhan-tmp` is the temp folder of Ardhan and of everything it starts (temp.js). Without it, on Windows,
+ * `<drive of Ardhan's repository>\tmp\ardhan-tmp` is, when that drive is not the drive of the system temp folder. The system temp
+ * folder stays on the same drive, on other platforms, and for a repository that is on a \\server\share, is the drive root or lies
+ * in `<drive>\tmp`. `tempDir` always wins.
  * `orca: true` (only `true`) gives each run's worktree an Orca card and a progress tab (orca.js).
  * `selfImprove: true` (only `true`) lets Ardhan fix its own code and push it without asking (self.js).
  */
