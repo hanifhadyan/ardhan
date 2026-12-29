@@ -374,7 +374,10 @@ hand-implement the phase outside the flow.
   scratch file; read the file when the exit notification arrives, then attach `follow` to the run id it printed.
 
 **When to use Ardhan.** The user types `/ardhan`, says "ardhan", or asks for a non-trivial change to be planned, built,
-checked and shipped. Not for a one-line edit or a question.
+checked and shipped. Not for a question, nor for a one-line edit when they did not name Ardhan. When they did name it, every
+code change they ask for goes through `run`, a small one too: naming Ardhan is their choice of the flow. Work by hand only when they say
+so or Ardhan cannot run, and say so before the first edit. Why: the user cannot see the difference, and had to ask twice why
+Ardhan was not doing the work.
 
 **When the user's decision question goes unanswered** (clarify timed out) and the work can proceed: start the run with your recommended options written in the goal as "agent default, user did not answer; may change", never as a `DECIDED BY THE USER` block (that block is for their own words only). In the same reply, list each default in one line so the user can overturn it before the spec is approved; a later answer goes in with `ardhan run --answer` or `resume --note`.
 

@@ -239,6 +239,21 @@ test('the run is the first positional after approve/ship, like the CLI; an unkno
   assert.match((await cmd('ardhan approve --sha abcdef123456')).reason, /no active run/)
 })
 
+test('onPrompt: a message that names Ardhan sends the chat agent to the skill; paths, notices and run agents do not', async () => {
+  const home = tmp('ardhan-hook-home-')
+  const hint = (text, vars = {}) => withEnv({ ARDHAN: undefined, ARDHAN_ROLE: undefined, ...vars }, () => onPrompt(claude.prompt('s1', text), { host: 'claude-code', home }))
+  for (const t of ['hey ardhan we have small issue in this website\ncan you fix it?', 'Ardhan, fix Y', 'run this using ardhan.']) {
+    const out = (await hint(t))?.hookSpecificOutput
+    assert.equal(out?.hookEventName, 'UserPromptSubmit', t)
+    assert.match(out.additionalContext, /Load the `ardhan` skill/)
+  }
+  const list = [{ type: 'text', text: 'hey ardhan fix this' }, { type: 'image_url', image_url: {} }] // a Hermes turn with a screenshot
+  assert.ok(await withEnv({ ARDHAN: undefined, ARDHAN_ROLE: undefined }, () => onPrompt(hermes.prompt('s2', list), { host: 'hermes', home })))
+  for (const t of ['fix the footer', 'read ~/.ardhan/config.json', 'open E:\\Tools\\ardhan\\src', 'edit bin/ardhan.mjs', 'load ardhan-run-ops', '/ardhan status', '[Background process p1 exited] ardhan follow A-x']) assert.equal(await hint(t), null, t)
+  assert.equal(await hint("You are Ardhan's planner.", { ARDHAN_ROLE: 'planner' }), null)
+  assert.equal(await hint('hey ardhan', { ARDHAN: 'off' }), null)
+})
+
 test('onPrompt stores the human message per host and session', async () => {
   const home = tmp('ardhan-hook-home-')
   await onPrompt(hermes.prompt('abc', 'hello'), { host: 'hermes', home })

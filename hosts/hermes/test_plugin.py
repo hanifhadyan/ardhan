@@ -135,6 +135,10 @@ class PluginTest(unittest.TestCase):
         self.assertEqual(c["argv"][:2], ["hook", "prompt"])
         self.assertEqual(json.loads(c["stdin"]), {"session_id": "s1", "cwd": str(self.repo / "sub"), "extra": {"user_message": parts}})
 
+    def test_prompt_context_reaches_hermes(self):
+        self.replies(prompt={"stdout": json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "load the skill"}})})
+        self.assertEqual(plugin.pre_llm_call(session_id="s", user_message="hey ardhan"), {"context": "load the skill"})
+
     def test_subagent_and_cron_prompts_are_never_recorded_as_the_human(self):
         self.assertIsNone(plugin.pre_llm_call(session_id="child", user_message="yes", parent_session_id="parent"))
         self.assertIsNone(plugin.pre_llm_call(session_id="c", user_message="yes", platform="cron"))
