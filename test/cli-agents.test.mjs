@@ -99,6 +99,27 @@ test('results: Claude, Codex and Hermes outputs read the same way (tokens, model
   assert.equal(parseResult('codex', { code: 0, stdout: '', stderr: '', route: gpt }).usage.calls, undefined)
 })
 
+test('a Hermes turn lost with the gateway is flagged gatewayLost; other failures are not', () => {
+  const lost = (result, extra = {}) => parseResult('hermes', { code: 1, stdout: JSON.stringify({ type: 'result', text: '', ...result }), stderr: '', route: sonnet, ...extra }).gatewayLost
+  for (const error of [
+    'Gateway disconnected; turn outcome is unknown. Resume the printed session ID to check whether it completed or was interrupted; do not resend the work.',
+    'Gateway disconnected before the request was sent; nothing was sent.',
+    'Gateway draining: an update is paused',
+    'Gateway starting: deadline. Your message was not sent.',
+    'Gateway connection/read failed; no local fallback',
+  ]) assert.equal(lost({ exit_code: 1, error }), true, error)
+  assert.equal(lost({ exit_code: 130, interrupted: true }), true)
+  const usage = join(mkdtempSync(join(tmpdir(), 'ardhan-gw-')), 'usage.json')
+  writeFileSync(usage, JSON.stringify({ failed: true, failure: 'Gateway disconnected' }))
+  assert.equal(lost({ exit_code: 1 }, { files: { usage } }), true) // the reason only in the usage file
+  assert.equal(lost({ exit_code: 0, text: 'ok' }), undefined)
+  assert.equal(lost({ exit_code: 1 }), undefined)
+  assert.equal(lost({ exit_code: 1, error: "You've hit your usage limit (429)" }), undefined)
+  assert.equal(lost({ exit_code: 130 }, { stderr: 'rate limit reached' }), undefined) // a limit pauses the run, it is not retried
+  assert.equal(lost({ exit_code: 1, error: 'Input required; detached from the session' }), undefined)
+  assert.equal(parseResult('hermes', { code: 130, stdout: '', stderr: 'Gateway disconnected', route: sonnet }).gatewayLost, undefined) // no result at all
+})
+
 test('usage limits are recognised; ordinary errors are not', () => {
   const r = parseResult('hermes', { code: 1, stdout: '{"type": "result", "exit_code": 1, "error": "anthropic is rate-limiting requests right now (429)", "text": ""}', stderr: '', route: sonnet })
   assert.equal(r.ok, false)

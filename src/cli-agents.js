@@ -2,7 +2,7 @@
 // (`hermes chat --oneshot`). This is the agent backend for every host that is not DeepSeek Harness: the role gets
 // exactly the provider and model it was routed to, its output is streamed (so a stalled agent is noticed), and the
 // result has the same shape as agents.js runAgent: {ok, text, structured?, stopReason, childId?, error?} plus
-// {usage, model, provider, quota?}.
+// {usage, model, provider, quota?, gatewayLost?}.
 import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -206,7 +206,7 @@ export function sameModel(requested, effective) {
  * `usage.input` is the whole prompt sent, cache reads and cache writes included, for every program (Claude reports
  * them apart, so they are added back here); new tokens are `input - cacheRead + output`. `usage.calls` is the number
  * of model calls when the program says so, else absent (never 0).
- * @returns {{ok, text, structured?, error?, sessionId?, usage, model?, provider?, quota?: {resetAt?}, windows?}}
+ * @returns {{ok, text, structured?, error?, sessionId?, usage, model?, provider?, quota?: {resetAt?}, windows?, gatewayLost?: true}}
  */
 export function parseResult(program, { code, stdout, stderr, files = {}, schema, route, allModels }) {
   const events = jsonLines(stdout)
@@ -218,6 +218,7 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
   let sessionId
   let structured
   let windows
+  let gatewayLost
   if (program === 'claude') {
     const res = [...events].reverse().find((e) => e.type === 'result' || ('is_error' in e && 'session_id' in e))
     const u = res?.usage ?? {}
@@ -276,11 +277,16 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
       provider = file.provider ?? provider
     }
     if (!res) error = `hermes printed no result (${code}): ${String(stderr || stdout).trim().slice(-300)}`
-    else if (res.error || res.exit_code !== 0 || file?.failed) error = `hermes failed: ${String(res.error ?? file?.failure ?? res.exit_code).slice(0, 300)}`
+    else if (res.error || res.exit_code !== 0 || file?.failed) {
+      error = `hermes failed: ${String(res.error ?? file?.failure ?? res.exit_code).slice(0, 300)}`
+      // The turn was lost with the gateway, not failed by the agent: the engine starts it again. An interrupt with no text is one too.
+      const why = res.error || file?.failure
+      gatewayLost = why ? /^Gateway (disconnected|draining|starting|connection\/read failed)/.test(why) : res.exit_code === 130
+    }
   }
   if (schema && !structured) structured = extractJson(text, schema.required ?? [])
   const quota = error && isUsageLimit(`${error}\n${stderr}`) ? { resetAt: resetAt(`${error}\n${stderr}`, events, windows) } : undefined
-  return { ok: !error, text: text.trim(), structured, error, sessionId, usage, model, provider, quota, windows }
+  return { ok: !error, text: text.trim(), structured, error, sessionId, usage, model, provider, quota, windows, gatewayLost: gatewayLost && !quota ? true : undefined }
 }
 
 // A run agent's skills are chosen by role and scope and inlined in its brief (run-skills.js). The user's skill-autoroute
