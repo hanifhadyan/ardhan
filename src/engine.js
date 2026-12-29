@@ -904,6 +904,8 @@ export class Engine {
         this.d.store.update(runId, (r) => { bill(r, r.agents.find((x) => x.id === id), out, rt) })
         await delay(wait, undefined, { signal: args.signal }).catch((e) => { if (e.name !== 'AbortError') throw e }) // a stop ends the wait; `call` then answers cancelled
         prompt = `${args.prompt}\n\n${GATEWAY_NOTE}`
+        // a planning run has no executor: `ardhan stop` only marks its record, so no signal fires
+        if (run.stage !== 'cancelled' && this.d.store.get(runId).stage === 'cancelled') return { ok: false, text: '', error: 'cancelled', stopReason: 'cancelled' }
         out = await call(rt, eff)
       }
       return out

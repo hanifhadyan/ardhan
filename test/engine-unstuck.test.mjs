@@ -1220,6 +1220,15 @@ test('gateway lost: ardhan stop during the wait ends the run as cancelled at onc
   assert.equal(out.usage.input, 100)
 })
 
+test('gateway lost: ardhan stop while a planner waits (no signal, only the record is marked) starts no further planner', async () => {
+  const t = await gatewayRun(async () => gatewayDown())
+  const emit = t.store.emit.bind(t.store)
+  t.store.emit = (e) => { emit(e); if (e.type === 'note' && / was cut off /.test(e.text)) t.store.update(t.id, (x) => { x.stage = 'cancelled' }) }
+  await assert.rejects(t.engine.plan(t.id), /was stopped/)
+  assert.deepEqual(t.roles(), ['planner'])
+  assert.equal(t.store.get(t.id).agents[0].status, 'cancelled')
+})
+
 test('gateway lost: an agent Ardhan stopped, stalled or timed out is not started again by this path', async () => {
   let stopReason
   const t = await gatewayRun(async () => ({ ...gatewayDown(), stopReason }))
