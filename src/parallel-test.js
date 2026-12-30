@@ -1,11 +1,12 @@
 // Running the tester on two independent real-test flows at once: which cases may split, and the private checkout each side works in.
 // Anything unsure stays with one tester in the run's worktree.
-import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_DIRS } from './checks.js'
 import { git } from './proc.js'
 import { head } from './repo.js'
+import { removeTree } from './temp.js'
 
 /** `web` or `android` when a case's surface names exactly that one; null for anything else (CLI, HTTP, iOS, "mobile", a device). */
 function platformOf(surface) {
@@ -17,6 +18,7 @@ function platformOf(surface) {
 }
 
 // what ties a case to the other side: it names it, or it needs state that was there before
+// shortcut: words only; a case that depends on the other side without saying so is not seen. Upgrade when a spec can declare it.
 const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier)\b/i
 const NAMES_OTHER = { web: /\b(?:android|emulator|phone)\b/i, android: /\b(?:web|browser|website)\b/i }
 
@@ -52,14 +54,22 @@ export async function laneCheckouts({ run, source, sha, lanes, worktree, install
   if (existsSync(join(source, '.gitmodules'))) throw new Error('submodules are not copied')
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ardhan-tester-tree-')))
   const trees = []
-  const remove = (path) => { try { rmSync(path, { recursive: true, force: true, maxRetries: 3 }) } catch (e) { note(`tester checkout ${path} left: could not remove (${e?.code ?? 'error'})`) } }
+  // removeTree, not rmSync: a tester can leave a link or junction to anywhere in its checkout
+  const remove = async (path) => {
+    try { await removeTree(path) } catch (e) {
+      if (e?.code === 'ENOENT') return true
+      note(`tester checkout ${path} left: could not remove (${e?.code ?? 'error'})`)
+      return false
+    }
+    return true
+  }
   const dispose = async () => {
     for (const dir of trees) {
-      remove(dir) // first: node's removal never follows a link out of the copy, and git drops the record of a folder that is gone
+      if (!await remove(dir)) continue // git must not delete what is left: the temp prune takes it, then git drops the record
       const r = await worktree(['remove', '--force', dir])
       if (r.code !== 0) note(`tester checkout ${dir} is still registered in the repo: ${firstLine(r)}`)
     }
-    remove(root)
+    await remove(root)
   }
   try {
     for (const lane of lanes) {
