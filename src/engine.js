@@ -9,7 +9,7 @@ import { constants as fsConstants, openSync, fstatSync, readSync, closeSync, mkd
 import { alive, git, gitIdentity, NO_GIT_SELECTORS } from './proc.js'
 import { AGENT_DIRS, DEFAULT_RISKY, detectChecks, homeProjectFile, appMapFile, levelOf, onlyTests, projectConfig, saveMrReviewer, hasTests, roundChecks, finalChecks, installCommand, jsWorkspace, installEnv, homeInstallScripts, skippedScriptHint } from './checks.js'
 import { runChecks, checkItems, isConfigError } from './runner.js'
-import { testGroups, laneCheckouts } from './parallel-test.js'
+import { testGroups, laneCheckouts, porcelainDirty } from './parallel-test.js'
 import { changes, head, fingerprint, depsStamp, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes } from './repo.js'
 import { securityGate, securityHits, pushBlocker } from './security-checks.js'
 import { runAgent, isQuotaError } from './agents.js'
@@ -1781,7 +1781,7 @@ export class Engine {
     const g = (cwd, ...args) => git(this.d.run, cwd, args)
     const dirty = async (cwd) => {
       const st = await g(cwd, 'status', '--porcelain')
-      return st.code !== 0 || st.stdout.split('\n').some((l) => l && !AGENT_DIRS.test(l.slice(3)))
+      return st.code !== 0 || porcelainDirty(st.stdout)
     }
     const start = await head(this.d.run, wt.path)
     try {
@@ -1813,12 +1813,10 @@ export class Engine {
       if (await dirty(lane.tree)) return 'its work could not be committed'
       if ((await g(lane.tree, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() !== lane.branch) return `it left the branch ${lane.branch}`
       if ((await g(lane.tree, 'merge-base', '--is-ancestor', start, 'HEAD')).code !== 0) return `it rewrote history before ${start.slice(0, 10)}`
-      // --no-renames: a rename's source is a deletion, and it counts
-      const diff = await g(lane.tree, 'diff', '--name-only', '--no-renames', '-z', start, 'HEAD')
-      if (diff.code !== 0) return 'its changes cannot be read'
-      const changed = diff.stdout.split('\0').filter(Boolean)
+      // as the task scope check in runUnit: agent tools' folders do not count, a rename counts at both ends
+      const changed = [...Object.keys(await changes(this.d.run, lane.tree, start)), ...await renameSources(this.d.run, lane.tree, start)]
       if (!changed.length) return 'it changed nothing'
-      const outside = changed.filter((p) => !ownsPath(lane.files, p))
+      const outside = [...new Set(changed.filter((p) => !ownsPath(lane.files, p)))]
       return outside.length ? `it changed files it does not own: ${outside.slice(0, 10).join(', ')}` : null
     }
     const problems = []

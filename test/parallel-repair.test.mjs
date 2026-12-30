@@ -242,6 +242,34 @@ test('a lane that answers BLOCKED or fails leaves its findings to one repairer',
   }
 })
 
+test('agent tools\' folders a lane leaves do not count as files it does not own', async () => {
+  const { repair } = together((id, req) => {
+    write(req.cwd, fileOf[id], 'export const v = 2\n')
+    write(req.cwd, `.serena/${id}.md`, 'memo\n')
+    write(req.cwd, `.claude/${id}.json`, '{}\n')
+  })
+  const t = await team(both, repair)
+  assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+  assert.equal(t.repairs.length, 2, notes(t))
+  assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 2\n', 'export const v = 2\n'])
+})
+
+test('a lane that renames its peer\'s file onto one of its own is not merged', async () => {
+  const { repair } = together(async (id, req) => {
+    write(req.cwd, fileOf[id], 'export const v = 2\n')
+    if (id === 'T2') await git(run, req.cwd, ['mv', 'src/a.js', 'src/b2.js'])
+  })
+  const t = await team(both, (id, req, ctx) => {
+    if (id) return repair(id, req, ctx)
+    write(req.cwd, 'src/b.js', 'export const v = 2\n')
+    return { text: 'fixed b' }
+  }, { plan: [['T1', 'src/a.js'], ['T2', 'src/b.js, src/b2.js']] })
+  assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+  assert.match(notes(t), /repair lane T2 not merged: it changed files it does not own: src\/a\.js/)
+  assert.equal(read(t, 'src/a.js'), 'export const v = 2\n')
+  assert.ok(!existsSync(join(t.out.worktree.path, 'src/b2.js')))
+})
+
 test('a merge conflict on one lane leaves the run branch clean and sends that lane to one repairer', async () => {
   const { repair } = together()
   const t = await team(both, (id, req, ctx) => {
