@@ -42,6 +42,9 @@ export function testGroups(cases, toRun) {
 
 const firstLine = (r) => String(r.stderr).trim().split('\n')[0]
 
+/** Does `git status --porcelain` output name a change outside the agent tools' folders? */
+export const porcelainDirty = (stdout) => stdout.split('\n').some((l) => l && !AGENT_DIRS.test(l.slice(3)))
+
 /**
  * A detached checkout of `sha` per lane under the temp folder, so each tester builds and writes in its own tree. Throws with the reason
  * when a copy would not be the revision under test or cannot be made; nothing is left then. → { trees (in lane order), dispose }.
@@ -50,7 +53,7 @@ const firstLine = (r) => String(r.stderr).trim().split('\n')[0]
 export async function laneCheckouts({ run, source, sha, lanes, worktree, install, note }) {
   const status = await git(run, source, ['status', '--porcelain'])
   if (status.code !== 0) throw new Error(`git status failed: ${firstLine(status)}`)
-  if (status.stdout.split('\n').some((l) => l && !AGENT_DIRS.test(l.slice(3)))) throw new Error('the worktree has uncommitted files a copy would not hold')
+  if (porcelainDirty(status.stdout)) throw new Error('the worktree has uncommitted files a copy would not hold')
   if ((await head(run, source)) !== sha) throw new Error('the worktree is not at the revision under test')
   if (existsSync(join(source, '.gitmodules'))) throw new Error('submodules are not copied')
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'ardhan-tester-tree-')))
