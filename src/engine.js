@@ -3044,8 +3044,9 @@ export class Engine {
     // asked before the stage flips: `ardhan follow` exits on the first `ready` it sees; `learn` is undefined for none, which also clears an earlier round's block
     const learn = await this.learnBlock(runId, signal)
     if (signal?.aborted) return this.stop(runId, 'cancelled', 'stopped by you') // a stop that came while learn ran: no READY, no preview
-    // READY is for the commit that was checked (`h`), never for one that arrived since
+    // READY is for the commit that was checked (`h`, else the current one), never for one that arrived since
     const now = await head(this.d.run, wt.path)
+    h ??= now
     if (now !== h) return this.stop(runId, 'head_moved', `the branch moved from ${h.slice(0, 10)} to ${now.slice(0, 10)} after it was checked: resume to check the new commits`)
     // Real-test cases the tester left to the main chat (or a failed one) on this head: no READY. The run waits in `review` with a
     // `mainChat` marker until `ardhan proof-report` brings the head to 0 not-run and 0 fail (settleProof). `ready: { head }` is
