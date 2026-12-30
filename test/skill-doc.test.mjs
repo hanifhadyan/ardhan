@@ -5,7 +5,9 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const read = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8')
+const read = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8').replace(/
+/g, '
+') // an autocrlf checkout
 const skill = read('skills/ardhan/SKILL.md')
 const section = skill.split(/^## Real test after READY\n/m)[1].split(/^## /m)[0]
 const flat = section.replace(/\s+/g, ' ')
