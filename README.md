@@ -74,7 +74,9 @@ In a terminal it is the same without the slash: `ardhan run --repo . "add budget
 5. **Repair** what failed, then review again. After 4 failed tries it stops and tells you why.
 6. **READY**: the chat that started the run checks the proof, then asks you to ship.
 
-Big goals can be split into up to 6 tasks that run in parallel, each in its own worktree.
+Big goals with independent parts can be split into up to 6 tasks that run in parallel, each in its own worktree. Separate
+web and Android real tests run at once, and so do repairs of findings in separately owned tasks
+([how and when](docs/plans/parallel-speed.md)).
 
 ## Watch your runs
 

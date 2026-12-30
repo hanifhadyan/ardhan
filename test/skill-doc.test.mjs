@@ -5,9 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const read = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8').replace(/
-/g, '
-') // an autocrlf checkout
+const read = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8').replace(/\r\n/g, '\n') // an autocrlf checkout
 const skill = read('skills/ardhan/SKILL.md')
 const section = skill.split(/^## Real test after READY\n/m)[1].split(/^## /m)[0]
 const flat = section.replace(/\s+/g, ' ')
@@ -318,6 +316,19 @@ test('Run step 3 and the reference describe the regression test gate', () => {
   assert.match(ref, /one `repro:base` or `repro:head` repair item that climbs the same ladder/)
   assert.match(ref, /there is no item: the step fails with the reason and the review goes on/)
   assert.match(ref, /`Regression test: fails on base <sha10>, passes on head <sha10>`/)
+})
+
+test('README, reference and the plan describe the parallel work and that review and real test stay concurrent', () => {
+  const ref = read('docs/reference.md').replace(/\s+/g, ' ')
+  const plan = read('docs/plans/parallel-speed.md').replace(/\s+/g, ' ')
+  assert.match(read('README.md'), /\]\(docs\/plans\/parallel-speed\.md\)/)
+  assert.match(ref, /\]\(plans\/parallel-speed\.md\)/)
+  assert.match(ref, /\*\*Two testers\.\*\*/)
+  assert.match(ref, /\*\*Two repairers\.\*\*/)
+  for (const n of [1, 2, 3, 4]) assert.match(plan, new RegExp(`### ${n}\\. `), `phase ${n}`)
+  assert.match(plan, /Keep review and real testing concurrent/)
+  assert.match(plan, /ten comparable builds/)
+  for (const measure of ['Elapsed time', 'Repair attempts', 'Failed tester attempts', 'New tokens', 'Missed defects']) assert.ok(plan.includes(`| ${measure} |`), measure)
 })
 
 test('Real test after READY: one short video per UI case (one AC, at most 60 s) in its media, none for API or CLI cases', () => {
