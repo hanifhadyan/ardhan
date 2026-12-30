@@ -11,19 +11,25 @@ const PATHS = /[\w@.-]*[\w@-](?:\/[\w@.-]+)+|[\w@.-]*[\w@-]\.[A-Za-z]{1,5}/g
  * The items as two lanes `[{ id, title, files, done, items }]`, one repairer each, or null: one repairer takes them all.
  * A lane is one or more whole tasks of the spec (`tasks`: tasksOf); `id` is its first task, whose worktree the lane uses.
  * Every item must be a finding whose file, and every path its text names, belong to one and the same task; the tasks
- * found must be at least two, none depending on another.
+ * found must be at least two, none depending on another. A bare file name in the text means every owned file of that
+ * name (one under an owned folder or glob is not found); a path with a folder and an extension that no task owns keeps
+ * one repairer.
  */
 // shortcut: an `ac:`, `test:` or `check:` item names no file, so a round that holds one is repaired by one repairer;
 // split those too once the reviewer or the runner reports the files of each.
 export function repairLanes(items, tasks) {
   const ownersOf = (path) => tasks.filter((t) => ownsPath(t.files, path))
+  const meant = (name) => (name.includes('/') ? ownersOf(name) : tasks.filter((t) => ownsPath(t.files, name) || t.files.some((f) => f.endsWith(`/${name}`))))
   const found = new Map() // task id → its items
   for (const item of items) {
     if (!FINDING.test(item.fp) || !item.file) return null
     const own = ownersOf(item.file.replace(/:\d.*$/, ''))
     if (own.length !== 1) return null
-    const named = (item.text.match(PATHS) ?? []).flatMap((p) => ownersOf(p.replace(/\.+$/, '')))
-    if (named.some((t) => t !== own[0])) return null
+    const unsure = (name) => {
+      const owners = meant(name)
+      return owners.length ? owners.some((t) => t !== own[0]) : /\/[^/]*\.[A-Za-z]{1,5}$/.test(name)
+    }
+    if ((item.text.match(PATHS) ?? []).some((p) => unsure(p.replace(/\.+$/, '')))) return null
     found.set(own[0].id, [...(found.get(own[0].id) ?? []), item])
   }
   const owners = tasks.filter((t) => found.has(t.id))

@@ -33,6 +33,11 @@ const PLAN = tasksOf(spec([['T1', 'src/a.js'], ['T2', 'src/b.js'], ['T3', 'src/c
 const item = (file, extra = '') => ({ fp: `review:${file}:x`, file, text: `[MAJOR] x (${file}:3). wrong ${extra}` })
 const ids = (lanes) => lanes?.map((l) => [l.id, l.items.map((i) => i.file)])
 
+test('words that only look like paths, and the finding\'s own bare name, do not stop a split', () => {
+  const lanes = repairLanes([item('src/b.js', 'read/write in b.js, e.g. this.value'), item('src/c.js')], PLAN)
+  assert.deepEqual(ids(lanes), [['T2', ['src/b.js']], ['T3', ['src/c.js']]])
+})
+
 test('findings of two independent tasks split, one lane each, with that task\'s files only', () => {
   const lanes = repairLanes([item('src/b.js'), item('src/c.js')], PLAN)
   assert.deepEqual(ids(lanes), [['T2', ['src/b.js']], ['T3', ['src/c.js']]])
@@ -52,6 +57,8 @@ test('anything shared, unowned, dependent or unattributed keeps one repairer', (
   no([item('src/a.js'), item('src/c.js')]) // src/a.js is T1's and T4's
   no([item('src/d.js'), item('src/b.js'), { ...item('src/b.js'), file: '' }]) // no file
   no([item('src/b.js', 'and src/c.js.'), item('src/c.js')]) // the text names the peer's file
+  no([item('src/b.js', 'and c.js.'), item('src/c.js')]) // the same, by its bare name
+  no([item('src/b.js', 'and src/glue.js.'), item('src/c.js')]) // the text names a file no task owns
   no([item('src/b.js'), item('src/c.js'), { fp: 'ac:AC1', text: 'AC1 is not met. Reviewer: no' }])
   no([item('src/b.js'), item('src/c.js'), { fp: 'note:1', text: 'The user says: also this' }])
   no([item('src/b.js'), item('src/c.js'), { fp: 'check:unit', text: 'check unit fails' }])
