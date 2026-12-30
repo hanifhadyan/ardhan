@@ -8,12 +8,13 @@ runs serially. No new setting turns any of this on or off.
 ### 1. Real tests on two independent flows
 
 A web flow and an Android flow get a tester each, at the same time (never more than two). Each tester has its own detached
-checkout of the revision under test, port, data folder, database and evidence folder. A side that does not answer is asked
-once more on fresh resources; the other side keeps its proof. The answers merge into one manifest in spec order.
+checkout of the revision under test, port, data folder, database and evidence folder, and may write only its own evidence
+and data folders. A side that does not answer is asked once more in a new checkout on fresh resources; the other side keeps
+its proof. The answers merge into one manifest in spec order.
 
-One tester runs everything when: a case's surface is not clearly web or Android; a flow mixes the two; a case mentions
-shared or earlier state or the other side; the worktree is not committed at the revision under test; it has submodules; or
-a checkout cannot be made.
+One tester runs everything when: a case's surface is not plainly web or Android (a phone or a device name is not); a flow
+mixes the two; a case mentions shared or earlier state, another case or the other side; the worktree is not committed at the
+revision under test; it has submodules; or a clean checkout cannot be made.
 
 Limit: the tie between flows is found by words. A dependency the case text does not name is not seen.
 
@@ -28,13 +29,14 @@ task and puts a shared prerequisite first. Small or coupled goals stay one task.
 Only in a team run's combined verification round, on the plain repair step, with `maxEngineers` above 1. Every open item
 must be a reviewer's finding whose file, and every path its text names, belong to one task; the owning tasks are at least
 two and none depends on another. Each of the two repairers takes one or more whole tasks and works in a task worktree,
-both from the same commit. Scope is checked and the branches are merged one at a time. The checks and the review then
-judge the integrated result.
+both from the same commit. Scope is checked at each lane's commit, and those commits are merged one at a time. The checks and
+the review then judge the integrated result.
 
 One repairer takes: `ac:`, `test:` and `check:` items (they name no file), shared or unsure ownership, the debugger or
 stronger-model rungs, the last round, and partial work of a stopped run. A lane that fails, changes nothing or a file it
-does not own, or conflicts keeps its work on its branch, and its findings go to one repairer. A run worktree that changed
-meanwhile blocks the run (`repair_base_changed`).
+does not own, or conflicts keeps its commits (on `<task branch>-kept-r<round>`), and its findings go to one repairer. A
+stalled, timed-out or failed lane also counts as a failed attempt. A run worktree that changed meanwhile blocks the run
+(`repair_base_changed`), and so does work a lane cannot commit (`repair_unsaved`).
 
 ### 4. When to run the expensive tests
 

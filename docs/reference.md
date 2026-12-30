@@ -135,9 +135,11 @@ flowchart LR
   A review or resolve run, a run with no tester and a run whose cases all passed end in READY as before.
 - <a id="parallel-testers"></a>**Two testers.** When the cases to run form one web side and one Android side that share nothing, each
   side gets its own tester at the same time, in its own detached checkout of the revision under test, with its own port, data
-  folder, database and evidence folder. A side that does not answer is asked once more on fresh resources; the other keeps its
-  proof. One proof comes out, in spec order. A flow that mixes surfaces, a surface that is not clearly web or Android, shared or
-  earlier state in a case's text, uncommitted files, submodules or a checkout that cannot be made: one tester runs everything.
+  folder, database and evidence folder; it may write only its own evidence and data folders. A side that does not answer is
+  asked once more in a new checkout on fresh resources; the other keeps its proof. One proof comes out, in spec order. One
+  tester runs everything when a flow mixes surfaces, a surface is not plainly web or Android (a phone or a device name is
+  not), a case's text names shared or earlier state, another case or the other side, files are uncommitted, there are
+  submodules, or a clean checkout cannot be made. A branch that moves while the testers work is checked and reviewed again.
 - The reviewers and the tester start together also when the review may block the revision. Why, and how to measure it:
   [parallel speed](plans/parallel-speed.md).
 - **Later rounds** re-run only the reviewers that failed or whose area the repair touched: a specialist with open items, UI and UX
@@ -332,9 +334,11 @@ A run whose spec has tasks is built by a team; a run without tasks works as befo
   Findings are repaired there. READY means that round passed.
 - **Two repairers.** In that round, when every open item is a reviewer's finding owned by one task and the owners are at least
   two tasks that do not depend on each other, two repairers work at once, each in a task worktree from the same commit. Their
-  changes are scope-checked, merged one at a time, and the integrated branch is checked and reviewed. Anything shared or unsure
+  commits are scope-checked, merged one at a time, and the integrated branch is checked and reviewed. Anything shared or unsure
   (also `ac:`, `test:` and `check:` items), the debugger and later rungs and the last round use one repairer. A lane that cannot
-  be merged keeps its work on its task branch and its findings go to one repairer.
+  be merged keeps its commits (on `<task branch>-kept-r<round>`) and its findings go to one repairer; a lane whose agent
+  stalls, times out or fails also counts as a failed attempt. Work a lane cannot commit blocks the run (`repair_unsaved`), and
+  cleanup keeps that task worktree until the work is committed or discarded.
 - `ardhan status` shows one line per task (`T2 running · repair 2 · claude-sonnet-5-5`, `T1 merged`).
 
 ## Token savers: RTK, Caveman, Ponytail
