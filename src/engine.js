@@ -629,37 +629,81 @@ function readAppMap(evidence) {
 }
 
 /**
- * Two testers' app maps as one. Each was told to carry the earlier map into its own, so a later map adds, under the same heading,
- * only the lines the map so far does not have there.
- * shortcut: line by line, so a new block under a shared heading can lose a fence line it shares; a map per lane if maps come out garbled.
+ * A map as units under their headings. A unit is a line, or a whole fenced block: never split, and a # line in it is no heading.
+ * `at` names every open heading, so one subheading under two parents is two sections; `level` is the depth of the innermost.
+ */
+function mapUnits(map) {
+  const units = []
+  let path = []
+  let fence = null
+  for (const line of map.split('\n')) {
+    const t = line.trim()
+    if (fence) {
+      units.at(-1).text += `\n${line}`
+      if (t.startsWith(fence) && t === t[0].repeat(t.length)) fence = null
+      continue
+    }
+    fence = /^(`{3,})[^`]*$|^(~{3,})/.exec(t)?.slice(1).find(Boolean) ?? null
+    const level = /^(#{1,6})\s/.exec(t)?.[1].length
+    if (level) {
+      path = path.slice(0, level - 1)
+      path[level - 1] = t
+    }
+    units.push({ at: path.join('\n'), level: path.length, text: line })
+  }
+  return units
+}
+
+/** Where a new section goes: at the end of its nearest parent, but before a heading there that would take it for its child. */
+function placeOf(sections, { at, level }) {
+  if (!level) return 0 // the text before the first heading
+  const path = at.split('\n')
+  let from = 0
+  let to = sections.length
+  for (let n = path.length - 1; n > 0; n--) {
+    const parent = path.slice(0, n).join('\n')
+    const i = path[n - 1] ? sections.findIndex((s) => s.at === parent) : -1
+    if (i < 0) continue
+    from = to = i + 1
+    while (sections[to]?.at.startsWith(`${parent}\n`)) to++
+    break
+  }
+  const i = sections.findIndex((s, j) => j >= from && j < to && s.level && s.level < level)
+  return i < 0 ? to : i
+}
+
+/**
+ * Two testers' app maps as one. Each was told to carry the earlier map into its own, so a later map adds, under the same headings,
+ * only the units the map so far does not have there.
  */
 function joinMaps(maps, earlier = '') {
-  const linesOf = (map) => {
-    const out = new Map() // heading → its trimmed lines
-    let heading = ''
-    for (const line of map.split('\n').map((l) => l.trim())) {
-      if (/^#{1,6}\s/.test(line)) heading = line
-      if (!out.has(heading)) out.set(heading, new Set())
-      out.get(heading).add(line)
+  const held = (units) => {
+    const out = new Map() // section → its trimmed units
+    for (const { at, text } of units) {
+      if (!out.has(at)) out.set(at, new Set())
+      out.get(at).add(text.trim())
     }
     return out
   }
-  // an earlier line one tester left out of a section it kept was dropped as wrong: the other's copy does not bring it back
-  const kept = maps.map(linesOf)
-  const before = linesOf(earlier)
-  const dropped = (heading, line) => line !== '' && before.get(heading)?.has(line) && kept.some((m) => m.has(heading) && !m.get(heading).has(line))
-  const sections = new Map() // heading ('' before the first) → its lines
-  for (const map of maps) {
-    const had = new Map([...sections].map(([heading, lines]) => [heading, new Set(lines.map((l) => l.trim()))]))
-    let heading = ''
-    for (const line of map.split('\n')) {
-      if (/^#{1,6}\s/.test(line)) heading = line.trim()
-      if (had.get(heading)?.has(line.trim()) || dropped(heading, line.trim())) continue
-      if (!sections.has(heading)) sections.set(heading, [])
-      sections.get(heading).push(line)
+  // an earlier unit one tester left out of a section it kept was dropped as wrong: the other's copy does not bring it back
+  const all = maps.map(mapUnits)
+  const kept = all.map(held)
+  const before = held(mapUnits(earlier))
+  const dropped = (at, unit) => unit !== '' && before.get(at)?.has(unit) && kept.some((m) => m.has(at) && !m.get(at).has(unit))
+  const sections = [] // { at, level, units }, in the order they are written
+  for (const units of all) {
+    const had = held(sections.flatMap((s) => s.units))
+    for (const u of units) {
+      if (had.get(u.at)?.has(u.text.trim()) || dropped(u.at, u.text.trim())) continue
+      let section = sections.find((s) => s.at === u.at)
+      if (!section) {
+        section = { at: u.at, level: u.level, units: [] }
+        sections.splice(placeOf(sections, section), 0, section)
+      }
+      section.units.push(u)
     }
   }
-  return [...sections.values()].map((lines) => lines.join('\n').trim()).join('\n\n')
+  return sections.map((s) => s.units.map((u) => u.text).join('\n').trim()).join('\n\n')
 }
 
 /**

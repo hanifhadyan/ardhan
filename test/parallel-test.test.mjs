@@ -176,6 +176,32 @@ test('two app maps that both carry the earlier map are joined without repeats, s
   }
 })
 
+test('joined app maps keep each note under its own parent, and a fenced block stays whole', async () => {
+  const fenced = (...lines) => ['```sh', ...lines, '```'].join('\n')
+  const install = fenced('# install', 'npm ci')
+  const maps = {
+    web: `# App\n## Web\n### Notes\nweb note\n## Run\n${install}`,
+    android: `read first\n## Device\nPixel\n# App\n## Android\n### Notes\nandroid note\n## Run\n${install}\n${fenced('# emulator', 'adb devices')}`,
+  }
+  const t = await setup({
+    tester: (i) => {
+      mkdirSync(i.evidence, { recursive: true })
+      writeFileSync(join(i.evidence, 'app-map.md'), maps[i.lane])
+    },
+  })
+  ready(await t.engine.execute(t.id, {}))
+  assert.equal(readFileSync(appMapFile(t.repo), 'utf8'), [
+    'read first',
+    '## Device\nPixel',
+    '# App',
+    '## Web',
+    '### Notes\nweb note',
+    `## Run\n${install}\n${fenced('# emulator', 'adb devices')}`,
+    '## Android',
+    '### Notes\nandroid note',
+  ].join('\n\n'))
+})
+
 test('only the failed side is asked again, on fresh resources, and the other side keeps its proof', async () => {
   let stale
   const t = await setup({
