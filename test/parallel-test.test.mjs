@@ -271,6 +271,32 @@ test('a usage limit on one side pauses the run; on resume only that side runs an
   assert.equal(out.testerPartial, undefined)
 })
 
+for (const [name, change] of [
+  ['the head moved', async (t, paused) => {
+    put(paused.worktree.path, { 'app.js': 'export const a = 4\n' })
+    await git(run, paused.worktree.path, ['commit', '-q', '-am', 'a human edit'])
+  }],
+  ['a decision note was added', (t) => t.store.update(t.id, (x) => { (x.corrections ??= []).push({ kind: 'note', text: 'The user says: show 2 in bold' }) })],
+]) {
+  test(`one side's answer from before a pause is not reused once ${name}: both sides run again`, async () => {
+    const t = await setup({
+      tester: async (i, n) => {
+        if (i.lane === 'web' || n > 1) return {}
+        for (let k = 0; k < 500 && !t.store.get(t.id).testerPartial; k++) await new Promise((r) => setTimeout(r, 10))
+        return { ok: false, error: 'usage limit reached', provider: 'claude' }
+      },
+    })
+    const paused = await t.engine.execute(t.id, {})
+    assert.equal(paused.stage, 'paused', JSON.stringify(paused.blocked ?? paused.notes))
+    assert.ok(paused.testerPartial.cases['AC1#1'], 'the web answer was saved')
+    await change(t, paused)
+    const out = await t.engine.execute(t.id, {})
+    ready(out)
+    assert.deepEqual([t.of('web').length, t.of('android').length], [2, 2])
+    assert.equal(logged(out, /answered before the run stopped, kept/), false)
+  })
+}
+
 test('a side whose checkout cannot be put back is not asked again: not-run, the other side passes, no READY', async () => {
   const t = await setup({
     tester: async (i) => {
