@@ -337,8 +337,9 @@ A run whose spec has tasks is built by a team; a run without tasks works as befo
   commits are scope-checked, merged one at a time, and the integrated branch is checked and reviewed. Anything shared or unsure
   (also `ac:`, `test:` and `check:` items), the debugger and later rungs and the last round use one repairer. A lane that cannot
   be merged keeps its commits (on `<task branch>-kept-r<round>`) and its findings go to one repairer; a lane whose agent
-  stalls, times out or fails also counts as a failed attempt. Work a lane cannot commit blocks the run (`repair_unsaved`), and
-  cleanup keeps that task worktree until the work is committed or discarded.
+  stalls, times out or fails also counts as a failed attempt. A stopped or interrupted round moves lane commits to the same
+  kept branches (at once, or on resume after a crash), so the task branches stay usable. Work a lane cannot commit blocks the
+  run (`repair_unsaved`), and cleanup keeps that task worktree until the work is committed or discarded.
 - `ardhan status` shows one line per task (`T2 running · repair 2 · claude-sonnet-5-5`, `T1 merged`).
 
 ## Token savers: RTK, Caveman, Ponytail

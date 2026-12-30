@@ -342,7 +342,7 @@ test('one repairer throws: its peer still settles, nothing is merged and both ke
   assert.equal(t.out.ready, null)
   assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 1\n', 'export const v = 1\n'])
   assert.ok(t.out.agents.every((a) => a.status !== 'running'))
-  for (const x of t.out.tasks) assert.equal(await show(t, x.worktree.branch, fileOf[x.id]), 'export const v = 2\n')
+  await setAside(t, 'export const v = 2\n')
 })
 
 test('a merge conflict on one lane leaves the run branch clean and sends that lane to one repairer', async () => {
@@ -450,7 +450,7 @@ test('a commit-msg hook that wants conventional subjects accepts the repair merg
   }))
   assert.equal(t.out.stage, 'ready', notes(t))
   assert.equal(t.repairs.length, 2, notes(t))
-  const merges = (await git(run, t.out.worktree.path, ['log', '--merges', '--grep', '^chore(repair)', '--format=%s|%P', '-E'])).stdout
+  const merges = (await git(run, t.out.worktree.path, ['log', '--merges', '--grep', '^chore(repair)', '--format=%s|%P'])).stdout
   for (const id of ['T1', 'T2']) {
     const lane = await sha(t.repo, t.out.tasks.find((x) => x.id === id).worktree.branch)
     assert.match(merges, new RegExp(`chore\\(repair\\): merge the ${id} repair\\|\\S+ ${lane}`))

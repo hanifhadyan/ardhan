@@ -1957,7 +1957,7 @@ export class Engine {
           const failed = await keep(lane)
           if (failed) { stays(lane, failed); continue }
         }
-        const kept = await setAside(lane)
+        const kept = await this.setAside(runId, { branch: lane.branch, tree: lane.tree }, start, round)
         if (left) held ??= `${w.path} held uncommitted work, now committed on ${kept ?? w.branch}`
         await this.syncDeps(runId, w, tried, signal) // the run's head may have moved a lockfile since the task was built
         if ((await head(this.d.run, w.path)) !== start || await dirty(w.path)) throw new Error(`${w.path} is not clean at the run's head`)
@@ -2270,7 +2270,7 @@ export class Engine {
           parent, cwd: lane.tree, signal,
           prompt: implementerBrief({ goal: unit.goal, spec: unit.spec, images, worktree: lane.tree, round, items: lane.items, minors: openMinors(this.unitState(runId, key)).filter((m) => ownsPath(lane.files, String(m.file))).map(minorText), style, task: lane, approval: run.approval, skills: this.skillsFor(run, 'repairer', { goal: run.goal, paths: lane.files, images: images.length > 0, tree: lane.tree }), lessons: this.lessonsFor(run) }),
         }, lane.id),
-      })
+      }).finally(() => this.releaseLanes(runId)) // a stop or a throw too: its commits must not block a later phase's task branches
       if (split?.blocked) return blocked(...split.blocked)
       if (split?.failed) items = split.left // the failed attempt below keeps only what no lane delivered
       const asked = split?.left ?? items // what the one repairer is given: everything, or what no lane delivered
