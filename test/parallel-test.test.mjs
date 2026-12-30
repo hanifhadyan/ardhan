@@ -158,6 +158,21 @@ test('a web flow and an Android flow run at once, each in its own checkout with 
   assert.match(map, /map of web[\s\S]*map of android/)
 })
 
+test('two app maps that both carry the earlier map are joined without repeats, so both sides\' notes are kept', async () => {
+  const earlier = `# App\n## Start\n${'npm start -- '.repeat(400)}`
+  const t = await setup({
+    tester: (i) => {
+      mkdirSync(i.evidence, { recursive: true })
+      writeFileSync(join(i.evidence, 'app-map.md'), `${earlier}\n## Sign in\nuse the test user\n## ${i.lane}\nnotes of ${i.lane}`)
+    },
+  })
+  ready(await t.engine.execute(t.id, {}))
+  const map = readFileSync(appMapFile(t.repo), 'utf8')
+  for (const once of ['# App', '## Start', 'npm start', '## Sign in\nuse the test user', '## web\nnotes of web', '## android\nnotes of android']) {
+    assert.equal(map.split(once === 'npm start' ? 'npm start -- '.repeat(400).trim() : once).length, 2, once)
+  }
+})
+
 test('only the failed side is asked again, on fresh resources, and the other side keeps its proof', async () => {
   const t = await setup({ tester: (i, n) => (i.lane === 'android' && n === 1 ? { ok: false, error: 'stalled' } : {}) })
   const out = await t.engine.execute(t.id, {})

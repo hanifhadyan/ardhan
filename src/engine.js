@@ -615,15 +615,34 @@ function readAppMap(evidence) {
 }
 
 /**
- * Saves the testers' `app-map.md` files redacted as the repo's app map (outside the repo, atomic): two testers' maps one after the
- * other, or the first one when both do not fit. Nothing happens, and nothing is logged, without a map (readAppMap). A map over the cap
- * keeps the old one; a failed save leaves it too. Both log one line: the map is a help, never a reason to fail the run.
+ * Two testers' app maps as one. Each was told to carry the earlier map into its own, so a later map adds, under the same heading,
+ * only the lines the map so far does not have there.
+ */
+function joinMaps(maps) {
+  const sections = new Map() // heading ('' before the first) → its lines
+  for (const map of maps) {
+    const had = new Map([...sections].map(([heading, lines]) => [heading, new Set(lines.map((l) => l.trim()))]))
+    let heading = ''
+    for (const line of map.split('\n')) {
+      if (/^#{1,6}\s/.test(line)) heading = line.trim()
+      if (had.get(heading)?.has(line.trim())) continue
+      if (!sections.has(heading)) sections.set(heading, [])
+      sections.get(heading).push(line)
+    }
+  }
+  return [...sections.values()].map((lines) => lines.join('\n').trim()).join('\n\n')
+}
+
+/**
+ * Saves the testers' `app-map.md` files redacted as the repo's app map (outside the repo, atomic): two testers' maps joined
+ * (joinMaps), or the first one when both do not fit. Nothing happens, and nothing is logged, without a map (readAppMap). A map over the
+ * cap keeps the old one; a failed save leaves it too. Both log one line: the map is a help, never a reason to fail the run.
  */
 function saveAppMap(evidences, repo, note) {
   try {
     const maps = evidences.map(readAppMap).filter(Boolean)
     if (!maps.length) return
-    let text = maps.join('\n\n')
+    let text = maps.length > 1 ? joinMaps(maps) : maps[0]
     if (maps.length > 1 && text.length > APP_MAP_MAX) {
       note(`app map: the testers' maps do not fit together in ${APP_MAP_MAX} characters; only the first is saved`)
       text = maps[0]
