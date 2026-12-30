@@ -609,6 +609,24 @@ test('implementerBrief: the self-check line is in round 1 and repair briefs only
   }
 })
 
+const teamTasksPart = (p) => p.slice(p.indexOf('Team tasks: '), p.indexOf('Regression test: '))
+
+test('plannerBrief: every goal is judged for independent parts by files and behaviour; a small, coupled or unsure one stays single', () => {
+  const part = teamTasksPart(plannerBrief({ goal: 'g', repo: '/r' }))
+  assert.match(part, /for every goal, first judge which parts are independent, by the files each would change and by the behaviour each changes/)
+  assert.match(part, /parts that still share a file, state or behaviour once their common prerequisite is merged are coupled/)
+  assert.match(part, /ONLY when the goal needs more than one engineer session and has at least two substantial independent parts/)
+  assert.match(part, /For a small or coupled goal, or when unsure, leave the section out entirely: one engineer builds it/)
+  assert.match(part, /Say which you chose and why in one `## Approach` bullet/)
+})
+
+test('plannerBrief: a task groups related criteria with their tests, the shared prerequisite comes first, Depends only when needed', () => {
+  const part = teamTasksPart(plannerBrief({ goal: 'g', repo: '/r' }))
+  assert.match(part, /Related acceptance criteria and their tests go in one task: name their AC ids in its `Done when`/)
+  assert.match(part, /the others depend on it\. Put that prerequisite task first/)
+  assert.match(part, /List a task under `Depends` only when the work needs it: tasks that wait for nothing run at the same time/)
+})
+
 test('plannerBrief: an MR or PR is written !N on GitHub too, never #N, for Base and Branch', () => {
   const p = plannerBrief({ goal: 'g', repo: '/r' })
   assert.ok(p.includes('Write an MR or PR as `!<number>` (on GitHub too: `!27`, never `#27`)'))
