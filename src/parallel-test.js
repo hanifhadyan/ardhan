@@ -19,8 +19,8 @@ function platformOf(surface) {
 
 // what ties a case to the other side: it names it, or it needs state that was there before
 // shortcut: words only; a case that depends on the other side without saying so is not seen. Upgrade when a spec can declare it.
-const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier)\b/i
-const NAMES_OTHER = { web: /\b(?:android|emulator|phone)\b/i, android: /\b(?:web|browser|website)\b/i }
+const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier|above|aforementioned|already)\b/i
+const NAMES_OTHER = { web: /\b(?:android|emulator|phone|mobile)\b/i, android: /\b(?:web|browser|website|site|desktop)\b/i }
 
 /**
  * The cases of `toRun` as two groups two testers may run side by side, `[{ lane: 'web', cases }, { lane: 'android', cases }]`, or

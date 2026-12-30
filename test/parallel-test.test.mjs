@@ -349,6 +349,9 @@ for (const [name, realTest] of [
   ['a case that names the other side', `${WEB}### Android\n- AC1 · Android app · input: open the item made in the web app · expected: it shows\n`],
   ['a case that needs carried state', `${WEB}### Android\n- AC1 · Android app · input: sign in with the same account · expected: it shows\n`],
   ['the same flow name on both', `${WEB}### Web\n- AC1 · Android app · input: x · expected: y\n`],
+  ['a web case that needs what the mobile app made', `### Web\n- AC1 · web browser · input: open the list · expected: the entry added in the mobile app is listed\n${ANDROID}`],
+  ['a case that refers back to one above', `### Web\n- AC1 · web browser · input: open the list · expected: the entry added above is listed\n${ANDROID}`],
+  ['an Android case that needs what the site made', `${WEB}### Android\n- AC1 · Android app · input: open the list · expected: the entry added on the site is listed\n`],
 ]) {
   test(`testGroups: ${name} stays with one tester`, () => assert.equal(split(realTest), null))
 }
