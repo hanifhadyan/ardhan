@@ -133,6 +133,13 @@ flowchart LR
   `<proof>/manifest.json`, which the next round reads; it is refused while an executor or a resume holds the run. A branch with commits after the proof stays waiting
   (`ardhan resume <RUN> --note "…"` checks them), and a later report that reopens a case of a READY run takes READY and its ship preview back.
   A review or resolve run, a run with no tester and a run whose cases all passed end in READY as before.
+- <a id="parallel-testers"></a>**Two testers.** When the cases to run form one web side and one Android side that share nothing, each
+  side gets its own tester at the same time, in its own detached checkout of the revision under test, with its own port, data
+  folder, database and evidence folder. A side that does not answer is asked once more on fresh resources; the other keeps its
+  proof. One proof comes out, in spec order. A flow that mixes surfaces, a surface that is not clearly web or Android, shared or
+  earlier state in a case's text, uncommitted files, submodules or a checkout that cannot be made: one tester runs everything.
+- The reviewers and the tester start together also when the review may block the revision. Why, and how to measure it:
+  [parallel speed](plans/parallel-speed.md).
 - **Later rounds** re-run only the reviewers that failed or whose area the repair touched: a specialist with open items, UI and UX
   when the repair touches a UI file, security when the repair diff is risky. A file a specialist already read with the same content
   (a check's uncommitted edit, committed with the repair) does not count as touched; a link or a file over 16 MB never counts as read. A passed specialist the repair left alone is skipped
@@ -303,7 +310,8 @@ For a goal that needs more than one engineer session, the planner may add a `## 
 tasks, each `### T<n>: <title>` with `- Files:` (what it owns), optional `- Depends:` and one or more `- Done when:`
 lines. Ardhan rejects a spec whose tasks have a dependency cycle, a missing dependency or two tasks that own the same
 path without one depending on the other. `src/team.js` also has the scheduler (`nextTasks`, `teamStatus`) that says which
-tasks may start.
+tasks may start. The planner splits only independent parts (judged by the files and behaviour each changes), keeps related
+criteria and their tests in one task and puts a shared prerequisite first; a small or coupled goal gets no tasks.
 
 ## Team mode
 
@@ -322,6 +330,11 @@ A run whose spec has tasks is built by a team; a run without tasks works as befo
 - **Final review.** Once every task is merged the whole branch gets one verification round on the run's worktree:
   whole-suite checks, the reviewers of the whole branch (the senior `reviewer` against the full spec, plus the security, UI and UX reviewers their gates select), and the GPT cross-check when the rules ask for it.
   Findings are repaired there. READY means that round passed.
+- **Two repairers.** In that round, when every open item is a reviewer's finding owned by one task and the owners are at least
+  two tasks that do not depend on each other, two repairers work at once, each in a task worktree from the same commit. Their
+  changes are scope-checked, merged one at a time, and the integrated branch is checked and reviewed. Anything shared or unsure
+  (also `ac:`, `test:` and `check:` items), the debugger and later rungs and the last round use one repairer. A lane that cannot
+  be merged keeps its work on its task branch and its findings go to one repairer.
 - `ardhan status` shows one line per task (`T2 running · repair 2 · claude-sonnet-5-5`, `T1 merged`).
 
 ## Token savers: RTK, Caveman, Ponytail
@@ -904,6 +917,7 @@ python3 -m unittest discover -s hosts/hermes -p test_dashboard.py    # Hermes da
 | `src/briefs.js`, `src/run-skills.js`, `src/style.js` | agent prompts, the bundled skills they carry, RTK / Caveman / Ponytail |
 | `src/checks.js`, `src/runner.js`, `src/repo.js` | change detection, checks with the base-commit baseline, git |
 | `src/team.js` | the spec's `## Tasks`: validation and scheduler |
+| `src/parallel-test.js`, `src/parallel-repair.js` | which real-test flows and repair findings may run side by side |
 | `src/store.js`, `src/lock.js` | run records and the per-run lock |
 | `src/forge.js` | GitLab / GitHub calls and the MR description |
 | `src/tracker.js`, `src/tracker-orca.js`, `src/ticket.js` | tickets: GitLab and GitHub, Trello / Jira / Plane through the Orca browser, the ticket goal |
