@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
 import { Engine } from '../src/engine.js'
 import { Store, newRun, parseCriteria } from '../src/store.js'
+import { timelineOf } from '../src/timeline.js'
 import { resolveRoles } from '../src/models.js'
 import { tasksOf } from '../src/team.js'
 import { repairLanes } from '../src/parallel-repair.js'
@@ -131,8 +132,10 @@ const both = ['src/a.js', 'src/b.js']
 test('two owned findings: two repairers at once from one head, merged, then checked and reviewed together', async () => {
   const { seen, repair } = together()
   const starts = []
+  let current
   const t = await team(both, async (id, req, ctx) => {
     starts.push((await git(run, req.cwd, ['rev-parse', 'HEAD'])).stdout.trim())
+    current = ctx.get().steps.filter((s) => s.state === 'running' && !s.task).map((s) => s.key)
     return repair(id, req, ctx)
   })
   assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
@@ -149,6 +152,10 @@ test('two owned findings: two repairers at once from one head, merged, then chec
   assert.equal(t.out.verified.head, t.out.ready.head)
   const agents = t.out.agents.filter((a) => a.role === 'repairer')
   assert.deepEqual(agents.map((a) => [a.task, a.status]).sort(), [['T1', 'done'], ['T2', 'done']])
+  // the views read only steps with no task: the round still shows its repair, while it runs and after
+  assert.deepEqual(current, ['repair'])
+  const second = timelineOf(t.out).find((c) => c.title.startsWith('Round 2'))
+  assert.deepEqual(second.events.filter((e) => e.label === 'Repair').map((e) => e.state), ['pass'])
 })
 
 test('a usage limit on one lane pauses the run; the peer\'s fix is merged and nothing is verified beyond the checked head', async () => {

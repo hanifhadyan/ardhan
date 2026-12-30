@@ -1801,7 +1801,14 @@ export class Engine {
     }
     this.stage(runId, 'repair', { round }) // an install may have moved the stage
     note(`repair round ${round}: ${lanes.length} repairers at once (${lanes.map((l) => l.id).join(', ')})`)
-    const settled = await Promise.allSettled(lanes.map((lane) => this.step(runId, 'repair', `Repair round ${round}`, () => ask(lane), round, lane.id)))
+    let settled
+    // a step with no task beside the lanes' own: the timeline and the time left read only those
+    await this.step(runId, 'repair', `Repair round ${round}`, async () => {
+      settled = await Promise.allSettled(lanes.map((lane) => this.step(runId, 'repair', `Repair round ${round}`, () => ask(lane), round, lane.id)))
+      const bad = settled.find((s) => s.status === 'rejected' || !s.value.ok)
+      return bad ? { ok: false, error: bad.status === 'rejected' ? String(bad.reason?.message ?? bad.reason) : bad.value.error } : { ok: true }
+    }, round)
+
     // Every lane's leftovers go to its task branch before anything can return: a failed, BLOCKED, thrown or stopped lane
     // merges nothing, and ship force-removes the task trees.
     const save = async (lane) => {
