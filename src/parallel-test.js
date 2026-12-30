@@ -8,19 +8,23 @@ import { git } from './proc.js'
 import { head } from './repo.js'
 import { removeTree } from './temp.js'
 
-/** `web` or `android` when a case's surface names exactly that one; null for anything else (CLI, HTTP, iOS, "mobile", a device). */
-function platformOf(surface) {
-  if (/\b(?:ios|iphone|ipad)\b/i.test(surface)) return null
-  const android = /\bandroid\b/i.test(surface)
-  if (android === /\b(?:web|browser)\b/i.test(surface)) return null
-  if (android) return 'android'
-  // a web case on a physical phone may use the very device the Android lane drives
-  return /\b(?:emulator|device|native)\b|\b(?:real|physical)\b.*\bphone\b/i.test(surface) ? null : 'web'
+// The words a surface may hold to be plainly one platform. Anything else (a phone, a device or its name, "mobile", shared state)
+// is unsure: a web case on a phone may use the very device the Android lane drives.
+const PLAIN = {
+  web: /^(?:web|browser|desktop|chrome|chromium|firefox|safari|edge|headless|site|website|ui|page|app|screen|window|viewport|a|an|the|in|on|at|\d+(?:x\d+)?)$/,
+  android: /^(?:android|emulator|ui|app|screen|viewport|a|an|the|in|on|at|\d+(?:x\d+)?)$/,
 }
 
-// what ties a case to the other side: it names it, or it needs state that was there before
+/** `web` or `android` when every word of a case's surface is plainly of that platform; null for anything else (CLI, HTTP, iOS). */
+export function platformOf(surface) {
+  const words = String(surface).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  const lane = words.includes('android') ? 'android' : words.includes('web') || words.includes('browser') ? 'web' : null
+  return lane && words.every((w) => PLAIN[lane].test(w)) ? lane : null
+}
+
+// what ties a case to the other side: it names it, it names another case, or it needs state that was there before
 // shortcut: words only; a case that depends on the other side without saying so is not seen. Upgrade when a spec can declare it.
-const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier|above|aforementioned|already)\b/i
+const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier|above|aforementioned|already|depends? on|AC ?-?\d+|(?:case|scenario|flow|step) ?#?\d+|the other (?:case|flow|test|side))\b/i
 const NAMES_OTHER = { web: /\b(?:android|emulator|phone|mobile)\b/i, android: /\b(?:web|browser|website|site|desktop)\b/i }
 
 /**
@@ -36,7 +40,12 @@ export function testGroups(cases, toRun) {
   }
   const groups = ['web', 'android'].map((lane) => ({ lane, cases: toRun.filter((c) => flows.get(c.flow) === lane) }))
   if (groups.some((g) => !g.cases.length) || groups[0].cases.length + groups[1].cases.length !== toRun.length) return null
-  const tied = groups.some((g) => g.cases.some((c) => { const text = `${c.flow} ${c.input} ${c.expected}`; return CARRIED.test(text) || NAMES_OTHER[g.lane].test(text) }))
+  const tied = groups.some((g, i) => g.cases.some((c) => {
+    const text = `${c.flow} ${c.input} ${c.expected.replace(/\(also proves [^)]*\)$/, '')}` // the suffix names a criterion, not a case
+    // a flow of the other side named as one ("the Checkout flow")
+    const names = groups[1 - i].cases.some((o) => new RegExp(`\\b${o.flow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} (?:flow|case|scenario)\\b`, 'i').test(text))
+    return names || CARRIED.test(text) || NAMES_OTHER[g.lane].test(text)
+  }))
   return tied ? null : groups
 }
 
@@ -82,6 +91,11 @@ export async function laneCheckouts({ run, source, sha, lanes, worktree, install
       if (r.code !== 0) throw new Error(`git worktree add failed: ${firstLine(r)}`)
       trees.push(dir)
       await install(dir)
+      // a checkout hook or the install can change what is tested: the tester takes the tree as it finds it
+      const now = await git(run, dir, ['status', '--porcelain'])
+      if (now.code !== 0 || porcelainDirty(now.stdout) || (await head(run, dir)) !== sha) {
+        throw new Error(`preparing the ${lane} checkout changed it from the revision under test`)
+      }
     }
   } catch (e) {
     await dispose()

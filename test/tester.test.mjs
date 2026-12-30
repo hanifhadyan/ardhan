@@ -1377,6 +1377,16 @@ test('identity: AC1#1 reported twice: the repeat fills no other place, by input 
   assert.equal(out.notes.filter((n) => /the tester reported 1 extra case /.test(n.text)).length, 1)
 })
 
+test('identity: an asked case reported as a pass and again as a fail refuses the manifest, never hides the fail', async () => {
+  const t = await setup({ manifest: (i, flows) => {
+    const [one, two] = Object.values(flows)[0]
+    return flowsOf(flows, [one, two, { ...one, status: 'fail' }])
+  } })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  refusedWith(t, /reports AC1#1 more than once/)
+})
+
 test('identity: a case numbered AC1#9 (nobody asked) fills no place; its media still has to be in the evidence folder', async () => {
   const t = await setup({ manifest: (i, flows) => {
     const [one] = Object.values(flows)[0]

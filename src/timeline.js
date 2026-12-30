@@ -139,7 +139,7 @@ function buildOf(r, roots) {
       said: last.state === 'failed' ? `Did not finish: ${quote(last.detail || 'no reason recorded', roots, 200)}` : last.state === 'done' ? 'Wrote the change and its tests.' : 'Writing the change and its tests.' })
   }
   for (const t of r.tasks ?? []) {
-    const own = steps.filter((s) => s.task === t.id)
+    const own = steps.filter((s) => s.task === t.id && !s.integration) // a repair of the whole branch belongs to its round, not to the build
     const { tries, last } = built(own)
     const state = t.state === 'merged' || t.state === 'done' ? 'pass' : t.state === 'blocked' ? 'fail' : t.state === 'running' ? 'running' : 'waiting'
     const repairs = Math.max(0, (t.round ?? 1) - 1)

@@ -66,6 +66,18 @@ test('anything shared, unowned, dependent or unattributed keeps one repairer', (
   assert.equal(repairLanes([item('src/a.js'), item('src/b.js')], chain), null)
 })
 
+test('under folder ownership a bare name of the peer\'s file, or of one nobody has made, keeps one repairer', () => {
+  for (const [a, b] of [['src/a/', 'src/b/'], ['src/a/**', 'src/b/**'], ['src/a', 'src/b']]) {
+    const plan = tasksOf(spec([['T1', a], ['T2', b]]))
+    const known = ['src/a/a.js', 'src/b/b.js', 'package.json']
+    const split = (one, two) => repairLanes([item('src/a/a.js', one), item('src/b/b.js', two)], plan, known)
+    assert.equal(split('also change b.js', 'see a.js'), null, a)
+    assert.equal(split('also add helper.js', ''), null, a)
+    assert.equal(split('bump package.json', ''), null, a)
+    assert.deepEqual(ids(split('a.js, e.g. this.value', 'b.js')), [['T1', ['src/a/a.js']], ['T2', ['src/b/b.js']]], a)
+  }
+})
+
 // ---------------------------------------------------------------- the engine
 
 const finding = (file) => ({ severity: 'MAJOR', title: `${file} is wrong`, file, line: 1, detail: 'the value is wrong', fix: 'export 2' })
@@ -178,7 +190,7 @@ test('a usage limit on one lane pauses the run; the peer\'s fix is merged and no
   assert.notEqual(t.out.verified.head, (await git(run, t.out.worktree.path, ['rev-parse', 'HEAD'])).stdout.trim())
 })
 
-test('lanes stopped after they committed: a resume keeps that work and merges it', async () => {
+test('lanes stopped after they committed: a resume sets that work aside and a no-op answer never merges it', async () => {
   const { repair } = together(async (id, req, ctx) => {
     write(req.cwd, fileOf[id], 'export const v = 2\n')
     await git(run, req.cwd, ['commit', '-q', '-a', '-m', 'fix'])
@@ -186,13 +198,24 @@ test('lanes stopped after they committed: a resume keeps that work and merges it
     return { stopReason: 'cancelled', error: 'stopped' }
   })
   let resumed = false
-  const t = await team(both, (id, req, ctx) => (resumed ? { text: 'already fixed' } : repair(id, req, ctx)))
+  const starts = []
+  const t = await team(both, async (id, req, ctx) => {
+    if (!resumed) return repair(id, req, ctx)
+    starts.push((await git(run, req.cwd, ['rev-parse', 'HEAD'])).stdout.trim())
+    if (id) return { text: 'already fixed' }
+    for (const f of both) write(req.cwd, f, 'export const v = 3\n')
+    return { text: 'fixed' }
+  })
   assert.equal(t.out.stage, 'cancelled')
+  const before = (await git(run, t.out.worktree.path, ['rev-parse', 'HEAD'])).stdout.trim()
   resumed = true
   t.engine.d.store.update(t.id, (x) => { x.outcome = null; delete x.blocked })
   t.out = await t.engine.execute(t.id, {})
   assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
-  assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 2\n', 'export const v = 2\n'])
+  assert.deepEqual(starts.slice(0, 2), [before, before]) // both lanes start from the run's head
+  assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 3\n', 'export const v = 3\n'])
+  assert.match(notes(t), /repair lane T1 not merged: it changed nothing/)
+  for (const x of t.out.tasks) assert.equal(await show(t, `${x.worktree.branch}-kept-r2`, fileOf[x.id]), 'export const v = 2\n')
 })
 
 for (const [name, found, options] of [
@@ -216,7 +239,7 @@ test('task worktrees with uncommitted work (a killed engine): nothing is dispatc
   assert.deepEqual(t.repairs.map((r) => [r.id, r.cwd]), [[null, t.out.worktree.path]])
   assert.match(notes(t), /one repairer, no separate worktrees \(.*had uncommitted work, now committed there\)/)
   // ship force-removes the task trees: every branch has to hold what was found, not only the first lane's
-  for (const x of t.out.tasks) assert.equal(await show(t, x.worktree.branch, fileOf[x.id]), 'half done\n')
+  for (const x of t.out.tasks) assert.equal(await show(t, `${x.worktree.branch}-kept-r2`, fileOf[x.id]), 'half done\n')
   assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 2\n', 'export const v = 2\n'])
 })
 
@@ -239,8 +262,10 @@ test('a lane that edits its peer\'s file is not merged; its findings go to one r
   assert.match(notes(t), /repair lane T2 not merged: it changed files it does not own: src\/a\.js/)
   // the refused work is kept on its task branch and is in no commit of the run branch
   const t2 = t.out.tasks[1].worktree
-  assert.equal((await git(run, t2.path, ['show', 'HEAD:src/a.js'])).stdout, 'export const v = 666\n')
-  assert.ok((await revs(t.repo, `${t.out.worktree.branch}..${t2.branch}`)).length > 0)
+  assert.equal(await show(t, `${t2.branch}-kept-r2`, 'src/a.js'), 'export const v = 666\n')
+  assert.ok((await revs(t.repo, `${t.out.worktree.branch}..${t2.branch}-kept-r2`)).length > 0)
+  // the task branch holds nothing the run lacks, so a later phase can use it again
+  assert.deepEqual(await revs(t.repo, `${t.out.worktree.branch}..${t2.branch}`), [])
 })
 
 test('a lane that answers BLOCKED or fails leaves its findings to one repairer', async () => {
@@ -261,7 +286,7 @@ test('a lane that answers BLOCKED or fails leaves its findings to one repairer',
     assert.match(notes(t), /repair lane T2 not merged/)
     assert.ok(t.out.agents.every((a) => a.status !== 'running'))
     // ship force-removes the task trees: the branch has to hold the refused work
-    assert.equal(await show(t, t.out.tasks[1].worktree.branch, 'src/b.js'), 'export const v = 9\n')
+    assert.equal(await show(t, `${t.out.tasks[1].worktree.branch}-kept-r2`, 'src/b.js'), 'export const v = 9\n')
   }
 })
 
@@ -329,9 +354,9 @@ test('a merge conflict on one lane leaves the run branch clean and sends that la
   }, { before: (ctx) => {
     const real = ctx.engine.mergeTask.bind(ctx.engine)
     let repairing = false
-    ctx.engine.mergeTask = (runId, id) => {
+    ctx.engine.mergeTask = (runId, id, at) => {
       repairing = ctx.repairs.length > 0
-      return repairing && id === 'T2' ? { merged: false, conflicts: ['src/b.js'] } : real(runId, id)
+      return repairing && id === 'T2' ? { merged: false, conflicts: ['src/b.js'] } : real(runId, id, at)
     }
   } })
   assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
@@ -365,4 +390,160 @@ test('a stop while the repairers work: cancelled, nothing merged, no agent left 
   assert.ok(t.out.agents.every((a) => a.status !== 'running'))
   assert.equal(read(t, 'src/a.js'), 'export const v = 1\n')
   for (const x of t.out.tasks) assert.equal(await show(t, x.worktree.branch, fileOf[x.id]), 'export const v = 2\n')
+})
+
+const sha = async (dir, ref = 'HEAD') => (await git(run, dir, ['rev-parse', ref])).stdout.trim()
+const commit = async (dir, file, text) => { write(dir, file, text); await git(run, dir, ['add', '-A']); await git(run, dir, ['commit', '-q', '-m', 'x']) }
+/** Runs `before(ctx)` once, when the parallel round is about to start. */
+const atRepair = (fn) => ({ before: (ctx) => {
+  const real = ctx.engine.parallelRepair.bind(ctx.engine)
+  ctx.engine.parallelRepair = async (runId, args) => { await fn(ctx); return real(runId, args) }
+} })
+const fixBoth = (id, req) => { for (const f of both) write(req.cwd, f, 'export const v = 2\n'); return { text: 'fixed' } }
+
+test('a lane whose commit a hook rejects: nothing is merged, the run blocks and cleanup keeps the edits until they are committed or discarded', async () => {
+  const { repair } = together()
+  const t = await team(both, repair, atRepair((ctx) => {
+    const hook = join(ctx.repo, '.git', 'hooks', 'pre-commit')
+    writeFileSync(hook, '#!/bin/sh\ngit symbolic-ref --short HEAD | grep -q -- -t2 && exit 1\nexit 0\n', { mode: 0o755 })
+  }))
+  assert.equal(t.out.stage, 'blocked', notes(t))
+  assert.equal(t.out.blocked.reason, 'repair_unsaved')
+  assert.ok(BLOCKED.repair_unsaved)
+  assert.equal(t.out.ready, null)
+  assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 1\n', 'export const v = 1\n'])
+  const tree = t.out.tasks[1].worktree.path
+  assert.equal(await t.engine.dropTaskWorktrees(t.id), false)
+  assert.equal(readFileSync(join(tree, 'src/b.js'), 'utf8'), 'export const v = 2\n')
+  assert.equal(existsSync(t.out.tasks[0].worktree.path), false) // the saved lane's tree goes
+  await git(run, tree, ['checkout', '--', '.']) // discarded
+  assert.equal(await t.engine.dropTaskWorktrees(t.id), true)
+  assert.equal(existsSync(tree), false)
+})
+
+test('a task branch ahead of the run: its commits are set aside and both lanes start at the run\'s head', async () => {
+  const { repair } = together()
+  const starts = []
+  const t = await team(both, async (id, req, ctx) => {
+    starts.push([await sha(req.cwd), await sha(ctx.get().worktree.path)])
+    return repair(id, req, ctx)
+  }, atRepair((ctx) => commit(ctx.get().tasks[0].worktree.path, 'src/a.js', 'export const v = 77\n')))
+  assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+  assert.equal(starts.length, 2)
+  for (const [lane, runHead] of starts) assert.equal(lane, runHead)
+  assert.equal(await show(t, `${t.out.tasks[0].worktree.branch}-kept-r2`, 'src/a.js'), 'export const v = 77\n')
+  assert.equal(read(t, 'src/a.js'), 'export const v = 2\n')
+})
+
+test('a task worktree on another branch: that branch is not moved, nothing runs there, one repairer', async () => {
+  let was
+  const t = await team(both, fixBoth, atRepair(async (ctx) => {
+    const tree = ctx.get().tasks[1].worktree.path
+    await git(run, tree, ['checkout', '-q', '-b', 'mine'])
+    was = await sha(tree)
+  }))
+  assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+  assert.deepEqual(t.repairs.map((r) => [r.id, r.cwd]), [[null, t.out.worktree.path]])
+  assert.equal(await sha(t.repo, 'mine'), was)
+  assert.match(notes(t), /is not on its task branch/)
+})
+
+test('a commit added to a lane after its scope check is not merged', async () => {
+  const { repair } = together()
+  const t = await team(both, repair, { before: (ctx) => {
+    const real = ctx.engine.mergeTask.bind(ctx.engine)
+    ctx.engine.mergeTask = async (runId, id, at) => {
+      if (at && id === 'T1') await commit(ctx.get().tasks[1].worktree.path, 'app.js', 'export const app = 666\n')
+      return real(runId, id, at)
+    }
+  } })
+  assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+  assert.deepEqual([read(t, 'src/b.js'), read(t, 'app.js')], ['export const v = 2\n', 'export const app = 1\n'])
+})
+
+test('a commit on the run branch between two merges: the second is not merged, the run blocks', async () => {
+  const { repair } = together()
+  const t = await team(both, repair, { before: (ctx) => {
+    const real = ctx.engine.mergeTask.bind(ctx.engine)
+    ctx.engine.mergeTask = async (runId, id, at) => {
+      if (at && id === 'T2') await commit(ctx.get().worktree.path, 'stray.js', 'export const s = 1\n')
+      return real(runId, id, at)
+    }
+  } })
+  assert.equal(t.out.stage, 'blocked', notes(t))
+  assert.equal(t.out.blocked.reason, 'repair_base_changed')
+  assert.match(t.out.blocked.detail, /only T1 was merged/)
+  assert.equal(read(t, 'src/b.js'), 'export const v = 1\n')
+})
+
+for (const stopReason of ['stalled', 'timeout']) {
+  test(`a ${stopReason} lane is a failed attempt: the peer's fix stays, the next round has one repairer`, async () => {
+    const { repair } = together((id, req) => {
+      if (id === 'T2') return { stopReason, error: `repairer ${stopReason}` }
+      write(req.cwd, 'src/a.js', 'export const v = 2\n')
+    })
+    const t = await team(both, (id, req, ctx) => (id ? repair(id, req, ctx) : fixBoth(id, req)))
+    assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+    const second = t.out.history.find((h) => h.round === 2)
+    assert.deepEqual(second.items, [`agent:${stopReason}`])
+    assert.equal(second[stopReason], true)
+    assert.equal(t.repairs.length, 3)
+    assert.match(t.repairs[2].prompt, /src\/b\.js is wrong/)
+    assert.doesNotMatch(t.repairs[2].prompt, /src\/a\.js is wrong/)
+  })
+
+  test(`repairers that are always ${stopReason} stop at the configured limit, with no extra attempt`, async () => {
+    const t = await team(both, async () => ({ stopReason, error: `repairer ${stopReason}` }), { extra: { maxRounds: 3 } })
+    assert.equal(t.out.stage, 'blocked', notes(t))
+    assert.equal(t.out.blocked.reason, 'agent_stalled')
+    // round 2: the two lanes; rounds 3 and 4: one repairer each
+    assert.deepEqual(t.repairs.map((r) => r.id && 'lane'), ['lane', 'lane', null, null])
+  })
+}
+
+/** Both lanes change their file but the review still finds the same, so the next rung is the debugger's. */
+const stillWrong = async (debug, repairer) => {
+  const { repair } = together((id, req) => write(req.cwd, fileOf[id], 'export const v = 2\n'))
+  return team(both, (id, req, ctx) => (id && ctx.repairs.length <= 2 ? repair(id, req, ctx) : repairer(id, req, ctx)), { before: (ctx) => {
+    const real = ctx.engine.agent.bind(ctx.engine)
+    ctx.engine.agent = async (runId, role, route, args, task) => {
+      if (role === 'debugger') return debug()
+      if (role === 'reviewer' && !task && ctx.reviews === 1) { ctx.reviews = 2; return { ok: true, ...verdict(both) } }
+      return real(runId, role, route, args, task)
+    }
+  } })
+}
+
+test('the debugger rung stays with one repairer when the debugger fails', async () => {
+  const t = await stillWrong(() => ({ ok: false, error: 'no answer' }), fixBoth)
+  assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+  assert.deepEqual(t.repairs.map((r) => r.id && 'lane'), ['lane', 'lane', null])
+})
+
+test('the debugger rung stays with one repairer after a resume', async () => {
+  let limited = true
+  const t = await stillWrong(() => ({ ok: true, text: 'look here' }), (id, req) => {
+    if (limited) { limited = false; return { stopReason: 'error', error: 'usage limit reached' } }
+    return fixBoth(id, req)
+  })
+  assert.equal(t.out.stage, 'paused', JSON.stringify(t.out.blocked))
+  t.out = await t.engine.execute(t.id, {})
+  assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+  assert.deepEqual(t.repairs.map((r) => r.id && 'lane'), ['lane', 'lane', null, null])
+})
+
+test('a real conflict in a repair merge is aborted: index, MERGE_HEAD and both branches stay as they were', async () => {
+  const t = await team([], fixBoth)
+  const wt = t.out.worktree.path
+  const task = t.out.tasks[0].worktree
+  await git(run, task.path, ['reset', '-q', '--hard', await sha(wt)])
+  await commit(task.path, 'src/a.js', 'export const v = "lane"\n')
+  await commit(wt, 'src/a.js', 'export const v = "run"\n')
+  const [into, lane] = [await sha(wt), await sha(task.path)]
+  const m = await t.engine.mergeTask(t.id, 'T1', { sha: lane, into })
+  assert.deepEqual(m, { merged: false, conflicts: ['src/a.js'] })
+  assert.equal(await sha(wt), into)
+  assert.equal((await git(run, wt, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code, 1)
+  assert.equal((await git(run, wt, ['status', '--porcelain'])).stdout, '')
+  assert.equal(await sha(task.path), lane)
 })

@@ -9,7 +9,7 @@ import { constants as fsConstants, openSync, fstatSync, readSync, closeSync, mkd
 import { alive, git, gitIdentity, NO_GIT_SELECTORS } from './proc.js'
 import { AGENT_DIRS, DEFAULT_RISKY, detectChecks, homeProjectFile, appMapFile, levelOf, onlyTests, projectConfig, saveMrReviewer, hasTests, roundChecks, finalChecks, installCommand, jsWorkspace, installEnv, homeInstallScripts, skippedScriptHint } from './checks.js'
 import { runChecks, checkItems, isConfigError } from './runner.js'
-import { testGroups, laneCheckouts, porcelainDirty } from './parallel-test.js'
+import { testGroups, laneCheckouts, platformOf, porcelainDirty } from './parallel-test.js'
 import { changes, head, fingerprint, depsStamp, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes } from './repo.js'
 import { securityGate, securityHits, pushBlocker } from './security-checks.js'
 import { runAgent, isQuotaError } from './agents.js'
@@ -282,7 +282,9 @@ function carryMinors(earlier, found, repaired, tree) {
 
 // ---------------------------------------------------------------- the tester's lane (the spec's `## Real test` cases)
 
-const UI_SURFACE = /\b(?:ui|browser|screen|page|mobile)\b/i // a case on a surface that shows the change in a window
+const UI_SURFACE = /\b(?:ui|browser|screen|page|mobile|android|emulator|ios|iphone|ipad|website|web ?app)\b/i
+/** A case on a surface that shows the change in a window; every surface the splitter gives its own tester is one. */
+const windowed = (surface) => UI_SURFACE.test(surface) || platformOf(surface) !== null
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|specs?|e2e)\/|[._-](?:test|spec)\.[a-z0-9]+$|(?:^|\/)test_[^/]*$/i
 const IMAGE_MEDIA = /\.(?:png|jpe?g|gif|webp)$/i
 
@@ -299,7 +301,7 @@ function testerRerun(entry, s, linked) {
   // `levelOf` calls every .mdx documentation; one under app/, pages/, components/ or screens/ is a page the browser renders
   const pages = (s.paths ?? []).filter((p) => /\.mdx$/i.test(p) && isUiPath(p))
   const code = [...(s.repair?.code ?? []), ...pages].filter((p) => !TEST_PATH.test(p))
-  return linked && (UI_SURFACE.test(entry.surface ?? '') ? code.length > 0 : code.some((p) => !isUiPath(p)))
+  return linked && (windowed(entry.surface ?? '') ? code.length > 0 : code.some((p) => !isUiPath(p)))
 }
 
 /**
@@ -376,10 +378,11 @@ const mediaSlots = (manifest) => (Array.isArray(manifest?.flows) ? manifest.flow
  * gets the asked AC id as its criterion (the later rounds find it again by it); an asked case nobody matched becomes `not-run`; an
  * extra one is dropped (counted). Media of any reported case, an extra one too, outside its own evidence folder throws, and so does a
  * manifest in which nothing matched (no answer). A `pass` needs evidence: an image for a window surface, any file or a non-blank
- * `actual` text otherwise; one without becomes `not-run`.
+ * `actual` text otherwise; one without becomes `not-run`. A second result for an asked case never hides the first one: beside a peer
+ * (`lane`) any repeat throws, for a single tester a repeat that says `fail` where the kept one does not.
  * → { got: Map case key → manifest case, dropped: number of extras }.
  */
-function matchCases(manifest, asked, evidence, proof) {
+function matchCases(manifest, asked, evidence, proof, { lane } = {}) {
   if (!Array.isArray(manifest?.flows)) throw new Error('its manifest must be {"flows": [...]}')
   // a flow or a case that is no object cannot name a case: it is an extra one
   const objects = manifest.flows.flatMap((f) => (Array.isArray(f?.cases) ? f.cases : []))
@@ -406,6 +409,16 @@ function matchCases(manifest, asked, evidence, proof) {
     want.filter((w) => !paired.has(w.key)).forEach((w, i) => { if (left[i]) paired.set(w.key, left[i]) })
   }
   if (!paired.size) throw new Error('its manifest matches none of the cases asked')
+  // a repeat of an asked case: its number, or (unnumbered) its input text or no text at all
+  const taken = new Set(paired.values())
+  for (const w of asked) {
+    const kept = paired.get(w.key)
+    const repeats = (c) => !taken.has(c) && idOf(c.criterion) === idOf(w.id)
+      && (EXPLICIT.test(crit(c)) ? crit(c).toUpperCase() === w.key.toUpperCase() : !norm(c.input) || norm(c.input) === norm(w.input))
+    if (kept && reported.some((c) => repeats(c) && (lane || (c.status === 'fail' && kept.status !== 'fail')))) {
+      throw new Error(`its manifest reports ${w.key} more than once`)
+    }
+  }
   // the extra cases are gone: one bad extra case does not refuse the manifest, and a matched one is refused as reported, before a pass is made not-run
   try { checkManifest({ flows: [{ name: 'matched', cases: [...paired.values()] }] }, proof) } catch (e) { throw new Error(`its manifest is refused: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`) }
   const got = new Map()
@@ -413,7 +426,7 @@ function matchCases(manifest, asked, evidence, proof) {
     const c = paired.get(w.key)
     if (!c) { got.set(w.key, notRunCase(w, 'the tester did not report this case')); continue }
     const media = Array.isArray(c.media) ? c.media : []
-    const window = UI_SURFACE.test(w.surface)
+    const window = windowed(w.surface)
     const proven = window ? media.some((m) => IMAGE_MEDIA.test(String(m?.path))) : media.length > 0 || (typeof c.actual === 'string' && c.actual.trim() !== '')
     got.set(w.key, c.status === 'pass' && !proven ? notRunCase(w, window ? 'the tester reported a pass without a screenshot' : 'pass without evidence') : { ...c, criterion: w.id })
   }
@@ -620,14 +633,28 @@ function readAppMap(evidence) {
  * only the lines the map so far does not have there.
  * shortcut: line by line, so a new block under a shared heading can lose a fence line it shares; a map per lane if maps come out garbled.
  */
-function joinMaps(maps) {
+function joinMaps(maps, earlier = '') {
+  const linesOf = (map) => {
+    const out = new Map() // heading → its trimmed lines
+    let heading = ''
+    for (const line of map.split('\n').map((l) => l.trim())) {
+      if (/^#{1,6}\s/.test(line)) heading = line
+      if (!out.has(heading)) out.set(heading, new Set())
+      out.get(heading).add(line)
+    }
+    return out
+  }
+  // an earlier line one tester left out of a section it kept was dropped as wrong: the other's copy does not bring it back
+  const kept = maps.map(linesOf)
+  const before = linesOf(earlier)
+  const dropped = (heading, line) => line !== '' && before.get(heading)?.has(line) && kept.some((m) => m.has(heading) && !m.get(heading).has(line))
   const sections = new Map() // heading ('' before the first) → its lines
   for (const map of maps) {
     const had = new Map([...sections].map(([heading, lines]) => [heading, new Set(lines.map((l) => l.trim()))]))
     let heading = ''
     for (const line of map.split('\n')) {
       if (/^#{1,6}\s/.test(line)) heading = line.trim()
-      if (had.get(heading)?.has(line.trim())) continue
+      if (had.get(heading)?.has(line.trim()) || dropped(heading, line.trim())) continue
       if (!sections.has(heading)) sections.set(heading, [])
       sections.get(heading).push(line)
     }
@@ -644,7 +671,7 @@ function saveAppMap(evidences, repo, note) {
   try {
     const maps = evidences.map(readAppMap).filter(Boolean)
     if (!maps.length) return
-    let text = maps.length > 1 ? joinMaps(maps) : maps[0]
+    let text = maps.length > 1 ? joinMaps(maps, loadAppMap(repo)) : maps[0]
     if (maps.length > 1 && text.length > APP_MAP_MAX) {
       note(`app map: the testers' maps do not fit together in ${APP_MAP_MAX} characters; only the first is saved`)
       text = maps[0]
@@ -1481,8 +1508,12 @@ export class Engine {
     return wt
   }
 
-  /** Merge a task's branch into the run's worktree (--no-ff). A conflict is aborted: the run's worktree is left as it was. */
-  async mergeTask(runId, taskId) {
+  /**
+   * Merge a task's branch into the run's worktree (--no-ff). A conflict is aborted: the run's worktree is left as it was.
+   * `at` (a repair lane): { sha, into } merges that very commit, only into a clean run worktree still at `into`; else
+   * { merged: false, moved: true }.
+   */
+  async mergeTask(runId, taskId, at) {
     const run = this.d.store.get(runId)
     const task = unitOf(run, taskId)
     if (!task.worktree?.branch) throw new Error(`task ${taskId} has no worktree`)
@@ -1490,7 +1521,12 @@ export class Engine {
     const merging = async () => (await git(this.d.run, cwd, ['rev-parse', '-q', '--verify', 'MERGE_HEAD'])).code === 0
     // someone else's unfinished merge is not ours to abort
     if (await merging()) throw new Error(`a merge is already in progress in ${cwd}; finish or abort it first`)
-    const m = await git(this.d.run, cwd, ['merge', '--no-ff', '--no-edit', '--no-gpg-sign', task.worktree.branch], { env: await this.identity(runId) })
+    if (at) {
+      const st = await git(this.d.run, cwd, ['status', '--porcelain'])
+      if (st.code !== 0 || porcelainDirty(st.stdout) || (await head(this.d.run, cwd)) !== at.into) return { merged: false, moved: true }
+    }
+    const what = at ? ['-m', `Merge the repair of ${taskId} (${task.worktree.branch})`, at.sha] : [task.worktree.branch]
+    const m = await git(this.d.run, cwd, ['merge', '--no-ff', '--no-edit', '--no-gpg-sign', ...what], { env: await this.identity(runId) })
     if (m.code !== 0) {
       const conflicts = (await git(this.d.run, cwd, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((s) => s.trim()).filter(Boolean)
       // abort only a merge this call started (git refused before starting → nothing to abort)
@@ -1645,7 +1681,7 @@ export class Engine {
       }
       const res = await this.runUnit(runId, { key: 'run', path: wt.path, baseCommit: wt.baseCommit, spec: run.spec?.text, goal: run.goal, ...(team && { verifyFirst: true }) }, ctx)
       if (signal.aborted) return this.stop(runId, 'cancelled', 'stopped by you') // a stop wins over whatever the loop reached in the same moment
-      if (res.outcome === 'ready') return await this.ready(runId, wt, signal) // awaited: the controller stays in `active` (a stop finds it) while learn runs
+      if (res.outcome === 'ready') return await this.ready(runId, wt, signal, res.head) // awaited: the controller stays in `active` (a stop finds it) while learn runs
       if (res.outcome === 'paused') return res.halted ? this.d.store.get(runId) : this.pause(runId, res.reason, res.detail, res.resetAt)
       return this.stop(runId, res.reason, res.detail)
     } catch (error) {
@@ -1770,95 +1806,157 @@ export class Engine {
   }
 
   /**
-   * The lanes of repairLanes at once, each in its first task's worktree fast-forwarded to the run's head, merged into the run
+   * The lanes of repairLanes at once, each in its first task's worktree at the run's head, their commits merged into the run
    * branch only after every one has ended. A lane is merged when it answered, committed something and changed only its own
-   * files; else its work stays on its task branch and its findings go to the one repairer. A stop or a thrown agent merges
-   * nothing. `ask(lane)`: its repairer (`lane.tree` is set). → null (no separate worktrees, nothing dispatched),
-   * `{ impl }` (nothing left to repair, or a usage limit or model mismatch for the caller), `{ left }` or `{ blocked }`.
+   * files; else its commits move to a branch of their own and its findings go to the one repairer. A stop or a thrown agent
+   * merges nothing, and neither does a lane whose work cannot be committed: that blocks the run and cleanup keeps its tree.
+   * `ask(lane)`: its repairer (`lane.tree` is set). → null (no separate worktrees, nothing dispatched), `{ impl }` (nothing
+   * left to repair, or a usage limit or model mismatch for the caller), `{ left }`, `{ failed, left }` (an agent stalled, timed
+   * out or failed: one attempt for the ladder) or `{ blocked }`.
    */
   async parallelRepair(runId, { wt, lanes, round, signal, tried, ask }) {
     const note = (text) => this.log({ id: runId }, text)
     const g = (cwd, ...args) => git(this.d.run, cwd, args)
+    const why = (e) => String(e?.message ?? e).split('\n')[0].slice(0, 200)
     const dirty = async (cwd) => {
       const st = await g(cwd, 'status', '--porcelain')
       return st.code !== 0 || porcelainDirty(st.stdout)
     }
     const start = await head(this.d.run, wt.path)
-    // A lane's leftovers go to its task branch: ship force-removes the task trees.
-    const save = async (lane) => {
-      // off its branch, the commit would land on somebody else's
-      if ((await g(lane.tree, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() !== lane.branch) return `it left the branch ${lane.branch}`
-      await this.commitLeftovers(runId, { path: lane.tree })
-      return await dirty(lane.tree) ? 'its work could not be committed' : null
+    const onBranch = async (lane) => (await g(lane.tree, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() === lane.branch
+    // while `unsaved` is set, cleanup keeps a task tree that holds work (dropTaskWorktrees): a failed commit, an engine killed mid-repair
+    const mark = (lane, unsaved) => this.updateUnit(runId, lane.id, (u) => { if (unsaved) u.worktree.unsaved = true; else delete u.worktree.unsaved })
+    // A lane's leftovers go to its task branch: ship removes the task trees. → why they could not, else null.
+    const keep = async (lane) => {
+      let failed = null
+      let away = true
+      try {
+        away = !await onBranch(lane) // off its branch, a commit would land on somebody else's
+        if (!away) await this.commitLeftovers(runId, { path: lane.tree })
+        if (await dirty(lane.tree)) failed = away ? `it left the branch ${lane.branch}` : 'its work could not be committed'
+      } catch (e) { failed = `its work could not be committed (${why(e)})` }
+      mark(lane, Boolean(failed) || away)
+      return failed
     }
+    // The task branch starts again at `start`. Commits the run branch lacks (a stopped round's, a refused lane's) move to a
+    // branch of their own first, so no later round merges them as new work. → that branch, null when there were none.
+    const setAside = async (lane) => {
+      const at = await head(this.d.run, lane.tree)
+      if (at === start) return null
+      let kept = null
+      if ((await g(lane.tree, 'merge-base', '--is-ancestor', at, start)).code !== 0) {
+        kept = `${lane.branch}-kept-r${round}`
+        for (let n = 2; (await g(lane.tree, 'rev-parse', '-q', '--verify', `refs/heads/${kept}`)).code === 0; n++) kept = `${lane.branch}-kept-r${round}-${n}`
+        const made = await g(lane.tree, 'branch', kept, at)
+        if (made.code !== 0) throw new Error(`git branch ${kept} failed: ${made.stderr.trim()}`)
+        note(`repair: the commits of ${lane.branch} that the run branch lacks are kept on ${kept}`)
+      }
+      const reset = await g(lane.tree, 'reset', '-q', '--keep', start)
+      if (reset.code !== 0) throw new Error(`git reset failed in ${lane.tree}: ${reset.stderr.trim()}`)
+      return kept
+    }
+    const unsaved = [] // lanes whose work could not be committed: nothing is integrated then
+    const block = () => ({ blocked: ['repair_unsaved', `${unsaved.join('; ')}. Nothing was merged. Commit or discard it there, then resume`] })
+    const stays = (lane, failed) => unsaved.push(`${lane.id}: ${failed}; uncommitted work stays in ${lane.tree}`)
     try {
       if (await dirty(wt.path)) throw new Error('the run worktree has uncommitted files')
-      let held // a tree a killed engine left uncommitted; every lane's is saved before the first one refuses
+      let held // a lane that is not fit to start; every lane's work is saved before the first one refuses
       for (const lane of lanes) {
         const w = await this.taskWorktree(runId, lane.id, start)
         Object.assign(lane, { tree: w.path, branch: w.branch })
-        if (await dirty(w.path)) {
-          const why = await save(lane)
-          held ??= why ? `${why}; uncommitted work stays in ${w.path}` : `${w.branch} had uncommitted work, now committed there`
+        // nothing is merged, installed or asked in a tree that holds another branch
+        if (!await onBranch(lane)) {
+          mark(lane, true)
+          held ??= `${w.path} is not on its task branch ${w.branch}`
           continue
         }
-        // a branch ahead of `start` (a stopped round's commits) stays as it is and is judged with the rest; a diverged one refuses
-        if ((await g(w.path, 'merge', '--ff-only', start)).code !== 0) throw new Error(`branch ${w.branch} has commits the run branch lacks`)
+        if (await dirty(w.path)) { // a killed engine's work
+          const failed = await keep(lane)
+          if (failed) { stays(lane, failed); continue }
+          held ??= `${w.branch} had uncommitted work, now committed there`
+        }
+        await setAside(lane)
         await this.syncDeps(runId, w, tried, signal) // the run's head may have moved a lockfile since the task was built
+        if ((await head(this.d.run, w.path)) !== start || await dirty(w.path)) throw new Error(`${w.path} is not clean at the run's head`)
       }
+      if (unsaved.length) return block()
       if (held) throw new Error(held)
     } catch (e) {
       signal.throwIfAborted()
-      note(`repair: one repairer, no separate worktrees (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`)
+      if (unsaved.length) return block()
+      note(`repair: one repairer, no separate worktrees (${why(e)})`)
       return null
     }
     this.stage(runId, 'repair', { round }) // an install may have moved the stage
     note(`repair round ${round}: ${lanes.length} repairers at once (${lanes.map((l) => l.id).join(', ')})`)
+    for (const lane of lanes) mark(lane, true) // until its work is committed
     let settled
     // a step with no task beside the lanes' own: the timeline and the time left read only those
     await this.step(runId, 'repair', `Repair round ${round}`, async () => {
-      settled = await Promise.allSettled(lanes.map((lane) => this.step(runId, 'repair', `Repair round ${round}`, () => ask(lane), round, lane.id)))
+      settled = await Promise.allSettled(lanes.map((lane) => this.step(runId, 'repair', `Repair round ${round}`, () => {
+        // marked: the Build chapter of the timeline does not count an integration repair as the task's build
+        this.d.store.update(runId, (r) => { r.steps.findLast((x) => x.key === 'repair' && x.task === lane.id).integration = true })
+        return ask(lane)
+      }, round, lane.id)))
       const bad = settled.find((s) => s.status === 'rejected' || !s.value.ok)
       return bad ? { ok: false, error: bad.status === 'rejected' ? String(bad.reason?.message ?? bad.reason) : bad.value.error } : { ok: true }
     }, round)
 
     // Saved before anything can return: a failed, BLOCKED, thrown or stopped lane merges nothing.
-    const unsaved = []
-    for (const lane of lanes) unsaved.push(await save(lane))
+    for (const lane of lanes) {
+      const failed = await keep(lane)
+      if (failed) stays(lane, failed)
+    }
     signal.throwIfAborted()
     const thrown = settled.find((s) => s.status === 'rejected')
     if (thrown) throw thrown.reason
+    if (unsaved.length) return block()
 
-    const problem = async (lane, res, unsaved) => {
+    const shas = [] // the commit each lane's scope is checked at, and the one merged
+    for (const lane of lanes) shas.push(await head(this.d.run, lane.tree))
+    const problem = async (lane, res, sha) => {
       if (!res.ok) return res.error ?? res.stopReason
       if (/^\s*(BLOCKED|DISPUTED):/i.test(res.text)) return res.text.trim().split('\n')[0].slice(0, 200)
-      if (unsaved) return unsaved
-      if ((await g(lane.tree, 'merge-base', '--is-ancestor', start, 'HEAD')).code !== 0) return `it rewrote history before ${start.slice(0, 10)}`
+      if (!await onBranch(lane)) return `it left the branch ${lane.branch}`
+      if ((await g(lane.tree, 'merge-base', '--is-ancestor', start, sha)).code !== 0) return `it rewrote history before ${start.slice(0, 10)}`
       // as the task scope check in runUnit: agent tools' folders do not count, a rename counts at both ends
-      const changed = [...Object.keys(await changes(this.d.run, lane.tree, start)), ...await renameSources(this.d.run, lane.tree, start)]
+      const diff = await g(lane.tree, 'diff', '--name-only', '--no-renames', '-z', start, sha)
+      if (diff.code !== 0) return `its change cannot be read (${why(diff.stderr)})`
+      const changed = diff.stdout.split('\0').filter((p) => p && !AGENT_DIRS.test(p))
       if (!changed.length) return 'it changed nothing'
-      const outside = [...new Set(changed.filter((p) => !ownsPath(lane.files, p)))]
+      const outside = changed.filter((p) => !ownsPath(lane.files, p))
       return outside.length ? `it changed files it does not own: ${outside.slice(0, 10).join(', ')}` : null
     }
     const problems = []
-    for (const [i, lane] of lanes.entries()) problems.push(await problem(lane, settled[i].value, unsaved[i]))
+    for (const [i, lane] of lanes.entries()) problems.push(await problem(lane, settled[i].value, shas[i]))
     signal.throwIfAborted() // a stop that came while the lanes were checked merges nothing
-    if ((await head(this.d.run, wt.path)) !== start || await dirty(wt.path)) {
-      return { blocked: ['repair_base_changed', `the run worktree ${wt.path} changed while the repairers worked from ${start.slice(0, 10)}, so nothing was merged. Their work stays on ${lanes.map((l, i) => (unsaved[i] ? l.tree : l.branch)).join(', ')}`] }
-    }
+    const merged = []
+    const moved = () => ({ blocked: ['repair_base_changed', `the run worktree ${wt.path} changed while the repairers worked from ${start.slice(0, 10)}, so ${merged.length ? `only ${merged.join(', ')} was` : 'nothing was'} merged. Their work stays on ${lanes.map((l) => l.branch).join(', ')}`] })
+    if ((await head(this.d.run, wt.path)) !== start || await dirty(wt.path)) return moved()
+    let into = start // the run head the next merge expects
     for (const [i, lane] of lanes.entries()) {
       if (problems[i]) continue
       // the task's own checks never saw this commit: mergeTask must not move run.verified to an older checked head
       this.updateUnit(runId, lane.id, (u) => { delete u.checkedHead })
-      const m = await this.mergeTask(runId, lane.id)
+      const m = await this.mergeTask(runId, lane.id, { sha: shas[i], into })
+      if (m.moved) return moved()
       if (!m.merged) problems[i] = m.conflicts?.length ? `merge conflict in ${m.conflicts.join(', ')}` : `merge failed: ${m.error}`
+      else { into = m.head; merged.push(lane.id) }
     }
-    lanes.forEach((lane, i) => { if (problems[i]) note(`repair lane ${lane.id} not merged: ${problems[i]}. Its work stays ${unsaved[i] ? `in ${lane.tree}` : `on ${lane.branch}`}; its findings go to one repairer`) })
+    for (const [i, lane] of lanes.entries()) {
+      if (!problems[i]) continue
+      let on = lane.branch
+      try { if (await onBranch(lane)) on = await setAside(lane) ?? on } catch (e) { note(`repair lane ${lane.id}: ${why(e)}`) }
+      note(`repair lane ${lane.id} not merged: ${problems[i]}. Its work stays on ${on}; its findings go to one repairer`)
+    }
+    const results = settled.map((s) => s.value)
     // a usage limit or a wrong model ends the round as it does for one repairer; what the peer delivered is already merged
-    const fatal = settled.map((s) => s.value).find((r) => !r.ok && (r.quota || isUsageLimit(r.error) || r.mismatch))
+    const fatal = results.find((r) => !r.ok && (r.quota || isUsageLimit(r.error) || r.mismatch))
     if (fatal) return { impl: fatal }
     const left = lanes.flatMap((lane, i) => (problems[i] ? lane.items : []))
-    return left.length ? { left } : { impl: { ok: true, text: lanes.map((lane, i) => `${lane.id}: ${settled[i].value.text}`).join('\n') } }
+    const failed = results.find((r) => !r.ok)
+    if (failed) return { failed, left }
+    return left.length ? { left } : { impl: { ok: true, text: lanes.map((lane, i) => `${lane.id}: ${results[i].text}`).join('\n') } }
   }
 
   /**
@@ -2039,6 +2137,13 @@ export class Engine {
       }
       return p
     }
+    // the branch moved off the commit that was checked: nothing is proven for the new one, so it is verified again (as in `sync`)
+    const restart = (checked) => {
+      if (!task) this.d.store.update(runId, (x) => { delete x.verified })
+      this.log({ id: runId }, `the branch moved after ${checked.slice(0, 10)} was checked: checking and reviewing the new code again`)
+      verifyNext = true
+      lastAllowed++
+    }
     const climbArgs = (round) => ({ parent, unit, wt, items, style, signal, round })
     const live = () => signal.throwIfAborted() // a stop ends the unit at once: nothing is recorded, no ladder step, no agent starts
     for (let round = firstRound; round <= lastAllowed; round++) {
@@ -2067,8 +2172,11 @@ export class Engine {
       const workedOn = !judged || verifyOnly || (humanChanged && round === firstRound) || judged !== await head(this.d.run, wt.path) ? [] : items
       const images = this.designImages(run)
       // A team's combined verification round: findings with separate owners get a repairer each, at once (parallel-repair.js).
-      // Only the plain repair rung: a debugger note, the stronger model and partial work of a stopped round stay with one.
-      const lanes = !verifyOnly && unit.verifyFirst && repairing && !inherited.length && !debugNote && !escalated && !lastRound && cfg.maxEngineers > 1 ? repairLanes(items, tasksOf(unit.spec)) : null
+      // Only the plain repair rung: the debugger's rung (also when the debugger failed, or on a resume), the stronger model and
+      // partial work of a stopped round stay with one.
+      const lanes = !verifyOnly && unit.verifyFirst && repairing && !inherited.length && !escalated && !lastRound && cfg.maxEngineers > 1 && rungFor(counts, items) === 'repair'
+        ? repairLanes(items, tasksOf(unit.spec), (await git(this.d.run, wt.path, ['ls-files', '-z'])).stdout.split('\0').filter(Boolean))
+        : null
       const split = lanes && await this.parallelRepair(runId, {
         wt, lanes, round, signal, tried: ctx.depsTried,
         ask: (lane) => this.agent(runId, 'repairer', route, {
@@ -2077,8 +2185,9 @@ export class Engine {
         }, lane.id),
       })
       if (split?.blocked) return blocked(...split.blocked)
+      if (split?.failed) items = split.left // the failed attempt below keeps only what no lane delivered
       const asked = split?.left ?? items // what the one repairer is given: everything, or what no lane delivered
-      const impl = verifyOnly ? { ok: true, text: '' } : split?.impl ?? await step(repairing ? 'repair' : 'implement', repairing ? `Repair round ${round}` : 'Implement', async () => this.agent(runId, repairing ? 'repairer' : 'implementer', route, {
+      const impl = verifyOnly ? { ok: true, text: '' } : split?.failed ?? split?.impl ?? await step(repairing ? 'repair' : 'implement', repairing ? `Repair round ${round}` : 'Implement', async () => this.agent(runId, repairing ? 'repairer' : 'implementer', route, {
         parent, cwd: wt.path, signal,
         prompt: implementerBrief({ goal: unit.goal, spec: unit.spec, images, worktree: wt.path, round, items: asked, debugNote, minors: asked.some((i) => !/^(note|agent):/.test(i.fp)) ? openMinors(this.unitState(runId, key)).map(minorText) : [], escalated: escalated || lastRound, style, task: unit.task, integration: unit.verifyFirst, approval: run.approval, failurePass: !repairing && wantsFailurePass(cfg.crossCheck, scopePaths(unit.spec), cfg.riskyPaths || undefined), skills: this.skillsFor(run, repairing ? 'repairer' : 'implementer', { goal: run.goal, paths: scopePaths(unit.spec), images: images.length > 0, tree: wt.path }), lessons: this.lessonsFor(run) }),
       }, task), round)
@@ -2086,7 +2195,7 @@ export class Engine {
       if (!impl.ok) {
         if (impl.quota || isUsageLimit(impl.error)) return { outcome: 'paused', reason: impl.provider, detail: impl.error, resetAt: impl.quota?.resetAt }
         if (impl.mismatch) return blocked('model_mismatch', impl.error)
-        if (!['stalled', 'timeout'].includes(impl.stopReason)) return blocked('agent_failed', impl.error)
+        if (!split?.failed && !['stalled', 'timeout'].includes(impl.stopReason)) return blocked('agent_failed', impl.error)
         // A stalled or timed-out implementer is a failed attempt: it climbs the ladder like any other failure.
         this.log({ id: runId }, impl.error)
       }
@@ -2102,14 +2211,15 @@ export class Engine {
       await this.syncDeps(runId, wt, ctx.depsTried, signal)
       const after = await fingerprint(this.d.run, wt.path)
       await this.requireWorkTree(run, wt) // the worktree can lose its link mid-round: an empty diff would then read as no_change
-      // 2a. a stalled or timed-out agent: a failed attempt, the next one goes on from the worktree as it is
+      // 2a. a stalled or timed-out agent (or a failed repair lane): a failed attempt, the next one goes on from the worktree as it is
       if (!impl.ok) {
-        const fp = `agent:${impl.stopReason}`
-        items = [{ fp, tree: after, from: before, text: `The last attempt ${impl.stopReason === 'stalled' ? 'stalled (no output for a long time)' : 'ran past its time limit'} and was stopped. Go on from the worktree as it is now; work in small steps and commit as you go.${items.length ? `\nStill open from before:\n${items.map((i) => `- ${i.text.split('\n')[0]}`).join('\n')}` : ''}` }]
+        const how = impl.stopReason ?? 'error'
+        const fp = `agent:${how}`
+        items = [{ fp, tree: after, from: before, text: `The last attempt ${how === 'stalled' ? 'stalled (no output for a long time) and was stopped' : how === 'timeout' ? 'ran past its time limit and was stopped' : 'failed'}. Go on from the worktree as it is now; work in small steps and commit as you go.${items.length ? `\nStill open from before:\n${items.map((i) => `- ${i.text.split('\n')[0]}`).join('\n')}` : ''}` }]
         counts[fp] = (counts[fp] || 0) + 1
-        this.updateUnit(runId, key, (x) => { x.counts = counts; x.pendingItems = items; x.history.push({ round, [impl.stopReason]: true, items: [fp] }) })
+        this.updateUnit(runId, key, (x) => { x.counts = counts; x.pendingItems = items; x.history.push({ round, [how]: true, items: [fp] }) })
         const rung = rungFor(counts, items)
-        if (rung === 'stop' || round >= maxRounds + 1) return blocked('agent_stalled', impl.error)
+        if (rung === 'stop' || round >= maxRounds + 1) return blocked(how === 'error' ? 'agent_failed' : 'agent_stalled', impl.error)
         ;({ debugNote, escalated } = await this.climb(runId, rung, climbArgs(round)))
         continue
       }
@@ -2383,7 +2493,7 @@ export class Engine {
           const visual = sp.kind !== 'security' && cases.length > 0 // UI and UX read the tester's screenshots: they wait for it
           const entry = { ...sp, followUp, repaired: followUp ? repaired.paths : null, earlier, shots: [] }
           entry.ask = () => askAgent(`review-${sp.kind}`, sp.label, sp.role, `${sp.kind}_reviewer`, reviewPrompt({ ...brief, kind: sp.kind, skills, followUp, screenshots: entry.shots }), visual ? { addDirs: [proof] } : {})()
-          entry.start = visual ? () => testerP.then((t) => { if (t.paused || t.blocked) return { ok: false, error: `not started: the tester ${t.paused ? 'paused the run' : 'left no proof report'}` }; entry.shots = t.shots; return entry.ask() }) : entry.ask
+          entry.start = visual ? () => testerP.then((t) => { if (t.paused || t.blocked || t.moved) return { ok: false, error: `not started: the tester ${t.paused ? 'paused the run' : 'left no proof report'}` }; entry.shots = t.shots; return entry.ask() }) : entry.ask
           specs.push(entry)
         }
         const codeRepaired = mode.followUp ? (await unreviewed(codeSince, last.reviewedSeen)).paths : null
@@ -2457,6 +2567,7 @@ export class Engine {
                 rmSync(probe)
               } catch (e) {
                 if (dataDir) removeLeft(dataDir, note)
+                if (evidence) removeLeft(evidence, note)
                 return { error: `no port or data folder for the tester: ${at} (${e?.code ?? 'error'})`, final: true, res: {} }
               }
               let kept = false
@@ -2471,7 +2582,7 @@ export class Engine {
                   try { manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) } catch (e) { return { res, error: `its manifest cannot be read (${e?.code ?? 'not valid JSON'})` } } // the parser's message would quote the file
                   // the extra cases go first: only the matched ones are checked, so one bad extra case does not refuse the manifest
                   let matchedCases
-                  try { matchedCases = matchCases(manifest, group.cases, evidence, proof) } catch (e) { return { res, error: String(e?.message ?? e).slice(0, 200) } }
+                  try { matchedCases = matchCases(manifest, group.cases, evidence, proof, { lane: group.lane }) } catch (e) { return { res, error: String(e?.message ?? e).slice(0, 200) } }
                   const { got, dropped } = matchedCases
                   if (dropped) this.log({ id: runId }, `the tester reported ${dropped} extra case${dropped === 1 ? '' : 's'} the spec did not ask for; dropped`)
                   kept = true
@@ -2481,7 +2592,7 @@ export class Engine {
                 // The step covers the manifest check too: output that is no good must show as a failed "Real test", not a done one.
                 let out
                 const ask = async () => {
-                  const res = await this.agent(runId, 'tester', 'tester', { parent, cwd: group.tree, lane: group.lane, prompt: text, schema: TESTER_SCHEMA, signal: jobSignal, addDirs: [proof], dataDir }, task)
+                  const res = await this.agent(runId, 'tester', 'tester', { parent, cwd: group.tree, lane: group.lane, prompt: text, schema: TESTER_SCHEMA, signal: jobSignal, addDirs: [evidence, dataDir], dataDir }, task) // never the proof: the peer's evidence and the merged manifest are the engine's to write
                   if (await listening(port)) this.log({ id: runId }, `tester left 127.0.0.1:${port} listening`)
                   out = res.ok && res.structured ? checked(res) : { res, error: res.error ?? 'no structured result' }
                   return out.error && res.ok ? { ...res, ok: false, error: out.error } : res
@@ -2496,6 +2607,20 @@ export class Engine {
             }
             const quota = (r) => !r.ok && Boolean(r.quota || isUsageLimit(r.error))
             const who = (group) => (group.lane ? `the ${group.lane} tester` : 'the tester')
+            const checkouts = [] // every set made this round, disposed once both sides are done
+            const copy = async (lanes) => {
+              const made = await laneCheckouts({
+                run: this.d.run, source: wt.path, sha, lanes, note, worktree: (args) => this.queueWorktree(run.repo, args),
+                install: async (dir) => {
+                  if (!existsSync(join(wt.path, 'node_modules')) || !(await depsStamp(this.d.run, dir))) return
+                  const { r, hint } = await this.runInstall(installCommand(dir, { repo: run.repo }), dir, run.repo, jobSignal)
+                  if (hint) note(hint)
+                  if (r.code !== 0) throw new Error(`dependency install failed: ${String(r.stderr).trim().split('\n').at(-1).slice(0, 200)}`)
+                },
+              })
+              checkouts.push(made)
+              return made
+            }
             const runGroup = async (group) => {
               const once = async () => {
                 try { return await attempt(group) } catch (e) {
@@ -2508,6 +2633,13 @@ export class Engine {
               let out = await once()
               if (out.error && !out.final && !quota(out.res) && !out.res.mismatch && !jobSignal.aborted) {
                 this.log({ id: runId }, `${who(group)} did not answer (${out.error}); asking it once more`)
+                // a failed try can leave ignored build outputs behind: a side is asked again in a new checkout, or not at all
+                if (group.lane) {
+                  try { group = { ...group, tree: (await copy([group.lane])).trees[0] } } catch (e) {
+                    note(`${who(group)} is not asked again, no fresh checkout (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`)
+                    return out
+                  }
+                }
                 out = await once()
               }
               if (group.lane && !out.error) {
@@ -2519,21 +2651,11 @@ export class Engine {
               }
               return out
             }
-            // Two independent sides (web and Android) run at once, each in a checkout of its own; anything else runs in order here.
             const split = testGroups(cases, todo)
             let copies = null
             if (split) {
               try {
-                copies = await laneCheckouts({
-                  run: this.d.run, source: wt.path, sha, lanes: split.map((g) => g.lane), note, worktree: (args) => this.queueWorktree(run.repo, args),
-                  install: async (dir) => {
-                    if (!existsSync(join(wt.path, 'node_modules')) || !(await depsStamp(this.d.run, dir))) return
-                    const r = await this.d.run(installCommand(dir, { repo: run.repo }), { cwd: dir, timeoutMs: 900_000, signal: jobSignal, scrub: true, env: installEnv(run.repo) })
-                    const hint = homeInstallScripts(run.repo) ? '' : skippedScriptHint(`${r.stdout}\n${r.stderr}`, run.repo)
-                    if (hint) note(hint)
-                    if (r.code !== 0) throw new Error(`dependency install failed: ${String(r.stderr).trim().split('\n').at(-1).slice(0, 200)}`)
-                  },
-                })
+                copies = await copy(split.map((g) => g.lane))
               } catch (e) {
                 signal.throwIfAborted()
                 note(`real test: one tester at a time, no separate checkouts (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`)
@@ -2554,7 +2676,7 @@ export class Engine {
                 if (thrown) throw thrown.reason
                 outs = settled.map((s) => s.value)
               }
-            } finally { await copies?.dispose() }
+            } finally { for (const c of checkouts) await c.dispose() }
             saveAppMap(outs.filter((o) => !o.error).map((o) => o.evidence), run.repo, note)
             signal.throwIfAborted()
             if (jobSignal.aborted) return { aborted: true } // a peer reviewer threw and stopped this agent: its error is the one reported, no case is recorded not-run
@@ -2582,6 +2704,8 @@ export class Engine {
             if (!f) merged.flows.push(f = { name: c.flow, ...(fresh.get(c.flow) ?? keptMedia(c.flow)), cases: [] })
             f.cases.push(entries.get(c.key))
           }
+          // testers in their own checkouts outlive the reviewers' guard on this tree: a commit can land here before they end
+          if ((await head(this.d.run, wt.path)) !== sha) return { moved: true }
           const header = { id: runId, mrUrl: this.d.store.get(runId)?.mr?.url, head: sha, date: new Date().toISOString().slice(0, 10) }
           // The report is the proof READY points at: it is written for this head or the run does not go on. The canonical manifest is replaced
           // last, after the manifest passed the check and both report files are written; a held lock is waited for, never skipped.
@@ -2628,6 +2752,8 @@ export class Engine {
         cross = askCross ? done[1] : null
         specs.forEach((sp, i) => { sp.res = done[(askCross ? 2 : 1) + i] })
         const lane = testerP ? done.at(-1) : null
+        // a commit landed meanwhile: neither this review nor the proof is about what the branch holds now
+        if (lane?.moved || (await head(this.d.run, wt.path)) !== sha) { restart(sha); continue }
         if (lane?.paused) return { outcome: 'paused', reason: lane.paused.provider, detail: lane.paused.error, resetAt: lane.paused.quota?.resetAt }
         if (lane?.blocked) return blocked('proof_unavailable', lane.blocked) // READY points at the proof report: no report for this head, no READY
         // A reviewer that gave no answer once (a flaky read) is asked once more with the same prompt: no repair round, no new
@@ -2707,7 +2833,8 @@ export class Engine {
           if (p.paused) return { outcome: 'paused', halted: true }
           if (p.moved) continue
         }
-        return { outcome: 'ready', head: await head(this.d.run, wt.path) }
+        if ((await head(this.d.run, wt.path)) !== sha) { restart(sha); continue }
+        return { outcome: 'ready', head: sha }
       }
       // 6. the ladder (the re-check of a no-op repair round failed again: is it the base's failure? then no debugger)
       if (afterRecheck !== null) {
@@ -2833,13 +2960,17 @@ export class Engine {
     return this.installDeps(runId, wt, signal)
   }
 
+  /** One dependency install in `dir`: the command's result, and the hint about install scripts that did not run ('' for none). */
+  async runInstall(argv, dir, repo, signal) {
+    const r = await this.d.run(argv, { cwd: dir, timeoutMs: 900_000, signal, scrub: true, env: installEnv(repo) })
+    return { r, hint: homeInstallScripts(repo) ? '' : skippedScriptHint(`${r.stdout}\n${r.stderr}`, repo) }
+  }
+
   async installDeps(runId, wt, signal) {
-    const fs = await import('node:fs')
     const repo = this.d.store.get(runId)?.repo
     const argv = installCommand(wt.path, { repo })
     this.stage(runId, this.d.store.get(runId)?.kind === 'review' ? 'review' : 'implement', { activity: `installing dependencies (${argv.join(' ')})` })
-    const r = await this.d.run(argv, { cwd: wt.path, timeoutMs: 900_000, signal, scrub: true, env: installEnv(repo) })
-    const hint = homeInstallScripts(repo) ? '' : skippedScriptHint(`${r.stdout}\n${r.stderr}`, repo)
+    const { r, hint } = await this.runInstall(argv, wt.path, repo, signal)
     this.d.store.update(runId, (x) => { if (hint) (x.depsHint ??= {})[wt.path] = hint; else delete x.depsHint?.[wt.path] }) // a later check that fails without saying why still names it
     if (r.code !== 0) this.log({ id: runId }, `dependency install failed (checks may error): ${r.stderr.slice(-300)}${hint && ` (${hint})`}`)
     else {
@@ -2909,11 +3040,13 @@ export class Engine {
     await git(this.d.run, wt.path, ['commit', '-q', '--no-gpg-sign', '-m', 'chore: commit leftover changes'], { env: await this.identity(runId) })
   }
 
-  async ready(runId, wt, signal) {
-    const h = await head(this.d.run, wt.path)
+  async ready(runId, wt, signal, h) {
     // asked before the stage flips: `ardhan follow` exits on the first `ready` it sees; `learn` is undefined for none, which also clears an earlier round's block
     const learn = await this.learnBlock(runId, signal)
     if (signal?.aborted) return this.stop(runId, 'cancelled', 'stopped by you') // a stop that came while learn ran: no READY, no preview
+    // READY is for the commit that was checked (`h`), never for one that arrived since
+    const now = await head(this.d.run, wt.path)
+    if (now !== h) return this.stop(runId, 'head_moved', `the branch moved from ${h.slice(0, 10)} to ${now.slice(0, 10)} after it was checked: resume to check the new commits`)
     // Real-test cases the tester left to the main chat (or a failed one) on this head: no READY. The run waits in `review` with a
     // `mainChat` marker until `ardhan proof-report` brings the head to 0 not-run and 0 fail (settleProof). `ready: { head }` is
     // given to testerCounts because an earlier round's READY may still be in the record.
@@ -3627,6 +3760,12 @@ export class Engine {
     return done
   }
 
+  /** Would removing this worktree lose work: uncommitted files, or a HEAD on no branch? One git cannot read counts too. */
+  async holdsWork(cwd) {
+    const st = await git(this.d.run, cwd, ['status', '--porcelain'])
+    return st.code !== 0 || porcelainDirty(st.stdout) || (await git(this.d.run, cwd, ['symbolic-ref', '-q', 'HEAD'])).code !== 0
+  }
+
   /** Remove each task worktree of the run (forced; the node_modules link first, never followed). -> false when one is left (logged). */
   async dropTaskWorktrees(runId) {
     let left = false
@@ -3634,6 +3773,12 @@ export class Engine {
       const tw = t.worktree
       if (!tw?.path || tw.removed) continue
       unlinkDeps(tw.path)
+      // a repair that could not commit its work (or never got to): forced removal would lose it
+      if (tw.unsaved && existsSync(tw.path) && await this.holdsWork(tw.path)) {
+        left = true
+        this.log({ id: runId }, `kept the worktree of ${t.id} (${tw.path}): a repair left work there that is not committed; commit or discard it, then ardhan clean`)
+        continue
+      }
       const tr = await git(this.d.run, this.d.store.get(runId).repo, ['worktree', 'remove', '--force', tw.path])
       if (existsSync(tw.path)) {
         left = true

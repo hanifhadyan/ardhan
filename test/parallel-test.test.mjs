@@ -2,7 +2,7 @@
 // answers merge into one proof. Anything unsure stays with one tester. A fake `runAgent` plays every role (the pattern of tester.test.mjs).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, readdirSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
@@ -10,7 +10,7 @@ import { Engine, sha256 } from '../src/engine.js'
 import { Store, newRun, parseCriteria, realTestCases } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { proofDir } from '../src/proof-report.js'
-import { testGroups } from '../src/parallel-test.js'
+import { testGroups, laneCheckouts } from '../src/parallel-test.js'
 import { appMapFile } from '../src/checks.js'
 
 const run = nodeRunner()
@@ -70,6 +70,7 @@ async function setup({ text = SPEC, tester = () => ({}), check = 'process.exit(0
     const sides = new Set(cases.map((c) => c.flow))
     info.lane = sides.size > 1 ? 'mixed' : [...sides][0].toLowerCase()
     info.cwd = a.cwd
+    info.addDirs = a.addDirs
     info.signal = a.signal
     testers.push(info)
     const n = tries[info.lane] = (tries[info.lane] ?? 0) + 1
@@ -136,6 +137,8 @@ test('a web flow and an Android flow run at once, each in its own checkout with 
   assert.equal(t.testers.length, 2)
   for (const k of ['tree', 'port', 'dataDir', 'db', 'evidence']) assert.notEqual(web[k], android[k], k)
   for (const i of [web, android]) {
+    // its own evidence and data only: the peer's files and the merged proof are not granted
+    assert.deepEqual(i.addDirs, [i.evidence, i.dataDir])
     assert.equal(i.cwd, i.tree)
     assert.notEqual(realpathSync(out.worktree.path), i.tree)
     assert.equal(existsSync(i.tree), false, 'the checkout is removed afterwards')
@@ -174,13 +177,22 @@ test('two app maps that both carry the earlier map are joined without repeats, s
 })
 
 test('only the failed side is asked again, on fresh resources, and the other side keeps its proof', async () => {
-  const t = await setup({ tester: (i, n) => (i.lane === 'android' && n === 1 ? { ok: false, error: 'stalled' } : {}) })
+  let stale
+  const t = await setup({
+    tester: (i, n) => {
+      if (i.lane !== 'android') return {}
+      if (n === 1) { put(i.tree, { 'out/stale.txt': 'half a build' }); return { ok: false, error: 'stalled' } } // ignored: no stash takes it
+      stale = existsSync(join(i.tree, 'out/stale.txt'))
+      return {}
+    },
+  })
   const out = await t.engine.execute(t.id, {})
   ready(out)
   assert.equal(t.of('web').length, 1)
   assert.equal(t.of('android').length, 2)
   const [first, second] = t.of('android')
-  for (const k of ['port', 'dataDir', 'db', 'evidence']) assert.notEqual(first[k], second[k], k)
+  for (const k of ['tree', 'port', 'dataDir', 'db', 'evidence']) assert.notEqual(first[k], second[k], k)
+  assert.equal(stale, false, 'the retry consumed the failed try\'s build output')
   assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'pass']])
   assert.ok(logged(out, /the android tester did not answer \(stalled\); asking it once more/))
   assert.deepEqual(testerAgents(t).map((a) => a.status).sort(), ['done', 'done', 'failed'])
@@ -196,6 +208,7 @@ for (const [name, spoil, reason] of [
   }, /changed the worktree/],
   ['has a backend that throws', () => { throw new Error('backend exploded') }, /backend exploded/],
   ['reports no screenshot and no case', () => ({ doc: () => ({ flows: [] }) }), /matches none of the cases asked/],
+  ['reports its one case as a pass and then as a fail', () => ({ doc: (info, flows) => ({ flows: Object.entries(flows).map(([name, cases]) => ({ name, cases: [...cases, { ...cases[0], status: 'fail' }] })) }) }), /reports AC1#2 more than once/],
 ]) {
   test(`a side that ${name} is refused: its cases are not-run, the other side passes, no READY`, async () => {
     const both = meet(2)
@@ -225,6 +238,82 @@ for (const [name, spoil, reason] of [
   })
 }
 const lf = (s) => s.replace(/\r\n/g, '\n')
+
+test('an Android app pass with no screenshot is not proof: not-run, no READY', async () => {
+  const t = await setup({ tester: (i) => (i.lane === 'android' ? { media: [] } : {}) })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'not-run']])
+  assert.match(t.merged().flows[1].cases[0].reason, /without a screenshot/)
+})
+
+const headOf = async (dir) => (await git(run, dir, ['rev-parse', 'HEAD'])).stdout.trim()
+const commitApp = async (dir, text) => { put(dir, { 'app.js': text }); await git(run, dir, ['commit', '-q', '-am', 'a human edit']) }
+
+test('a commit that lands after the reviewers while the testers still work: no proof for the old head, the new one is verified', async () => {
+  let old
+  const t = await setup({
+    tester: async (i, n) => {
+      if (i.lane !== 'web' || n > 1) return {}
+      const reviewed = () => t.store.get(t.id).agents.some((a) => a.role === 'reviewer' && a.status === 'done')
+      for (let k = 0; k < 500 && !reviewed(); k++) await new Promise((r) => setTimeout(r, 10))
+      const wt = t.store.get(t.id).worktree.path
+      old = await headOf(wt)
+      await commitApp(wt, 'export const a = 5\n')
+      return {}
+    },
+  })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  const now = await headOf(out.worktree.path)
+  assert.notEqual(now, old)
+  assert.deepEqual([out.ready.head, out.verified.head, out.tester.head], [now, now, now])
+  assert.deepEqual([t.of('web').length, t.of('android').length], [2, 2])
+  assert.ok(logged(out, /the branch moved after/))
+})
+
+test('a commit that lands between the last check and READY: blocked, never READY for it', async () => {
+  const t = await setup()
+  const real = t.engine.learnBlock.bind(t.engine)
+  t.engine.learnBlock = async (id, signal) => { await commitApp(t.store.get(id).worktree.path, 'export const a = 6\n'); return real(id, signal) }
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'blocked', JSON.stringify(out.notes))
+  assert.equal(out.blocked.reason, 'head_moved')
+  assert.equal(out.ready ?? null, null)
+})
+
+test('a tester whose data folder cannot be made leaves no evidence folder behind, also when the run stops there', async () => {
+  const t = await setup({ text: spec(WEB) })
+  const real = t.engine.agent.bind(t.engine)
+  const saved = Object.fromEntries(['TMPDIR', 'TEMP', 'TMP'].map((k) => [k, process.env[k]]))
+  t.engine.agent = (runId, role, ...rest) => {
+    if (role === 'reviewer') { // starts after the tester and before it has a port: its temp folder is now a file
+      for (const k of Object.keys(saved)) process.env[k] = join(t.repo, 'app.js')
+      t.engine.cancel(t.id)
+    }
+    return real(runId, role, ...rest)
+  }
+  let out
+  try { out = await t.engine.execute(t.id, {}) } finally {
+    for (const [k, v] of Object.entries(saved)) if (v === undefined) delete process.env[k]; else process.env[k] = v
+  }
+  assert.equal(out.stage, 'cancelled', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(t.testers.length, 0)
+  assert.deepEqual(readdirSync(join(t.proof(), 'tester')), [])
+})
+
+test('an earlier app-map line one tester dropped as wrong is not brought back by the other\'s copy', async () => {
+  const t = await setup({
+    tester: (i) => {
+      mkdirSync(i.evidence, { recursive: true })
+      writeFileSync(join(i.evidence, 'app-map.md'), i.lane === 'web' ? '## Start\nnpm start' : '## Start\nnpm start\nuse port 1')
+    },
+  })
+  mkdirSync(join(appMapFile(t.repo), '..'), { recursive: true })
+  writeFileSync(appMapFile(t.repo), '## Start\nnpm start\nuse port 1')
+  ready(await t.engine.execute(t.id, {}))
+  assert.equal(readFileSync(appMapFile(t.repo), 'utf8'), '## Start\nnpm start')
+})
 
 test('a failed case of one side is a repair item, and both sides run again after the repair', async () => {
   const t = await setup({
@@ -390,7 +479,7 @@ async function withDeps(lane) {
     mkdirSync(join(o.cwd, 'node_modules'), { recursive: true })
     if (!o.cwd.includes('ardhan-tester-tree-')) return { code: 0, stdout: '', stderr: '' }
     installs.push({ cwd: o.cwd, argv })
-    return lane()
+    return lane(o.cwd)
   }
   return { ...t, installs }
 }
@@ -414,11 +503,40 @@ test('a dependency install that fails in a checkout: one tester, the checkouts r
   assert.deepEqual(await t.worktrees(), [])
 })
 
+for (const [name, change] of [
+  ['edits a tracked file', (dir) => put(dir, { 'app.js': 'export const a = 7\n' })],
+  ['leaves an untracked file', (dir) => put(dir, { 'made-by-install.js': 'x' })],
+  ['moves HEAD', (dir) => commitApp(dir, 'export const a = 8\n')],
+]) {
+  test(`a checkout whose preparation ${name} is not tested: one tester, in the run worktree`, async () => {
+    const t = await withDeps(async (dir) => { await change(dir); return { code: 0, stdout: '', stderr: '' } })
+    const out = await t.engine.execute(t.id, {})
+    ready(out)
+    serial(t, out)
+    assert.ok(logged(out, /preparing the web checkout changed it from the revision under test/))
+    assert.deepEqual(await t.worktrees(), [])
+  })
+}
+
+test('laneCheckouts: a stale revision or submodules make no checkout', async () => {
+  const t = await setup()
+  const opts = { run, source: t.repo, lanes: ['web', 'android'], note: () => {}, install: async () => {}, worktree: () => assert.fail('a checkout was made') }
+  await assert.rejects(laneCheckouts({ ...opts, sha: 'a'.repeat(40) }), /not at the revision under test/)
+  put(t.repo, { '.gitmodules': '' })
+  await git(run, t.repo, ['add', '-A'])
+  await git(run, t.repo, ['commit', '-q', '-m', 'sub'])
+  await assert.rejects(laneCheckouts({ ...opts, sha: await headOf(t.repo) }), /submodules are not copied/)
+})
+
 const CASES = (realTest) => realTestCases(spec(realTest))
 const split = (realTest) => testGroups(CASES(realTest), CASES(realTest))?.map((g) => [g.lane, g.cases.map((c) => c.key)]) ?? null
 
 test('testGroups: web and Android flows are two groups, however many flows each has', () => {
   assert.deepEqual(split(`${WEB}${ANDROID}### Web settings\n- AC2 · browser 390x844 · input: open settings · expected: shows b\n`), [['web', ['AC1#1', 'AC2#1']], ['android', ['AC1#2']]])
+})
+
+test('testGroups: an emulator, a viewport and an also-proves suffix keep the two sides independent', () => {
+  assert.deepEqual(split(`${WEB}### Android\n- AC2 · Android emulator 1080x2400 · input: open · expected: shows b (also proves AC3)\n`), [['web', ['AC1#1']], ['android', ['AC2#1']]])
 })
 
 for (const [name, realTest] of [
@@ -435,6 +553,13 @@ for (const [name, realTest] of [
   ['an Android case that needs what the site made', `${WEB}### Android\n- AC1 · Android app · input: open the list · expected: the entry added on the site is listed\n`],
   ['a web case on a real phone', `### Web\n- AC1 · mobile web browser on a real phone · input: x · expected: y\n${ANDROID}`],
   ['a web case on a physical Pixel phone', `### Web\n- AC1 · browser on a physical Pixel phone · input: x · expected: y\n${ANDROID}`],
+  ['both sides on one named device', `### Web\n- AC1 · web browser on Pixel 8 · input: x · expected: y\n### Android\n- AC1 · Android app on Pixel 8 · input: x · expected: y\n`],
+  ['an Android case on a named device', `${WEB}### Android\n- AC1 · Android app on Pixel 8 · input: x · expected: y\n`],
+  ['a mobile web case', `### Web\n- AC1 · mobile web browser · input: x · expected: y\n${ANDROID}`],
+  ['shared state named in a surface', `### Web\n- AC1 · web browser (shared staging account) · input: x · expected: y\n${ANDROID}`],
+  ['a case that depends on another criterion', `### Web\n- AC1 · web browser · input: create order 42 · expected: saved\n### Android\n- AC2 · Android app · input: open order 42 created in AC1 · expected: it shows\n`],
+  ['a case that depends on a numbered case', `${WEB}### Android\n- AC2 · Android app · input: open the list · expected: the result of case 1 is listed\n`],
+  ['a case that names the other flow', `### Checkout\n- AC1 · web browser · input: order · expected: saved\n### Android\n- AC2 · Android app · input: open the order from the Checkout flow · expected: it shows\n`],
 ]) {
   test(`testGroups: ${name} stays with one tester`, () => assert.equal(split(realTest), null))
 }
