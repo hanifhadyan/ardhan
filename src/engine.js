@@ -1525,7 +1525,8 @@ export class Engine {
       const st = await git(this.d.run, cwd, ['status', '--porcelain'])
       if (st.code !== 0 || porcelainDirty(st.stdout) || (await head(this.d.run, cwd)) !== at.into) return { merged: false, moved: true }
     }
-    const what = at ? ['-m', `Merge the repair of ${taskId} (${task.worktree.branch})`, at.sha] : [task.worktree.branch]
+    // a repo's commit-msg hook judges this subject too, so it is a conventional one
+    const what = at ? ['-m', `chore(repair): merge the ${taskId} repair`, '-m', `From ${task.worktree.branch}`, at.sha] : [task.worktree.branch]
     const m = await git(this.d.run, cwd, ['merge', '--no-ff', '--no-edit', '--no-gpg-sign', ...what], { env: await this.identity(runId) })
     if (m.code !== 0) {
       const conflicts = (await git(this.d.run, cwd, ['diff', '--name-only', '--diff-filter=U'])).stdout.split('\n').map((s) => s.trim()).filter(Boolean)
@@ -1676,6 +1677,7 @@ export class Engine {
       // A spec with tasks is built by a team; the whole branch then gets one verification round (verifyFirst).
       const team = Boolean(run.tasks?.length)
       if (team) {
+        await this.releaseLanes(runId) // of a repair round a crash cut off, or whose work a block left unsaved
         const stopped = await this.runTeam(runId, wt, ctx)
         if (stopped) return stopped
       }
@@ -1806,10 +1808,60 @@ export class Engine {
   }
 
   /**
+   * `branch` moves to `to`; commits `to` lacks are first kept on `<branch>-kept-r<round>` → that name, null when none.
+   * `tree`: the worktree that has `branch` checked out, else null (git then refuses a branch another worktree holds).
+   */
+  async setAside(runId, { branch, tree }, to, round) {
+    const { repo } = this.d.store.get(runId)
+    const g = (cwd, ...args) => git(this.d.run, cwd, args)
+    const at = (await g(repo, 'rev-parse', '--verify', `refs/heads/${branch}`)).stdout.trim()
+    if (at === to) return null
+    let kept = null
+    if ((await g(repo, 'merge-base', '--is-ancestor', at, to)).code !== 0) {
+      kept = `${branch}-kept-r${round}`
+      for (let n = 2; (await g(repo, 'rev-parse', '-q', '--verify', `refs/heads/${kept}`)).code === 0; n++) kept = `${branch}-kept-r${round}-${n}`
+      const made = await g(repo, 'branch', kept, at)
+      if (made.code !== 0) throw new Error(`git branch ${kept} failed: ${made.stderr.trim()}`)
+      this.log({ id: runId }, `repair: the commits of ${branch} that the run branch lacks are kept on ${kept}`)
+    }
+    const moved = tree ? await g(tree, 'reset', '-q', '--keep', to) : await g(repo, 'branch', '-f', branch, to)
+    if (moved.code !== 0) throw new Error(`moving ${branch} to ${to.slice(0, 10)} failed: ${moved.stderr.trim()}`)
+    return kept
+  }
+
+  /**
+   * Repair-lane work the run branch lacks leaves the task branches, so a later phase can use their names again: after a
+   * parallel round, however it ended, and, for one a crash cut off or a block left unsaved, when the run goes on. Only a
+   * task marked `repairLane` (its round) is touched. Work that cannot be committed stays in its tree, the task still
+   * marked. → { task id: the branch its commits are kept on }.
+   */
+  async releaseLanes(runId) {
+    const run = this.d.store.get(runId)
+    const g = (cwd, ...args) => git(this.d.run, cwd, args)
+    const kept = {}
+    for (const { id, worktree: w, repairLane: round } of run.tasks ?? []) {
+      if (!round) continue
+      try {
+        const here = !w.removed && existsSync(w.path) && (await g(w.path, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() === w.branch
+        if (here) {
+          await this.commitLeftovers(runId, w)
+          if (await this.holdsWork(w.path)) throw new Error(`its work could not be committed; it stays in ${w.path}`)
+        }
+        const to = await head(this.d.run, run.worktree.path)
+        const tip = (await g(run.repo, 'rev-parse', '-q', '--verify', `refs/heads/${w.branch}`)).stdout.trim()
+        if (tip && (await g(run.repo, 'merge-base', '--is-ancestor', tip, to)).code !== 0) kept[id] = await this.setAside(runId, { branch: w.branch, tree: here ? w.path : null }, to, round)
+        this.updateUnit(runId, id, (u) => { delete u.repairLane; if (here) delete u.worktree.unsaved })
+      } catch (e) { this.log({ id: runId }, `repair lane ${id}: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`) }
+    }
+    return kept
+  }
+
+  /**
    * The lanes of repairLanes at once, each in its first task's worktree at the run's head, their commits merged into the run
    * branch only after every one has ended. A lane is merged when it answered, committed something and changed only its own
    * files; else its commits move to a branch of their own and its findings go to the one repairer. A stop or a thrown agent
    * merges nothing, and neither does a lane whose work cannot be committed: that blocks the run and cleanup keeps its tree.
+   * The caller runs releaseLanes after it, however it ends.
    * `ask(lane)`: its repairer (`lane.tree` is set). → null (no separate worktrees, nothing dispatched), `{ impl }` (nothing
    * left to repair, or a usage limit or model mismatch for the caller), `{ left }`, `{ failed, left }` (an agent stalled, timed
    * out or failed: one attempt for the ladder) or `{ blocked }`.
@@ -1838,26 +1890,12 @@ export class Engine {
       mark(lane, Boolean(failed) || away)
       return failed
     }
-    // The task branch starts again at `start`. Commits the run branch lacks (a stopped round's, a refused lane's) move to a
-    // branch of their own first, so no later round merges them as new work. → that branch, null when there were none.
-    const setAside = async (lane) => {
-      const at = await head(this.d.run, lane.tree)
-      if (at === start) return null
-      let kept = null
-      if ((await g(lane.tree, 'merge-base', '--is-ancestor', at, start)).code !== 0) {
-        kept = `${lane.branch}-kept-r${round}`
-        for (let n = 2; (await g(lane.tree, 'rev-parse', '-q', '--verify', `refs/heads/${kept}`)).code === 0; n++) kept = `${lane.branch}-kept-r${round}-${n}`
-        const made = await g(lane.tree, 'branch', kept, at)
-        if (made.code !== 0) throw new Error(`git branch ${kept} failed: ${made.stderr.trim()}`)
-        note(`repair: the commits of ${lane.branch} that the run branch lacks are kept on ${kept}`)
-      }
-      const reset = await g(lane.tree, 'reset', '-q', '--keep', start)
-      if (reset.code !== 0) throw new Error(`git reset failed in ${lane.tree}: ${reset.stderr.trim()}`)
-      return kept
-    }
     const unsaved = [] // lanes whose work could not be committed: nothing is integrated then
     const block = () => ({ blocked: ['repair_unsaved', `${unsaved.join('; ')}. Nothing was merged. Commit or discard it there, then resume`] })
-    const stays = (lane, failed) => unsaved.push(`${lane.id}: ${failed}; uncommitted work stays in ${lane.tree}`)
+    const stays = (lane, failed) => {
+      this.updateUnit(runId, lane.id, (u) => { u.repairLane = round })
+      unsaved.push(`${lane.id}: ${failed}; uncommitted work stays in ${lane.tree}`)
+    }
     try {
       if (await dirty(wt.path)) throw new Error('the run worktree has uncommitted files')
       let held // a lane that is not fit to start; every lane's work is saved before the first one refuses
@@ -1890,7 +1928,8 @@ export class Engine {
     }
     this.stage(runId, 'repair', { round }) // an install may have moved the stage
     note(`repair round ${round}: ${lanes.length} repairers at once (${lanes.map((l) => l.id).join(', ')})`)
-    for (const lane of lanes) mark(lane, true) // until its work is committed
+    // `unsaved` until its work is committed, `repairLane` until the run branch has it or it is set aside (releaseLanes)
+    for (const lane of lanes) this.updateUnit(runId, lane.id, (u) => { u.worktree.unsaved = true; u.repairLane = round })
     let settled
     // a step with no task beside the lanes' own: the timeline and the time left read only those
     await this.step(runId, 'repair', `Repair round ${round}`, async () => {
@@ -1932,7 +1971,11 @@ export class Engine {
     for (const [i, lane] of lanes.entries()) problems.push(await problem(lane, settled[i].value, shas[i]))
     signal.throwIfAborted() // a stop that came while the lanes were checked merges nothing
     const merged = []
-    const moved = () => ({ blocked: ['repair_base_changed', `the run worktree ${wt.path} changed while the repairers worked from ${start.slice(0, 10)}, so ${merged.length ? `only ${merged.join(', ')} was` : 'nothing was'} merged. Their work stays on ${lanes.map((l) => l.branch).join(', ')}`] })
+    const moved = async () => {
+      const kept = await this.releaseLanes(runId)
+      const on = lanes.filter((l) => !merged.includes(l.id)).map((l) => kept[l.id] ?? l.branch)
+      return { blocked: ['repair_base_changed', `the run worktree ${wt.path} changed while the repairers worked from ${start.slice(0, 10)}, so ${merged.length ? `only ${merged.join(', ')} was` : 'nothing was'} merged. Their work stays on ${on.join(', ')}`] }
+    }
     if ((await head(this.d.run, wt.path)) !== start || await dirty(wt.path)) return moved()
     let into = start // the run head the next merge expects
     for (const [i, lane] of lanes.entries()) {
@@ -1944,11 +1987,9 @@ export class Engine {
       if (!m.merged) problems[i] = m.conflicts?.length ? `merge conflict in ${m.conflicts.join(', ')}` : `merge failed: ${m.error}`
       else { into = m.head; merged.push(lane.id) }
     }
+    const kept = await this.releaseLanes(runId)
     for (const [i, lane] of lanes.entries()) {
-      if (!problems[i]) continue
-      let on = lane.branch
-      try { if (await onBranch(lane)) on = await setAside(lane) ?? on } catch (e) { note(`repair lane ${lane.id}: ${why(e)}`) }
-      note(`repair lane ${lane.id} not merged: ${problems[i]}. Its work stays on ${on}; its findings go to one repairer`)
+      if (problems[i]) note(`repair lane ${lane.id} not merged: ${problems[i]}. Its work stays on ${kept[lane.id] ?? lane.branch}; its findings go to one repairer`)
     }
     const results = settled.map((s) => s.value)
     // a usage limit or a wrong model ends the round as it does for one repairer; what the peer delivered is already merged

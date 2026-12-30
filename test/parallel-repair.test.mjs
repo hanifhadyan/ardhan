@@ -389,7 +389,72 @@ test('a stop while the repairers work: cancelled, nothing merged, no agent left 
   assert.equal(t.repairs.length, 2)
   assert.ok(t.out.agents.every((a) => a.status !== 'running'))
   assert.equal(read(t, 'src/a.js'), 'export const v = 1\n')
-  for (const x of t.out.tasks) assert.equal(await show(t, x.worktree.branch, fileOf[x.id]), 'export const v = 2\n')
+  await setAside(t, 'export const v = 2\n')
+})
+
+/** Each lane's work is on a kept branch and its task branch holds nothing the run lacks. */
+async function setAside(t, text) {
+  for (const x of t.out.tasks) {
+    assert.equal(await show(t, `${x.worktree.branch}-kept-r2`, fileOf[x.id]), text)
+    assert.deepEqual(await revs(t.repo, `${t.out.worktree.branch}..${x.worktree.branch}`), [])
+  }
+}
+
+// a stop releases the lanes at once; a killed engine cannot, so the next execution does
+for (const how of ['stopped', 'killed']) {
+  test(`a ${how} repair round, then one repairer: the lane work is kept and a later phase can use the task branches`, async () => {
+    let resumed = false
+    const { repair } = together(async (id, req, ctx) => {
+      write(req.cwd, fileOf[id], 'export const v = 2\n')
+      if (id === 'T1') await git(run, req.cwd, ['commit', '-q', '-a', '-m', 'fix']) // T2's edit stays uncommitted
+      ctx.engine.cancel(ctx.id)
+      return { stopReason: 'cancelled', error: 'stopped' }
+    })
+    let release
+    const t = await team(both, (id, req, ctx) => (resumed ? fixBoth(id, req) : repair(id, req, ctx)), { before: (ctx) => {
+      if (how !== 'killed') return
+      release = ctx.engine.releaseLanes
+      ctx.engine.releaseLanes = async () => ({})
+    } })
+    assert.equal(t.out.stage, 'cancelled', JSON.stringify(t.out.blocked))
+    if (release) t.engine.releaseLanes = release
+    else await setAside(t, 'export const v = 2\n')
+    write(t.repo, '.ardhan/project.json', JSON.stringify({ checks: { unit: 'node check.mjs' }, maxRounds: 4, lessons: false, maxEngineers: 1 }))
+    resumed = true
+    t.engine.d.store.update(t.id, (x) => { x.outcome = null; delete x.blocked })
+    t.out = await t.engine.execute(t.id, {})
+    assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+    assert.equal(t.repairs.at(-1).id, null) // the serial recovery
+    await setAside(t, 'export const v = 2\n')
+    // a continued run has no record of the task worktrees: it finds only the branches
+    assert.equal(await t.engine.dropTaskWorktrees(t.id), true)
+    t.engine.d.store.update(t.id, (x) => { for (const u of x.tasks) delete u.worktree })
+    const again = await t.engine.taskWorktree(t.id, 'T1', await sha(t.out.worktree.path))
+    assert.equal(await sha(again.path), await sha(t.out.worktree.path))
+    // work that is not a lane's stays refused and is never reset
+    await commit(again.path, 'src/a.js', 'export const v = "mine"\n')
+    const mine = await sha(again.path)
+    await git(run, t.repo, ['worktree', 'remove', '--force', again.path])
+    t.engine.d.store.update(t.id, (x) => { delete x.tasks[0].worktree })
+    await t.engine.releaseLanes(t.id)
+    await assert.rejects(t.engine.taskWorktree(t.id, 'T1', await sha(t.out.worktree.path)), /commits not on the run branch/)
+    assert.equal(await sha(t.repo, again.branch), mine)
+  })
+}
+
+test('a commit-msg hook that wants conventional subjects accepts the repair merges, each of its checked commit', async () => {
+  const { repair } = together()
+  const t = await team(both, repair, atRepair((ctx) => {
+    const hook = join(ctx.repo, '.git', 'hooks', 'commit-msg')
+    writeFileSync(hook, '#!/bin/sh\nhead -n 1 "$1" | grep -Eq "^(chore|fix|feat)(\\([a-z]+\\))?: "\n', { mode: 0o755 })
+  }))
+  assert.equal(t.out.stage, 'ready', notes(t))
+  assert.equal(t.repairs.length, 2, notes(t))
+  const merges = (await git(run, t.out.worktree.path, ['log', '--merges', '--grep', '^chore(repair)', '--format=%s|%P', '-E'])).stdout
+  for (const id of ['T1', 'T2']) {
+    const lane = await sha(t.repo, t.out.tasks.find((x) => x.id === id).worktree.branch)
+    assert.match(merges, new RegExp(`chore\\(repair\\): merge the ${id} repair\\|\\S+ ${lane}`))
+  }
 })
 
 const sha = async (dir, ref = 'HEAD') => (await git(run, dir, ['rev-parse', ref])).stdout.trim()
@@ -472,8 +537,15 @@ test('a commit on the run branch between two merges: the second is not merged, t
   } })
   assert.equal(t.out.stage, 'blocked', notes(t))
   assert.equal(t.out.blocked.reason, 'repair_base_changed')
-  assert.match(t.out.blocked.detail, /only T1 was merged/)
+  assert.match(t.out.blocked.detail, /only T1 was merged\. Their work stays on \S+-t2-kept-r2$/)
+  assert.doesNotMatch(BLOCKED.repair_base_changed, /nothing/) // one lane was merged
   assert.equal(read(t, 'src/b.js'), 'export const v = 1\n')
+})
+
+test('the Build chapter does not count an integration repair as the task\'s build', () => {
+  const step = (key, startedAt, endedAt, more) => ({ key, task: 'T1', state: 'done', startedAt, endedAt, ...more })
+  const [build] = timelineOf({ stage: 'ready', tasks: [{ id: 'T1', title: 'Build a', state: 'merged' }], steps: [step('implement', 10, 20), step('repair', 500, 900, { integration: true })] })
+  assert.deepEqual([build.title, build.startedAt, build.endedAt, build.events[0].endedAt], ['Build', 10, 20, 20])
 })
 
 for (const stopReason of ['stalled', 'timeout']) {
