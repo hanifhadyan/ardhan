@@ -48,12 +48,12 @@ const given = (prompt) => ({
  * A run on a fresh repo. `tester(info, n, args)` (`info.lane`: web, android or mixed; `n`: the try of that lane) returns an agent
  * answer to give back as is, or { status?, media?, doc? } for the manifest it writes; by default every case passes with a screenshot.
  */
-async function setup({ text = SPEC, tester = () => ({}), check = 'process.exit(0)', repair } = {}) {
+async function setup({ text = SPEC, tester = () => ({}), check = 'process.exit(0)', repair, files = {} } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'ardhan-parallel-'))
   await git(run, repo, ['init', '-q', '-b', 'main'])
   await git(run, repo, ['config', 'user.email', 't@t'])
   await git(run, repo, ['config', 'user.name', 't'])
-  put(repo, { 'check.mjs': check, 'app.js': 'export const a = 1\n', '.gitignore': 'out/\n', '.ardhan/project.json': JSON.stringify({ checks: { unit: 'node check.mjs' }, maxRounds: 4, lessons: false, crossCheck: 'off' }) })
+  put(repo, { 'check.mjs': check, 'app.js': 'export const a = 1\n', '.gitignore': 'out/\n', '.ardhan/project.json': JSON.stringify({ checks: { unit: 'node check.mjs' }, maxRounds: 4, lessons: false, crossCheck: 'off' }), ...files })
   await git(run, repo, ['add', '-A'])
   await git(run, repo, ['commit', '-q', '-m', 'init'])
   process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
@@ -346,6 +346,46 @@ test('a flow the two platforms share is run by one tester in order', async () =>
   const out = await t.engine.execute(t.id, {})
   ready(out)
   serial(t, out)
+})
+
+/** A repo with a lockfile; `npm ci` is faked: it makes node_modules, and in a tester checkout answers `lane()`. */
+async function withDeps(lane) {
+  const t = await setup({
+    files: {
+      '.gitignore': 'out/\nnode_modules/\n',
+      'package.json': JSON.stringify({ name: 'x', version: '1.0.0', dependencies: { y: '1.0.0' } }),
+      'package-lock.json': '{}\n',
+    },
+  })
+  const real = t.engine.d.run
+  const installs = []
+  t.engine.d.run = async (argv, o) => {
+    if (!argv.includes('npm') || !argv.includes('ci')) return real(argv, o)
+    mkdirSync(join(o.cwd, 'node_modules'), { recursive: true })
+    if (!o.cwd.includes('ardhan-tester-tree-')) return { code: 0, stdout: '', stderr: '' }
+    installs.push({ cwd: o.cwd, argv })
+    return lane()
+  }
+  return { ...t, installs }
+}
+
+test('each checkout gets its own dependency install, with scripts off and the skipped-script hint logged', async () => {
+  const t = await withDeps(() => ({ code: 0, stdout: '@prisma/client did not initialize yet\n', stderr: '' }))
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.deepEqual(t.installs.map((i) => i.cwd).sort(), t.testers.map((i) => i.tree).sort())
+  assert.ok(t.installs.every((i) => i.argv.includes('--ignore-scripts')))
+  assert.ok(logged(out, /install scripts are off/))
+})
+
+test('a dependency install that fails in a checkout: one tester, the checkouts removed, the failure and the hint logged', async () => {
+  const t = await withDeps(() => ({ code: 1, stdout: '', stderr: 'gyp ERR! build error\nnpm error boom\n' }))
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  serial(t, out)
+  assert.ok(logged(out, /no separate checkouts \(dependency install failed: npm error boom\)/))
+  assert.ok(logged(out, /install scripts are off/))
+  assert.deepEqual(await t.worktrees(), [])
 })
 
 const CASES = (realTest) => realTestCases(spec(realTest))

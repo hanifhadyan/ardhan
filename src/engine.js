@@ -2423,6 +2423,8 @@ export class Engine {
                   install: async (dir) => {
                     if (!existsSync(join(wt.path, 'node_modules')) || !(await depsStamp(this.d.run, dir))) return
                     const r = await this.d.run(installCommand(dir, { repo: run.repo }), { cwd: dir, timeoutMs: 900_000, signal: jobSignal, scrub: true, env: installEnv(run.repo) })
+                    const hint = homeInstallScripts(run.repo) ? '' : skippedScriptHint(`${r.stdout}\n${r.stderr}`, run.repo)
+                    if (hint) note(hint)
                     if (r.code !== 0) throw new Error(`dependency install failed: ${String(r.stderr).trim().split('\n').at(-1).slice(0, 200)}`)
                   },
                 })
