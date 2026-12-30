@@ -217,7 +217,7 @@ test('a team run: the tester runs once on the whole branch, never on a task unit
 
 // ---------------------------------------------------------------- AC2 isolation
 
-test('isolation: its own port, throwaway data outside the worktree (removed), a safe DB name, an evidence folder, the proof folder readable', async () => {
+test('isolation: its own port, throwaway data outside the worktree (removed), a safe DB name, an evidence folder, only its own folders granted', async () => {
   let info
   const t = await setup({ tester: (i) => { info = i; mkdirSync(i.dataDir, { recursive: true }); writeFileSync(join(i.dataDir, 'x'), 'y'); return {} } })
   const out = await t.engine.execute(t.id, {})
@@ -228,7 +228,7 @@ test('isolation: its own port, throwaway data outside the worktree (removed), a 
   assert.match(info.db, /^ardhan_test_[a-z0-9_]+_r1_[a-z0-9]{6}$/)
   assert.ok(info.db.length <= 63)
   assert.match(info.evidence, new RegExp(`^${join(t.proof(), 'tester', 'r1-').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[A-Za-z0-9]{6}$`))
-  assert.deepEqual(t.of('tester')[0].addDirs, [t.proof()])
+  assert.deepEqual(t.of('tester')[0].addDirs, [info.evidence, info.dataDir]) // never the whole proof folder
   assert.equal(t.of('tester')[0].dataDir, info.dataDir, 'the engine hands the backend the attempt\'s data folder, which holds its empty config folder')
   assert.match(t.of('tester')[0].prompt, /bind the app to 127\.0\.0\.1 on port \d+/)
   assert.equal(logged(out, /tester left/), false)
