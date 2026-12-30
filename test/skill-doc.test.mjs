@@ -328,6 +328,8 @@ test('README, reference and the plan describe the parallel work and that review 
   for (const n of [1, 2, 3, 4]) assert.match(plan, new RegExp(`### ${n}\\. `), `phase ${n}`)
   assert.match(plan, /Keep review and real testing concurrent/)
   assert.match(plan, /ten comparable builds/)
+  // every resume restarts the time `status` prints, so elapsed time is read from the record
+  assert.match(plan, /\| Elapsed time \| `ready\.at` minus the `startedAt` of the first `implementer` agent, both from `ardhan status <RUN> --json` \(pauses included/)
   for (const measure of ['Elapsed time', 'Repair attempts', 'Failed tester attempts', 'New tokens', 'Missed defects']) assert.ok(plan.includes(`| ${measure} |`), measure)
 })
 

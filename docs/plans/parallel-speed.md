@@ -42,7 +42,7 @@ Question: on a revision the review blocks, the tester's run is often repeated af
 a clean review?
 
 Today the tester and the reviewers start together. A failed check, regression test or local security check already starts
-neither, and that revision is never counted as tested: READY needs the proof of its own head.
+neither, and that revision is never counted as tested.
 
 ## The comparison
 
@@ -66,7 +66,8 @@ With R for a review and T for a real test:
 - Tester runs: deferring saves one for each such blocked round. This is its one clear gain.
 - Extra rounds: when the test also fails on a blocked revision, the failure is found late. That is one more repair out of
   `maxRounds`, and more time at any T.
-- Coverage: both orders end with the test passed on the READY head. The UI and UX reviewers wait for the tester's
+- Coverage: both orders end with each case passed on the READY head, or kept from an earlier head because no later repair
+  was judged able to change it (a docs- or test-only one, for example). The UI and UX reviewers wait for the tester's
   screenshots, so deferring would also hold them back or let them judge blind.
 - State: the engine never re-runs a `not-run` case. Deferral would need its own state; recording a deferred case as
   `not-run` would drop it from later rounds.
@@ -90,7 +91,7 @@ and real-test cases. For each run record:
 
 | Measure | Where |
 |---|---|
-| Elapsed time | the run's time in `ardhan status <RUN>` at READY (from the first build step, pauses included, planning not) |
+| Elapsed time | `ready.at` minus the `startedAt` of the first `implementer` agent, both from `ardhan status <RUN> --json` (pauses included, planning not). Not the time `ardhan status` prints: every resume restarts it |
 | Repair attempts | `repairer` agents in `ardhan status <RUN> --json` |
 | Failed tester attempts | lines with `tester did not answer (` in `<ARDHAN_HOME>/logs/<RUN>.log` |
 | New tokens | the `tokens:` line of `ardhan status <RUN>` |

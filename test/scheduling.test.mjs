@@ -10,7 +10,7 @@ import { join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nodeRunner, git } from '../src/proc.js'
 import { Engine, sha256 } from '../src/engine.js'
-import { Store, newRun, parseCriteria, realTestCases } from '../src/store.js'
+import { Store, newRun, parseCriteria, realTestCases, summary } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { proofDir } from '../src/proof-report.js'
 
@@ -74,10 +74,14 @@ async function build({ blocks = [], fails = [], check = 'process.exit(0)', first
   const saved = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'set a to 2' }), spec: { title: 'Set a', text: SPEC, sha256: sha256(SPEC) }, criteria: parseCriteria(SPEC) })
   id = saved.id
   const out = await engine.execute(id, {})
-  // whatever the order, READY means the real test passed on the very head that is ready: nothing left out counts as passed
+  // every repair here touches app.js, so the case is run again and READY carries a pass on its own head (a docs- or test-only
+  // repair would keep the earlier one)
   assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
   assert.equal(out.tester.head, out.ready.head)
   assert.deepEqual(out.tester.cases['AC1#1'], { status: 'pass', head: out.ready.head, surface: 'web browser' })
+  // the plan's elapsed time reads these two from `status --json`; unlike `execStartedAt`, no resume rewrites them
+  const shown = summary(out)
+  assert.ok(shown.ready.at >= shown.agents.find((a) => a.role === 'implementer').startedAt)
   return { calls, proofAtRepair }
 }
 
