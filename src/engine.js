@@ -24,6 +24,7 @@ import { resolveStyle, rtkCompress, approxTokens } from './style.js'
 import { runSkills, isUiPath } from './run-skills.js'
 import { scopePaths } from './ticket.js'
 import { tasksOf, ownsPath, nextTasks, teamStatus, ownedFiles } from './team.js'
+import { repairLanes } from './parallel-repair.js'
 import { forgeOf, repoForge, createDraft, updateBody, readBody, bodyHash, spliceSection, parseMrRef, markReady, addReviewer, addAssignee, currentUser, recentReviewers, localMediaPaths, mrBody, mergeGuide, openMinors, tooLong, mrTitle, readMr, mrKey, readCiStatus, readDiscussions, findPairedMrs, reviewTooLong, sameNit, BODY_MAX } from './forge.js'
 import { moveTicket, commentTicket, assignTicket, readTicket, parseRef } from './tracker.js'
 import { MR_REVIEW_SCHEMA, mrReviewPrompt, renderReview, ciRow, compareChecks, mergeCross, mergeFixed, mergeable, reconcilePrior, carryOutOfScope, countsOf, headline, saveReview, loadReview } from './review.js'
@@ -671,7 +672,7 @@ function findingsToItems(report, source) {
   const items = []
   for (const f of report?.findings || []) {
     if (f.severity !== 'CRITICAL' && f.severity !== 'MAJOR') continue
-    items.push({ fp: `${source}:${f.file}:${String(f.title).toLowerCase().replace(/\W+/g, ' ').trim().slice(0, 80)}`, text: findingText(f) })
+    items.push({ fp: `${source}:${f.file}:${String(f.title).toLowerCase().replace(/\W+/g, ' ').trim().slice(0, 80)}`, text: findingText(f), ...(f.file && { file: String(f.file) }) })
   }
   for (const c of report?.criteria || []) {
     if (!c.met) items.push({ fp: `ac:${c.id}`, text: `${c.id} is not met. Reviewer: ${String(c.evidence).slice(0, 500)}` })
@@ -1769,6 +1770,79 @@ export class Engine {
   }
 
   /**
+   * The lanes of repairLanes at once, each in its first task's worktree fast-forwarded to the run's head, merged into the run
+   * branch only after every one has ended. A lane is merged when it answered, committed something and changed only its own
+   * files; else its work stays on its task branch and its findings go to the one repairer. A stop or a thrown agent merges
+   * nothing. `ask(lane)`: its repairer (`lane.tree` is set). → null (no separate worktrees, nothing dispatched),
+   * `{ impl }` (nothing left to repair, or a usage limit or model mismatch for the caller), `{ left }` or `{ blocked }`.
+   */
+  async parallelRepair(runId, { wt, lanes, round, signal, tried, ask }) {
+    const note = (text) => this.log({ id: runId }, text)
+    const g = (cwd, ...args) => git(this.d.run, cwd, args)
+    const dirty = async (cwd) => {
+      const st = await g(cwd, 'status', '--porcelain')
+      return st.code !== 0 || st.stdout.split('\n').some((l) => l && !AGENT_DIRS.test(l.slice(3)))
+    }
+    const start = await head(this.d.run, wt.path)
+    try {
+      if (await dirty(wt.path)) throw new Error('the run worktree has uncommitted files')
+      for (const lane of lanes) {
+        const w = await this.taskWorktree(runId, lane.id, start)
+        if (await dirty(w.path)) throw new Error(`${w.path} holds uncommitted work`)
+        // a branch ahead of `start` (a stopped round's commits) stays as it is and is judged with the rest; a diverged one refuses
+        if ((await g(w.path, 'merge', '--ff-only', start)).code !== 0) throw new Error(`branch ${w.branch} has commits the run branch lacks`)
+        await this.syncDeps(runId, w, tried, signal) // the run's head may have moved a lockfile since the task was built
+        Object.assign(lane, { tree: w.path, branch: w.branch })
+      }
+    } catch (e) {
+      signal.throwIfAborted()
+      note(`repair: one repairer, no separate worktrees (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`)
+      return null
+    }
+    this.stage(runId, 'repair', { round }) // an install may have moved the stage
+    note(`repair round ${round}: ${lanes.length} repairers at once (${lanes.map((l) => l.id).join(', ')})`)
+    const settled = await Promise.allSettled(lanes.map((lane) => this.step(runId, 'repair', `Repair round ${round}`, () => ask(lane), round, lane.id)))
+    signal.throwIfAborted()
+    const thrown = settled.find((s) => s.status === 'rejected')
+    if (thrown) throw thrown.reason
+
+    const problem = async (lane, res) => {
+      if (!res.ok) return res.error ?? res.stopReason
+      if (/^\s*(BLOCKED|DISPUTED):/i.test(res.text)) return res.text.trim().split('\n')[0].slice(0, 200)
+      await this.commitLeftovers(runId, { path: lane.tree })
+      if (await dirty(lane.tree)) return 'its work could not be committed'
+      if ((await g(lane.tree, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() !== lane.branch) return `it left the branch ${lane.branch}`
+      if ((await g(lane.tree, 'merge-base', '--is-ancestor', start, 'HEAD')).code !== 0) return `it rewrote history before ${start.slice(0, 10)}`
+      // --no-renames: a rename's source is a deletion, and it counts
+      const diff = await g(lane.tree, 'diff', '--name-only', '--no-renames', '-z', start, 'HEAD')
+      if (diff.code !== 0) return 'its changes cannot be read'
+      const changed = diff.stdout.split('\0').filter(Boolean)
+      if (!changed.length) return 'it changed nothing'
+      const outside = changed.filter((p) => !ownsPath(lane.files, p))
+      return outside.length ? `it changed files it does not own: ${outside.slice(0, 10).join(', ')}` : null
+    }
+    const problems = []
+    for (const [i, lane] of lanes.entries()) problems.push(await problem(lane, settled[i].value))
+    signal.throwIfAborted() // a stop that came while the lanes were checked merges nothing
+    if ((await head(this.d.run, wt.path)) !== start || await dirty(wt.path)) {
+      return { blocked: ['repair_base_changed', `the run worktree ${wt.path} changed while the repairers worked from ${start.slice(0, 10)}, so nothing was merged. Their work stays on ${lanes.map((l) => l.branch).join(', ')}`] }
+    }
+    for (const [i, lane] of lanes.entries()) {
+      if (problems[i]) continue
+      // the task's own checks never saw this commit: mergeTask must not move run.verified to an older checked head
+      this.updateUnit(runId, lane.id, (u) => { delete u.checkedHead })
+      const m = await this.mergeTask(runId, lane.id)
+      if (!m.merged) problems[i] = m.conflicts?.length ? `merge conflict in ${m.conflicts.join(', ')}` : `merge failed: ${m.error}`
+    }
+    lanes.forEach((lane, i) => { if (problems[i]) note(`repair lane ${lane.id} not merged: ${problems[i]}. Its work stays on ${lane.branch}; its findings go to one repairer`) })
+    // a usage limit or a wrong model ends the round as it does for one repairer; what the peer delivered is already merged
+    const fatal = settled.map((s) => s.value).find((r) => !r.ok && (r.quota || isUsageLimit(r.error) || r.mismatch))
+    if (fatal) return { impl: fatal }
+    const left = lanes.flatMap((lane, i) => (problems[i] ? lane.items : []))
+    return left.length ? { left } : { impl: { ok: true, text: lanes.map((lane, i) => `${lane.id}: ${settled[i].value.text}`).join('\n') } }
+  }
+
+  /**
    * A blocked or stopped team run the user resumes: every task that is not merged gets fresh attempts, a blocked task
    * is tried again (a failed merge only merges again, it has nothing to rebuild) and `note` reaches each retried task's brief.
    */
@@ -1973,9 +2047,21 @@ export class Engine {
       const judged = this.unitState(runId, key).tester?.head
       const workedOn = !judged || verifyOnly || (humanChanged && round === firstRound) || judged !== await head(this.d.run, wt.path) ? [] : items
       const images = this.designImages(run)
-      const impl = verifyOnly ? { ok: true, text: '' } : await step(repairing ? 'repair' : 'implement', repairing ? `Repair round ${round}` : 'Implement', async () => this.agent(runId, repairing ? 'repairer' : 'implementer', route, {
+      // A team's combined verification round: findings with separate owners get a repairer each, at once (parallel-repair.js).
+      // Only the plain repair rung: a debugger note, the stronger model and partial work of a stopped round stay with one.
+      const lanes = !verifyOnly && unit.verifyFirst && repairing && !inherited.length && !debugNote && !escalated && !lastRound && cfg.maxEngineers > 1 ? repairLanes(items, tasksOf(unit.spec)) : null
+      const split = lanes && await this.parallelRepair(runId, {
+        wt, lanes, round, signal, tried: ctx.depsTried,
+        ask: (lane) => this.agent(runId, 'repairer', route, {
+          parent, cwd: lane.tree, signal,
+          prompt: implementerBrief({ goal: unit.goal, spec: unit.spec, images, worktree: lane.tree, round, items: lane.items, minors: openMinors(this.unitState(runId, key)).filter((m) => ownsPath(lane.files, String(m.file))).map(minorText), style, task: lane, approval: run.approval, skills: this.skillsFor(run, 'repairer', { goal: run.goal, paths: lane.files, images: images.length > 0, tree: lane.tree }), lessons: this.lessonsFor(run) }),
+        }, lane.id),
+      })
+      if (split?.blocked) return blocked(...split.blocked)
+      const asked = split?.left ?? items // what the one repairer is given: everything, or what no lane delivered
+      const impl = verifyOnly ? { ok: true, text: '' } : split?.impl ?? await step(repairing ? 'repair' : 'implement', repairing ? `Repair round ${round}` : 'Implement', async () => this.agent(runId, repairing ? 'repairer' : 'implementer', route, {
         parent, cwd: wt.path, signal,
-        prompt: implementerBrief({ goal: unit.goal, spec: unit.spec, images, worktree: wt.path, round, items, debugNote, minors: items.some((i) => !/^(note|agent):/.test(i.fp)) ? openMinors(this.unitState(runId, key)).map(minorText) : [], escalated: escalated || lastRound, style, task: unit.task, integration: unit.verifyFirst, approval: run.approval, failurePass: !repairing && wantsFailurePass(cfg.crossCheck, scopePaths(unit.spec), cfg.riskyPaths || undefined), skills: this.skillsFor(run, repairing ? 'repairer' : 'implementer', { goal: run.goal, paths: scopePaths(unit.spec), images: images.length > 0, tree: wt.path }), lessons: this.lessonsFor(run) }),
+        prompt: implementerBrief({ goal: unit.goal, spec: unit.spec, images, worktree: wt.path, round, items: asked, debugNote, minors: asked.some((i) => !/^(note|agent):/.test(i.fp)) ? openMinors(this.unitState(runId, key)).map(minorText) : [], escalated: escalated || lastRound, style, task: unit.task, integration: unit.verifyFirst, approval: run.approval, failurePass: !repairing && wantsFailurePass(cfg.crossCheck, scopePaths(unit.spec), cfg.riskyPaths || undefined), skills: this.skillsFor(run, repairing ? 'repairer' : 'implementer', { goal: run.goal, paths: scopePaths(unit.spec), images: images.length > 0, tree: wt.path }), lessons: this.lessonsFor(run) }),
       }, task), round)
       live() // an agent that finished just before the stop leaves its work uncommitted: the partial-work resume path takes it
       if (!impl.ok) {
