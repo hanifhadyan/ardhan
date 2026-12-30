@@ -617,6 +617,7 @@ function readAppMap(evidence) {
 /**
  * Two testers' app maps as one. Each was told to carry the earlier map into its own, so a later map adds, under the same heading,
  * only the lines the map so far does not have there.
+ * shortcut: line by line, so a new block under a shared heading can lose a fence line it shares; a map per lane if maps come out garbled.
  */
 function joinMaps(maps) {
   const sections = new Map() // heading ('' before the first) → its lines
