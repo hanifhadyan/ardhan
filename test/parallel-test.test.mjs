@@ -352,6 +352,8 @@ for (const [name, realTest] of [
   ['a web case that needs what the mobile app made', `### Web\n- AC1 · web browser · input: open the list · expected: the entry added in the mobile app is listed\n${ANDROID}`],
   ['a case that refers back to one above', `### Web\n- AC1 · web browser · input: open the list · expected: the entry added above is listed\n${ANDROID}`],
   ['an Android case that needs what the site made', `${WEB}### Android\n- AC1 · Android app · input: open the list · expected: the entry added on the site is listed\n`],
+  ['a web case on a real phone', `### Web\n- AC1 · mobile web browser on a real phone · input: x · expected: y\n${ANDROID}`],
+  ['a web case on a physical Pixel phone', `### Web\n- AC1 · browser on a physical Pixel phone · input: x · expected: y\n${ANDROID}`],
 ]) {
   test(`testGroups: ${name} stays with one tester`, () => assert.equal(split(realTest), null))
 }

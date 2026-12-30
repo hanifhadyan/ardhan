@@ -14,7 +14,8 @@ function platformOf(surface) {
   const android = /\bandroid\b/i.test(surface)
   if (android === /\b(?:web|browser)\b/i.test(surface)) return null
   if (android) return 'android'
-  return /\b(?:emulator|device|native)\b/i.test(surface) ? null : 'web'
+  // a web case on a physical phone may use the very device the Android lane drives
+  return /\b(?:emulator|device|native)\b|\b(?:real|physical)\b.*\bphone\b/i.test(surface) ? null : 'web'
 }
 
 // what ties a case to the other side: it names it, or it needs state that was there before
