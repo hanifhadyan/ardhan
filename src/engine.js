@@ -9,6 +9,7 @@ import { constants as fsConstants, openSync, fstatSync, readSync, closeSync, mkd
 import { alive, git, gitIdentity, NO_GIT_SELECTORS } from './proc.js'
 import { AGENT_DIRS, DEFAULT_RISKY, detectChecks, homeProjectFile, appMapFile, levelOf, onlyTests, projectConfig, saveMrReviewer, hasTests, roundChecks, finalChecks, installCommand, jsWorkspace, installEnv, homeInstallScripts, skippedScriptHint } from './checks.js'
 import { runChecks, checkItems, isConfigError } from './runner.js'
+import { testGroups, laneCheckouts } from './parallel-test.js'
 import { changes, head, fingerprint, depsStamp, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes } from './repo.js'
 import { securityGate, securityHits, pushBlocker } from './security-checks.js'
 import { runAgent, isQuotaError } from './agents.js'
@@ -593,31 +594,40 @@ function loadAppMap(repo) {
   try { return readFileSync(appMapFile(repo), 'utf8').trim().slice(0, APP_MAP_MAX) || undefined } catch { return undefined }
 }
 
-/**
- * Saves the tester's `<evidence>/app-map.md` redacted as the repo's app map (outside the repo, atomic). Nothing happens, and nothing is
- * logged, for no file, an empty one or one that is not a regular file (a symlink). A map over the cap keeps the old one; a failed save
- * leaves it too. Both log one line: the map is a help, never a reason to fail the run.
- */
-function saveAppMap(evidence, repo, note) {
+/** The trimmed text of `<evidence>/app-map.md`; '' for no file or one that is not a regular file (a symlink). Throws when it cannot be read. */
+function readAppMap(evidence) {
+  // lstat refuses a symlink on every platform (win32 has no O_NOFOLLOW); the opened descriptor must then be that same file (dev/ino,
+  // bigint: NTFS ids are 64-bit), or a process the tester left running swapped it in between. O_NONBLOCK keeps a FIFO swapped in
+  // after the lstat from hanging the open (the isFile check then refuses it).
+  const file = join(evidence, 'app-map.md')
+  let st
+  try { st = lstatSync(file, { bigint: true }) } catch (e) { if (e?.code === 'ENOENT') return ''; throw e }
+  if (!st.isFile()) return ''
+  const fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0))
   try {
-    // lstat refuses a symlink on every platform (win32 has no O_NOFOLLOW); the opened descriptor must then be that same file (dev/ino,
-    // bigint: NTFS ids are 64-bit), or a process the tester left running swapped it in between. O_NONBLOCK keeps a FIFO swapped in
-    // after the lstat from hanging the open (the isFile check then refuses it).
-    const file = join(evidence, 'app-map.md')
-    let st
-    try { st = lstatSync(file, { bigint: true }) } catch (e) { if (e?.code === 'ENOENT') return; throw e }
-    if (!st.isFile()) return
-    const fd = openSync(file, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0))
-    let text
-    try {
-      const fst = fstatSync(fd, { bigint: true })
-      if (!fst.isFile() || fst.dev !== st.dev || fst.ino !== st.ino) return
-      const buf = Buffer.alloc(APP_MAP_MAX * 4 + 1) // 4 bytes is the longest UTF-8 character: more than this is over the cap
-      let n = 0
-      for (let r; n < buf.length && (r = readSync(fd, buf, n, buf.length - n, n)) > 0;) n += r
-      text = buf.toString('utf8', 0, n).trim()
-    } finally { closeSync(fd) }
-    if (!text) return
+    const fst = fstatSync(fd, { bigint: true })
+    if (!fst.isFile() || fst.dev !== st.dev || fst.ino !== st.ino) return ''
+    const buf = Buffer.alloc(APP_MAP_MAX * 4 + 1) // 4 bytes is the longest UTF-8 character: more than this is over the cap
+    let n = 0
+    for (let r; n < buf.length && (r = readSync(fd, buf, n, buf.length - n, n)) > 0;) n += r
+    return buf.toString('utf8', 0, n).trim()
+  } finally { closeSync(fd) }
+}
+
+/**
+ * Saves the testers' `app-map.md` files redacted as the repo's app map (outside the repo, atomic): two testers' maps one after the
+ * other, or the first one when both do not fit. Nothing happens, and nothing is logged, without a map (readAppMap). A map over the cap
+ * keeps the old one; a failed save leaves it too. Both log one line: the map is a help, never a reason to fail the run.
+ */
+function saveAppMap(evidences, repo, note) {
+  try {
+    const maps = evidences.map(readAppMap).filter(Boolean)
+    if (!maps.length) return
+    let text = maps.join('\n\n')
+    if (maps.length > 1 && text.length > APP_MAP_MAX) {
+      note(`app map: the testers' maps do not fit together in ${APP_MAP_MAX} characters; only the first is saved`)
+      text = maps[0]
+    }
     const over = (n) => note(`app map not saved: ${n} is over the ${APP_MAP_MAX} character cap; the earlier map is kept`)
     if (text.length > APP_MAP_MAX) return over(`its ${text.length} characters`)
     const value = redact(text).value // a short secret becomes <REDACTED>: the saved text can grow, and the next prompt would cut its end
@@ -815,8 +825,8 @@ export class Engine {
     const roles = this.d.roles()
     let route = typeof routeKey === 'string' ? roles[routeKey] : routeKey
     needRoute(role, route)
-    // the task id keeps two engineers that start in the same millisecond apart
-    const id = `${role}${task ? `-${task.toLowerCase()}` : ''}-${Date.now().toString(36)}`
+    // the task id keeps two engineers that start in the same millisecond apart, the lane two testers
+    const id = `${role}${task ? `-${task.toLowerCase()}` : ''}${args.lane ? `-${args.lane}` : ''}-${Date.now().toString(36)}`
     // A route object (the cross-check pick) is GPT or its Claude fallback; both have their own effort.
     const effort = DEFAULT_EFFORT[typeof routeKey === 'string' ? routeKey : route.provider === 'codex' ? 'cross_check' : 'cross_check_fallback']
     // The record is made when the backend is dispatched (`running`), or at the end for an agent that never was (`cancelled`).
@@ -859,8 +869,8 @@ export class Engine {
       return !res.ok && limit.aborted && !args.signal?.aborted ? { ...res, stopReason: 'timeout', error: `${role} ran past its time limit, stopped` } : res
     }
     // A reviewer, debugger or planner must not edit: its worktree is compared before and after. So must the tester, which has a shell
-    // (it starts the app) but keeps everything it writes outside the worktree.
-    const guard = (limits.readOnly || role === 'tester') && args.cwd && [run.worktree?.path, ...(run.tasks ?? []).map((t) => t.worktree?.path)].includes(args.cwd)
+    // (it starts the app) but keeps everything it writes outside the worktree. A `lane` tester's own checkout is guarded the same way.
+    const guard = (limits.readOnly || role === 'tester') && args.cwd && (args.lane || [run.worktree?.path, ...(run.tasks ?? []).map((t) => t.worktree?.path)].includes(args.cwd))
     // Guarded agents of one worktree run side by side (the tester beside the reviewers): they share one window with one baseline, taken by
     // the first one in. One that is not alone cannot tell its own edits from a peer's, so each is failed for a change in the window, and
     // only the last one out puts the worktree back. An agent that arrives while the window closes waits, then opens a new one.
@@ -2284,15 +2294,33 @@ export class Engine {
             entries.set(c.key, had ?? notRunCase(c, 'its earlier evidence is gone, needs the main chat'))
             this.log({ id: runId }, e.status === 'pass' ? `test ${c.key}: passed at ${String(e.head).slice(0, 10)}, unchanged` : `test ${c.key}: not run, left to the main chat`)
           }
-          if (toRun.length) {
+          // What one of two parallel testers answered before the other paused or stopped the run is kept for this same revision, spec and
+          // decisions: only the other side runs again.
+          const stamp = sha256(JSON.stringify([sha, unit.spec, brief.decisions]))
+          const saved = last.testerPartial?.stamp === stamp ? last.testerPartial : null
+          for (const c of toRun) {
+            const had = saved?.cases[c.key]
+            if (!had || !entryUsable(had, proof)) continue
+            entries.set(c.key, had)
+            this.log({ id: runId }, `test ${c.key}: answered before the run stopped, kept`)
+          }
+          fresh = new Map(saved?.media)
+          const todo = toRun.filter((c) => !entries.has(c.key))
+          if (todo.length) {
+            const note = (m) => this.log({ id: runId }, m)
+            const ports = new Set() // handed out in this round: two testers never get one port
+            const marks = (cases, got) => () => {
+              const fails = cases.filter((c) => got()?.get(c.key)?.status === 'fail').map((c) => String(c.id)) // one criterion id per failed case
+              return got() && { fails, open: fails.length }
+            }
             // One try = its own port, data folder, database and evidence folder, so a retry (or a resume that repeats this round) never meets
             // a leaked listener, stale data or the evidence a kept case still points to. A failed try's evidence folder is removed: it is new,
-            // nothing refers to it. A good one stays.
-            const attempt = async () => {
+            // nothing refers to it. A good one stays. `group`: { cases, tree, lane? } (parallel-test.js).
+            const attempt = async (group) => {
               let port, dataDir, evidence, at = 'a free port'
-              const note = (m) => this.log({ id: runId }, m)
               try {
-                port = await freePort()
+                do port = await freePort(); while (ports.has(port))
+                ports.add(port)
                 at = join(proof, 'tester')
                 mkdirSync(at, { recursive: true })
                 evidence = mkdtempSync(join(at, `r${round}-`))
@@ -2310,7 +2338,7 @@ export class Engine {
               try {
                 const manifestFile = join(evidence, 'manifest.json')
                 const dbName = testDbName(runId, round, basename(evidence))
-                const text = testerPrompt({ goal: unit.goal, images: brief.images, base, files: brief.files, criteria: parseCriteria(brief.spec, { full: true }).filter((c) => toRun.some((k) => k.id === c.id || k.also?.includes(c.id))), cases: toRun, worktree: wt.path, port, dataDir, dbName, evidenceDir: evidence, proofDir: proof, style, skills: this.skillsFor(run, 'tester', { tree: wt.path }), decisions: brief.decisions, appMap: loadAppMap(run.repo) })
+                const text = testerPrompt({ goal: unit.goal, images: brief.images, base, files: brief.files, criteria: parseCriteria(brief.spec, { full: true }).filter((c) => group.cases.some((k) => k.id === c.id || k.also?.includes(c.id))), cases: group.cases, worktree: group.tree, port, dataDir, dbName, evidenceDir: evidence, proofDir: proof, style, skills: this.skillsFor(run, 'tester', { tree: group.tree }), decisions: brief.decisions, appMap: loadAppMap(run.repo) })
                 const checked = (res) => {
                   // a secret in its own evidence is replaced before the check, so the manifest is not thrown away for it
                   try { redactEvidence(evidence, proof, (m) => this.log({ id: runId }, m)) } catch (e) { return { res, error: `its evidence cannot be redacted (${e?.code ?? 'error'})` } }
@@ -2318,25 +2346,23 @@ export class Engine {
                   try { manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) } catch (e) { return { res, error: `its manifest cannot be read (${e?.code ?? 'not valid JSON'})` } } // the parser's message would quote the file
                   // the extra cases go first: only the matched ones are checked, so one bad extra case does not refuse the manifest
                   let matchedCases
-                  try { matchedCases = matchCases(manifest, toRun, evidence, proof) } catch (e) { return { res, error: String(e?.message ?? e).slice(0, 200) } }
+                  try { matchedCases = matchCases(manifest, group.cases, evidence, proof) } catch (e) { return { res, error: String(e?.message ?? e).slice(0, 200) } }
                   const { got, dropped } = matchedCases
-                  saveAppMap(evidence, run.repo, note)
                   if (dropped) this.log({ id: runId }, `the tester reported ${dropped} extra case${dropped === 1 ? '' : 's'} the spec did not ask for; dropped`)
                   kept = true
-                  return { res, got, media: flowMedia(manifest, [...new Set(cases.map((c) => c.flow))], evidence, proof, note) }
+                  // beside a peer, only its own flows: it never replaces the other side's recording
+                  return { res, got, evidence, media: flowMedia(manifest, [...new Set((group.lane ? group.cases : cases).map((c) => c.flow))], evidence, proof, note) }
                 }
                 // The step covers the manifest check too: output that is no good must show as a failed "Real test", not a done one.
                 let out
-                await this.step(runId, 'tester', 'Real test', async () => {
-                  const res = await this.agent(runId, 'tester', 'tester', { parent, cwd: wt.path, prompt: text, schema: TESTER_SCHEMA, signal: jobSignal, addDirs: [proof], dataDir }, task)
+                const ask = async () => {
+                  const res = await this.agent(runId, 'tester', 'tester', { parent, cwd: group.tree, lane: group.lane, prompt: text, schema: TESTER_SCHEMA, signal: jobSignal, addDirs: [proof], dataDir }, task)
                   if (await listening(port)) this.log({ id: runId }, `tester left 127.0.0.1:${port} listening`)
                   out = res.ok && res.structured ? checked(res) : { res, error: res.error ?? 'no structured result' }
                   return out.error && res.ok ? { ...res, ok: false, error: out.error } : res
-                }, round, undefined, () => {
-                  if (!out?.got) return undefined
-                  const fails = toRun.filter((c) => out.got.get(c.key)?.status === 'fail').map((c) => String(c.id)) // one criterion id per failed case
-                  return { fails, open: fails.length }
-                })
+                }
+                if (group.lane) await ask() // the two sides share one "Real test" step
+                else await this.step(runId, 'tester', 'Real test', ask, round, undefined, marks(group.cases, () => out?.got))
                 return out
               } finally {
                 removeLeft(dataDir, note)
@@ -2344,17 +2370,72 @@ export class Engine {
               }
             }
             const quota = (r) => !r.ok && Boolean(r.quota || isUsageLimit(r.error))
-            let out = await attempt()
-            if (out.error && !out.final && !quota(out.res) && !out.res.mismatch && !jobSignal.aborted) {
-              this.log({ id: runId }, `the tester did not answer (${out.error}); asking it once more`)
-              out = await attempt()
+            const who = (group) => (group.lane ? `the ${group.lane} tester` : 'the tester')
+            const runGroup = async (group) => {
+              const once = async () => {
+                try { return await attempt(group) } catch (e) {
+                  if (!group.lane || e.putBack) throw e // beside a peer, one side's crash never throws away the other's answer
+                  return { error: String(e?.message ?? e).split('\n')[0].slice(0, 200), res: {} }
+                }
+              }
+              let out = await once()
+              if (out.error && !out.final && !quota(out.res) && !out.res.mismatch && !jobSignal.aborted) {
+                this.log({ id: runId }, `${who(group)} did not answer (${out.error}); asking it once more`)
+                out = await once()
+              }
+              if (group.lane && !out.error) {
+                this.updateUnit(runId, key, (x) => {
+                  if (x.testerPartial?.stamp !== stamp) x.testerPartial = { stamp, cases: {}, media: [] }
+                  for (const c of group.cases) x.testerPartial.cases[c.key] = out.got.get(c.key)
+                  x.testerPartial.media.push(...out.media)
+                })
+              }
+              return out
             }
+            // Two independent sides (web and Android) run at once, each in a checkout of its own; anything else runs in order here.
+            const split = testGroups(cases, todo)
+            let copies = null
+            if (split) {
+              try {
+                copies = await laneCheckouts({
+                  run: this.d.run, source: wt.path, sha, lanes: split.map((g) => g.lane), note, worktree: (args) => this.queueWorktree(run.repo, args),
+                  install: async (dir) => {
+                    if (!existsSync(join(wt.path, 'node_modules')) || !(await depsStamp(this.d.run, dir))) return
+                    const r = await this.d.run(installCommand(dir, { repo: run.repo }), { cwd: dir, timeoutMs: 900_000, signal: jobSignal, scrub: true, env: installEnv(run.repo) })
+                    if (r.code !== 0) throw new Error(`dependency install failed: ${String(r.stderr).trim().split('\n').at(-1).slice(0, 200)}`)
+                  },
+                })
+              } catch (e) {
+                signal.throwIfAborted()
+                note(`real test: one tester at a time, no separate checkouts (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`)
+              }
+            }
+            const groups = copies ? split.map((g, i) => ({ ...g, tree: copies.trees[i] })) : [{ cases: todo, tree: wt.path }]
+            let outs
+            try {
+              if (!copies) outs = [await runGroup(groups[0])]
+              else {
+                let settled
+                await this.step(runId, 'tester', 'Real test', async () => {
+                  settled = await Promise.allSettled(groups.map(runGroup)) // both end before anything is cleaned up or thrown
+                  const errors = settled.map((s, i) => (s.status === 'rejected' ? String(s.reason?.message ?? s.reason) : s.value.error && `${groups[i].lane}: ${s.value.error}`)).filter(Boolean)
+                  return { ok: !errors.length, error: errors.join('; ') || undefined }
+                }, round, undefined, marks(todo, () => new Map(settled.flatMap((s) => [...s.value.got]))))
+                const thrown = settled.find((s) => s.status === 'rejected')
+                if (thrown) throw thrown.reason
+                outs = settled.map((s) => s.value)
+              }
+            } finally { await copies?.dispose() }
+            saveAppMap(outs.filter((o) => !o.error).map((o) => o.evidence), run.repo, note)
             signal.throwIfAborted()
             if (jobSignal.aborted) return { aborted: true } // a peer reviewer threw and stopped this agent: its error is the one reported, no case is recorded not-run
-            if (out.error && quota(out.res)) return { paused: out.res }
-            if (out.error) this.log({ id: runId }, `the tester did not answer (${out.error}); its cases stay not-run for the main chat`)
-            for (const c of toRun) entries.set(c.key, out.error ? notRunCase(c, `the tester did not answer (${out.error})`) : out.got.get(c.key))
-            if (!out.error) fresh = out.media
+            const limited = outs.find((o) => o.error && quota(o.res))
+            if (limited) return { paused: limited.res }
+            for (const [i, out] of outs.entries()) {
+              if (out.error) this.log({ id: runId }, `${who(groups[i])} did not answer (${out.error}); its cases stay not-run for the main chat`)
+              else fresh = new Map([...fresh, ...out.media])
+              for (const c of groups[i].cases) entries.set(c.key, out.error ? notRunCase(c, `the tester did not answer (${out.error})`) : out.got.get(c.key))
+            }
             signal.throwIfAborted()
           }
           // one manifest of all the cases, in the spec's order (the kept ones keep their media), then the report: no manual step
@@ -2387,6 +2468,7 @@ export class Engine {
           this.updateUnit(runId, key, (x) => {
             x.tester = { head: sha, cases: Object.fromEntries(cases.map((c) => [c.key, { status: entries.get(c.key).status, head: ran.has(c.key) ? sha : prev?.cases?.[c.key]?.head ?? sha, surface: c.surface }])) }
             x.proofCounts = { head: sha, ...proofCounts(merged) }
+            delete x.testerPartial // the merged proof holds them now
           })
           const fails = cases.filter((c) => entries.get(c.key).status === 'fail').map((c) => {
             const e = entries.get(c.key)

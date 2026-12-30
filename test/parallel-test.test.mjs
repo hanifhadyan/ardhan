@@ -1,0 +1,328 @@
+// Two testers at once: a web flow and an Android flow that share nothing run side by side, each in a checkout of its own, and their
+// answers merge into one proof. Anything unsure stays with one tester. A fake `runAgent` plays every role (the pattern of tester.test.mjs).
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, realpathSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, basename } from 'node:path'
+import { nodeRunner, git } from '../src/proc.js'
+import { Engine, sha256 } from '../src/engine.js'
+import { Store, newRun, parseCriteria, realTestCases } from '../src/store.js'
+import { resolveRoles } from '../src/models.js'
+import { proofDir } from '../src/proof-report.js'
+import { testGroups } from '../src/parallel-test.js'
+import { appMapFile } from '../src/checks.js'
+
+const run = nodeRunner()
+const catalog = { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], codex: ['gpt-6.1-sol'] }
+const spec = (realTest) => `# Set a\n## Goal\nset a to 2\n## Acceptance criteria\n- [ ] AC1: a is 2\n## Scope\n- In: app.js\n## Real test\n${realTest}`
+const WEB = '### Web\n- AC1 · web browser · input: open the page · expected: the page shows 2\n'
+const ANDROID = '### Android\n- AC1 · Android app · input: open the screen · expected: the screen shows 2\n'
+const SPEC = spec(`${WEB}${ANDROID}`)
+const PNG = Buffer.from('89504e470d0a1a0a', 'hex')
+const put = (dir, files) => { for (const [f, text] of Object.entries(files)) { mkdirSync(join(dir, f, '..'), { recursive: true }); writeFileSync(join(dir, f), text) } }
+const report = (role) => ({ ready: true, summary: `${role} said`, criteria: role === 'reviewer' ? [{ id: 'AC1', met: true, evidence: 'app.js:1', not_run: false }] : [], findings: [] })
+
+/** A promise that opens when `n` callers arrived; a caller that waits alone for 10 s throws, so a serial engine fails instead of hanging. */
+function meet(n) {
+  let open
+  let here = 0
+  const all = new Promise((r) => { open = r })
+  return () => {
+    if (++here === n) open()
+    return Promise.race([all, new Promise((r, no) => setTimeout(() => no(new Error('the testers did not overlap')), 10_000).unref())])
+  }
+}
+
+/** What the tester's prompt hands it. */
+const given = (prompt) => ({
+  keys: [...prompt.matchAll(/^- (AC\d+#\d+) · flow:/gm)].map((m) => m[1]),
+  tree: /made the change in this worktree: (.+)/.exec(prompt)[1].trim(),
+  port: Number(/on port (\d+)/.exec(prompt)[1]),
+  dataDir: /Data folder: (\S+) \(outside/.exec(prompt)[1],
+  db: /Database: (\S+)\./.exec(prompt)[1],
+  evidence: /Evidence folder: (\S+)/.exec(prompt)[1],
+})
+
+/**
+ * A run on a fresh repo. `tester(info, n, args)` (`info.lane`: web, android or mixed; `n`: the try of that lane) returns an agent
+ * answer to give back as is, or { status?, media?, doc? } for the manifest it writes; by default every case passes with a screenshot.
+ */
+async function setup({ text = SPEC, tester = () => ({}), check = 'process.exit(0)', repair } = {}) {
+  const repo = mkdtempSync(join(tmpdir(), 'ardhan-parallel-'))
+  await git(run, repo, ['init', '-q', '-b', 'main'])
+  await git(run, repo, ['config', 'user.email', 't@t'])
+  await git(run, repo, ['config', 'user.name', 't'])
+  put(repo, { 'check.mjs': check, 'app.js': 'export const a = 1\n', '.gitignore': 'out/\n', '.ardhan/project.json': JSON.stringify({ checks: { unit: 'node check.mjs' }, maxRounds: 4, lessons: false, crossCheck: 'off' }) })
+  await git(run, repo, ['add', '-A'])
+  await git(run, repo, ['commit', '-q', '-m', 'init'])
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  const store = new Store()
+  const testers = []
+  const tries = {}
+  let id
+  const runAgent = async (a) => {
+    if (a.role === 'implementer') { put(a.cwd, { 'app.js': 'export const a = 2\n' }); return { ok: true, text: 'done', model: a.route.model } }
+    if (a.role === 'repairer') { await repair?.(a); return { ok: true, text: 'done', model: a.route.model } }
+    if (a.role !== 'tester') return { ok: true, text: '', structured: report(a.role), model: a.route.model }
+    const info = given(a.prompt)
+    const cases = info.keys.map((k) => realTestCases(text).find((c) => c.key === k))
+    const sides = new Set(cases.map((c) => c.flow))
+    info.lane = sides.size > 1 ? 'mixed' : [...sides][0].toLowerCase()
+    info.cwd = a.cwd
+    info.signal = a.signal
+    testers.push(info)
+    const n = tries[info.lane] = (tries[info.lane] ?? 0) + 1
+    const said = (await tester(info, n, a)) ?? {}
+    if (said.ok === false) return said
+    mkdirSync(info.evidence, { recursive: true })
+    const flows = {}
+    for (const c of cases) {
+      const file = `shot-${c.key.replace('#', '-')}.png`
+      writeFileSync(join(info.evidence, file), PNG)
+      ;(flows[c.flow] ??= []).push({ criterion: c.key, surface: c.surface, input: c.input, expected: c.expected, actual: c.expected, status: said.status ?? 'pass', media: said.media ?? [{ path: `tester/${basename(info.evidence)}/${file}`, caption: c.key }] })
+    }
+    const doc = said.doc?.(info, flows) ?? { flows: Object.entries(flows).map(([name, list]) => ({ name, cases: list })) }
+    writeFileSync(join(info.evidence, 'manifest.json'), JSON.stringify(doc))
+    return { ok: true, text: '', structured: { summary: 'ran', manifest: join(info.evidence, 'manifest.json') }, model: a.route.model }
+  }
+  const engine = new Engine({ run, store, runAgent, roles: () => resolveRoles(catalog) })
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'set a to 2' }), spec: { title: 'Set a', text, sha256: sha256(text) }, criteria: parseCriteria(text) })
+  id = r.id
+  const of = (lane) => testers.filter((t) => t.lane === lane)
+  const proof = () => proofDir(id)
+  const merged = () => JSON.parse(readFileSync(join(proof(), 'manifest.json'), 'utf8'))
+  const statuses = () => merged().flows.map((f) => [f.name, ...f.cases.map((c) => c.status)])
+  const worktrees = async () => (await git(run, repo, ['worktree', 'list', '--porcelain'])).stdout.split('\n').filter((l) => /^worktree .*ardhan-tester-tree-/.test(l))
+  return { repo, store, engine, id, testers, of, proof, merged, statuses, worktrees }
+}
+
+const ready = (out) => assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+const waits = (out) => {
+  assert.equal(out.stage, 'review', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(out.outcome, 'WAITING')
+  assert.equal(out.ready, undefined)
+}
+const logged = (out, re) => out.notes.some((n) => re.test(n.text))
+const testerAgents = (t) => t.store.get(t.id).agents.filter((a) => a.role === 'tester')
+
+test('a web flow and an Android flow run at once, each in its own checkout with its own resources, and merge into one proof', async () => {
+  const both = meet(2)
+  let at
+  const t = await setup({
+    tester: async (i) => {
+      put(i.tree, { 'out/build.txt': i.lane }) // an ignored build output
+      at = (await git(run, i.tree, ['rev-parse', 'HEAD'])).stdout.trim()
+      writeFileSync(join(i.evidence, 'app-map.md'), `map of ${i.lane}`)
+      await both()
+      assert.equal(readFileSync(join(i.tree, 'out/build.txt'), 'utf8'), i.lane, 'the peer wrote over my build output')
+      return {
+        doc: (info, flows) => {
+          writeFileSync(join(info.evidence, 'flow.webm'), 'x')
+          const recording = `tester/${basename(info.evidence)}/flow.webm`
+          // the Android tester also claims the web flow's recording: a tester speaks for its own flows only
+          const claimed = info.lane === 'android' ? [{ name: 'Web', recording, cases: [] }] : []
+          return { flows: [...Object.entries(flows).map(([name, cases]) => ({ name, recording, cases })), ...claimed] }
+        },
+      }
+    },
+  })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  const [web, android] = [t.of('web')[0], t.of('android')[0]]
+  assert.equal(t.testers.length, 2)
+  for (const k of ['tree', 'port', 'dataDir', 'db', 'evidence']) assert.notEqual(web[k], android[k], k)
+  for (const i of [web, android]) {
+    assert.equal(i.cwd, i.tree)
+    assert.notEqual(realpathSync(out.worktree.path), i.tree)
+    assert.equal(existsSync(i.tree), false, 'the checkout is removed afterwards')
+    assert.equal(existsSync(i.dataDir), false)
+  }
+  assert.equal(at, out.verified.head, 'the copy is the revision under test')
+  assert.deepEqual(await t.worktrees(), [])
+  assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'pass']])
+  for (const f of t.merged().flows) assert.match(f.recording, /flow\.webm$/)
+  assert.equal(t.merged().flows[0].recording, t.merged().flows[0].cases[0].media[0].path.replace(/shot-AC1-1\.png$/, 'flow.webm'), 'the web flow keeps the recording its own tester wrote')
+  assert.ok(logged(out, /tester flow "Web": no flow of the spec has this name/))
+  assert.deepEqual(out.tester.cases, { 'AC1#1': { status: 'pass', head: out.verified.head, surface: 'web browser' }, 'AC1#2': { status: 'pass', head: out.verified.head, surface: 'Android app' } })
+  assert.equal(out.testerPartial, undefined)
+  const agents = testerAgents(t)
+  assert.equal(new Set(agents.map((a) => a.id)).size, 2)
+  assert.deepEqual(agents.map((a) => a.status), ['done', 'done'])
+  assert.deepEqual(out.steps.filter((s) => s.key === 'tester').map((s) => [s.state, s.open]), [['done', 0]])
+  const map = readFileSync(appMapFile(t.repo), 'utf8')
+  assert.match(map, /map of web[\s\S]*map of android/)
+})
+
+test('only the failed side is asked again, on fresh resources, and the other side keeps its proof', async () => {
+  const t = await setup({ tester: (i, n) => (i.lane === 'android' && n === 1 ? { ok: false, error: 'stalled' } : {}) })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.equal(t.of('web').length, 1)
+  assert.equal(t.of('android').length, 2)
+  const [first, second] = t.of('android')
+  for (const k of ['port', 'dataDir', 'db', 'evidence']) assert.notEqual(first[k], second[k], k)
+  assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'pass']])
+  assert.ok(logged(out, /the android tester did not answer \(stalled\); asking it once more/))
+  assert.deepEqual(testerAgents(t).map((a) => a.status).sort(), ['done', 'done', 'failed'])
+  assert.deepEqual(await t.worktrees(), [])
+})
+
+for (const [name, spoil, reason] of [
+  ['names media in the other side\'s evidence folder', (i, peers) => ({ media: [{ path: `tester/${basename(peers.web.evidence)}/shot-AC1-1.png` }] }), /outside its own evidence folder/],
+  ['commits in its checkout (a stale revision)', async (i) => {
+    put(i.tree, { 'app.js': `export const a = ${i.port}\n` })
+    await git(run, i.tree, ['commit', '-q', '-am', 'tester edit'])
+    return {}
+  }, /changed the worktree/],
+  ['has a backend that throws', () => { throw new Error('backend exploded') }, /backend exploded/],
+  ['reports no screenshot and no case', () => ({ doc: () => ({ flows: [] }) }), /matches none of the cases asked/],
+]) {
+  test(`a side that ${name} is refused: its cases are not-run, the other side passes, no READY`, async () => {
+    const both = meet(2)
+    const peers = {}
+    const seen = []
+    const t = await setup({
+      tester: async (i, n) => {
+        peers[i.lane] = i
+        if (n === 1) await both()
+        if (i.lane === 'web') return {}
+        seen.push(lf(readFileSync(join(i.tree, 'app.js'), 'utf8')))
+        return spoil(i, peers)
+      },
+    })
+    const out = await t.engine.execute(t.id, {})
+    waits(out)
+    assert.equal(t.of('web').length, 1)
+    assert.equal(t.of('android').length, 2)
+    assert.deepEqual(seen, ['export const a = 2\n', 'export const a = 2\n'], 'the retry starts from the tested revision')
+    assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'not-run']])
+    assert.match(t.merged().flows[1].cases[0].reason, reason)
+    assert.deepEqual(out.mainChat.cases, ['AC1#2'])
+    assert.deepEqual(out.steps.filter((s) => s.key === 'tester').map((s) => s.state), ['failed'])
+    assert.ok(testerAgents(t).every((a) => a.endedAt))
+    assert.deepEqual(await t.worktrees(), [])
+    assert.equal(lf(readFileSync(join(out.worktree.path, 'app.js'), 'utf8')), 'export const a = 2\n')
+  })
+}
+const lf = (s) => s.replace(/\r\n/g, '\n')
+
+test('a failed case of one side is a repair item, and both sides run again after the repair', async () => {
+  const t = await setup({
+    tester: (i, n) => (i.lane === 'android' && n === 1 ? { status: 'fail' } : {}),
+    repair: (a) => put(a.cwd, { 'app.js': 'export const a = 3\n' }),
+  })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.deepEqual(out.history[0].items, ['test:AC1:2'])
+  assert.deepEqual([t.of('web').length, t.of('android').length], [2, 2])
+  assert.deepEqual(out.steps.filter((s) => s.key === 'tester').map((s) => s.fails), [['AC1'], []])
+  assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'pass']])
+})
+
+test('a usage limit on one side pauses the run; on resume only that side runs and the other side\'s answer is kept', async () => {
+  let webDone
+  const t = await setup({
+    tester: async (i, n) => {
+      if (i.lane === 'web') return {}
+      if (n > 1) return {}
+      for (let k = 0; k < 500 && !t.store.get(t.id).testerPartial; k++) await new Promise((r) => setTimeout(r, 10))
+      return { ok: false, error: 'usage limit reached', provider: 'claude' }
+    },
+  })
+  const paused = await t.engine.execute(t.id, {})
+  assert.equal(paused.stage, 'paused', JSON.stringify(paused.blocked ?? paused.notes))
+  assert.equal(existsSync(join(t.proof(), 'manifest.json')), false, 'a half result is no proof')
+  assert.deepEqual(await t.worktrees(), [])
+  webDone = t.of('web')[0].evidence
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.deepEqual([t.of('web').length, t.of('android').length], [1, 2])
+  assert.ok(logged(out, /test AC1#1: answered before the run stopped, kept/))
+  assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'pass']])
+  assert.equal(t.merged().flows[0].cases[0].media[0].path, `tester/${basename(webDone)}/shot-AC1-1.png`)
+  assert.equal(out.testerPartial, undefined)
+})
+
+test('a stop cancels both testers, waits for them, removes their checkouts and leaves no proof', async () => {
+  const both = meet(2)
+  let stopped = 0
+  const t = await setup({
+    tester: async (i) => {
+      await both()
+      const gone = new Promise((r) => i.signal.addEventListener('abort', r, { once: true }))
+      if (i.lane === 'web') t.engine.cancel(t.id)
+      if (!i.signal.aborted) await gone
+      stopped++
+      return { ok: false, error: 'cancelled', stopReason: 'cancelled' }
+    },
+  })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'cancelled', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(stopped, 2)
+  assert.equal(t.testers.length, 2, 'a stopped side is not asked again')
+  assert.deepEqual(testerAgents(t).map((a) => a.status), ['cancelled', 'cancelled'])
+  assert.equal(existsSync(join(t.proof(), 'manifest.json')), false)
+  for (const i of t.testers) assert.equal(existsSync(i.tree) || existsSync(i.dataDir) || existsSync(i.evidence), false)
+  assert.deepEqual(await t.worktrees(), [])
+})
+
+/** One tester, in the run's own worktree. */
+const serial = (t, out) => {
+  assert.equal(t.testers.length, 1, JSON.stringify(t.testers.map((i) => i.lane)))
+  assert.equal(realpathSync(t.testers[0].cwd), realpathSync(out.worktree.path))
+}
+
+test('uncommitted files a copy would not hold: one tester, in the run worktree', async () => {
+  const t = await setup({ check: 'import { writeFileSync } from \'node:fs\'\nwriteFileSync(\'made-by-check.txt\', \'x\')\n' })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  serial(t, out)
+  assert.ok(logged(out, /one tester at a time, no separate checkouts \(the worktree has uncommitted files/))
+})
+
+test('a checkout that cannot be made: one tester, and the one already made is removed', async () => {
+  const t = await setup()
+  const real = t.engine.d.run
+  let added = 0
+  t.engine.d.run = async (argv, o) => (argv.includes('add') && argv.includes('--detach') && argv.some((a) => a.includes('ardhan-tester-tree-')) && ++added === 2
+    ? { code: 128, stdout: '', stderr: 'fatal: no space left\n' }
+    : real(argv, o))
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  serial(t, out)
+  assert.ok(logged(out, /git worktree add failed: fatal: no space left/))
+  assert.deepEqual(await t.worktrees(), [])
+})
+
+test('a flow the two platforms share is run by one tester in order', async () => {
+  const t = await setup({ text: spec(`### Both\n- AC1 · web browser · input: open the page · expected: shows 2\n- AC1 · Android app · input: open the screen · expected: shows 2\n`) })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  serial(t, out)
+})
+
+const CASES = (realTest) => realTestCases(spec(realTest))
+const split = (realTest) => testGroups(CASES(realTest), CASES(realTest))?.map((g) => [g.lane, g.cases.map((c) => c.key)]) ?? null
+
+test('testGroups: web and Android flows are two groups, however many flows each has', () => {
+  assert.deepEqual(split(`${WEB}${ANDROID}### Web settings\n- AC2 · browser 390x844 · input: open settings · expected: shows b\n`), [['web', ['AC1#1', 'AC2#1']], ['android', ['AC1#2']]])
+})
+
+for (const [name, realTest] of [
+  ['one group only', `${WEB}### More web\n- AC2 · browser · input: x · expected: y\n`],
+  ['a CLI flow beside them', `${WEB}${ANDROID}### CLI\n- AC2 · CLI (node app.js) · input: run · expected: 2\n`],
+  ['a surface that names no one platform', `${WEB}### Phone\n- AC1 · mobile UI · input: x · expected: y\n`],
+  ['a surface that names both', `${WEB}### Phone\n- AC1 · Android browser · input: x · expected: y\n`],
+  ['a web case on a device', `### Web\n- AC1 · web browser on a device · input: x · expected: y\n${ANDROID}`],
+  ['a case that names the other side', `${WEB}### Android\n- AC1 · Android app · input: open the item made in the web app · expected: it shows\n`],
+  ['a case that needs carried state', `${WEB}### Android\n- AC1 · Android app · input: sign in with the same account · expected: it shows\n`],
+  ['the same flow name on both', `${WEB}### Web\n- AC1 · Android app · input: x · expected: y\n`],
+]) {
+  test(`testGroups: ${name} stays with one tester`, () => assert.equal(split(realTest), null))
+}
+
+test('testGroups: a flow shared by both platforms is not split when only one of its cases runs again', () => {
+  const all = CASES(`### Shared\n- AC1 · browser · input: a · expected: b\n- AC1 · Android app · input: c · expected: d\n${ANDROID}`)
+  assert.equal(testGroups(all, [all[0], all[2]]), null)
+})
