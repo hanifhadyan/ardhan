@@ -430,13 +430,13 @@ Base branch: when the goal says the work builds on another branch or MR, add \`-
 
 Existing MR branch: when the goal is follow-up work on an MR that is already open (review fixes, design fixes), add \`- Branch: <branch>\` (or \`- Branch: !<MR number>\`, also for a GitHub PR: \`!27\`, never \`#27\`) as the last line of \`## Scope\` instead of a Base line: the work then lands on that MR's branch and MR, with no new branch and no new MR. Never set both Base and Branch.
 
-Team tasks: add a \`## Tasks\` section after \`## Risks\` ONLY when the goal needs more than one engineer session. For a small goal leave the section out entirely. Shape, at most 6 tasks:
+Team tasks: for every goal, first judge which parts are independent, by the files each would change and by the behaviour each changes; parts that still share a file, state or behaviour once their common prerequisite is merged are coupled. Add a \`## Tasks\` section after \`## Risks\` ONLY when the goal needs more than one engineer session and has at least two substantial independent parts. For a small or coupled goal, or when unsure, leave the section out entirely: one engineer builds it. Say which you chose and why in one \`## Approach\` bullet. Shape, at most 6 tasks:
 ## Tasks
 ### T1: <title>
 - Files: <comma-separated repo-relative paths or globs this task owns>
 - Depends: <comma-separated task ids; leave this line out if it can start at once>
 - Done when: <one testable outcome>
-Rules: each task owns disjoint files unless it depends on the task that owns them; the tests for a file belong to the task that owns that file; every task has at least one \`Files\` and one \`Done when\` line; logic that two tasks need belongs to one task, named in its \`Done when\`, and the others depend on it.
+Rules: each task owns disjoint files unless it depends on the task that owns them; the tests for a file belong to the task that owns that file; every task has at least one \`Files\` and one \`Done when\` line; logic that two tasks need belongs to one task, named in its \`Done when\`, and the others depend on it. Put that prerequisite task first. Related acceptance criteria and their tests go in one task: name their AC ids in its \`Done when\`. List a task under \`Depends\` only when the work needs it: tasks that wait for nothing run at the same time.
 
 Regression test: add a \`## Regression test\` section ONLY when the goal is a bug fix and an automated test can reproduce the bug. Put it after \`## Risks\` or \`## Tasks\`, before \`## Real test\`. Shape:
 ## Regression test
