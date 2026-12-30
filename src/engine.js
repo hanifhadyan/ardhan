@@ -2374,8 +2374,10 @@ export class Engine {
             const runGroup = async (group) => {
               const once = async () => {
                 try { return await attempt(group) } catch (e) {
-                  if (!group.lane || e.putBack) throw e // beside a peer, one side's crash never throws away the other's answer
-                  return { error: String(e?.message ?? e).split('\n')[0].slice(0, 200), res: {} }
+                  if (!group.lane) throw e
+                  // beside a peer, one side's crash never throws away the other's answer. Its checkout goes with this round, so one that
+                  // cannot be put back asks nothing of the user; it is only never asked again on that tree.
+                  return { error: String(e?.message ?? e).split('\n')[0].slice(0, 200), res: {}, final: Boolean(e.putBack) }
                 }
               }
               let out = await once()
@@ -2433,7 +2435,8 @@ export class Engine {
             if (limited) return { paused: limited.res }
             for (const [i, out] of outs.entries()) {
               if (out.error) this.log({ id: runId }, `${who(groups[i])} did not answer (${out.error}); its cases stay not-run for the main chat`)
-              else fresh = new Map([...fresh, ...out.media])
+              // a side kept from before a stop keeps its own recording: a tester replaces it only for a flow it was asked
+              else for (const [flow, media] of out.media) if (!fresh.has(flow) || groups[i].cases.some((c) => c.flow === flow)) fresh.set(flow, media)
               for (const c of groups[i].cases) entries.set(c.key, out.error ? notRunCase(c, `the tester did not answer (${out.error})`) : out.got.get(c.key))
             }
             signal.throwIfAborted()

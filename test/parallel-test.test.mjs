@@ -2,7 +2,7 @@
 // answers merge into one proof. Anything unsure stays with one tester. A fake `runAgent` plays every role (the pattern of tester.test.mjs).
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, existsSync, readFileSync, realpathSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
@@ -108,10 +108,13 @@ const testerAgents = (t) => t.store.get(t.id).agents.filter((a) => a.role === 't
 
 test('a web flow and an Android flow run at once, each in its own checkout with its own resources, and merge into one proof', async () => {
   const both = meet(2)
+  const outside = mkdtempSync(join(tmpdir(), 'ardhan-outside-'))
+  writeFileSync(join(outside, 'keep.txt'), 'x')
   let at
   const t = await setup({
     tester: async (i) => {
       put(i.tree, { 'out/build.txt': i.lane }) // an ignored build output
+      symlinkSync(outside, join(i.tree, 'out/link'), 'junction') // removing the checkout must not reach through it
       at = (await git(run, i.tree, ['rev-parse', 'HEAD'])).stdout.trim()
       writeFileSync(join(i.evidence, 'app-map.md'), `map of ${i.lane}`)
       await both()
@@ -139,6 +142,7 @@ test('a web flow and an Android flow run at once, each in its own checkout with 
     assert.equal(existsSync(i.dataDir), false)
   }
   assert.equal(at, out.verified.head, 'the copy is the revision under test')
+  assert.ok(existsSync(join(outside, 'keep.txt')))
   assert.deepEqual(await t.worktrees(), [])
   assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'pass']])
   for (const f of t.merged().flows) assert.match(f.recording, /flow\.webm$/)
@@ -224,8 +228,15 @@ test('a usage limit on one side pauses the run; on resume only that side runs an
   let webDone
   const t = await setup({
     tester: async (i, n) => {
-      if (i.lane === 'web') return {}
-      if (n > 1) return {}
+      // each try records its flow; the resumed Android try also claims the kept web flow's recording
+      const doc = (info, flows) => {
+        writeFileSync(join(info.evidence, 'flow.webm'), 'x')
+        const recording = `tester/${basename(info.evidence)}/flow.webm`
+        const claimed = info.lane === 'android' ? [{ name: 'Web', recording, cases: [] }] : []
+        return { flows: [...Object.entries(flows).map(([name, cases]) => ({ name, recording, cases })), ...claimed] }
+      }
+      if (i.lane === 'web') return { doc }
+      if (n > 1) return { doc }
       for (let k = 0; k < 500 && !t.store.get(t.id).testerPartial; k++) await new Promise((r) => setTimeout(r, 10))
       return { ok: false, error: 'usage limit reached', provider: 'claude' }
     },
@@ -241,7 +252,27 @@ test('a usage limit on one side pauses the run; on resume only that side runs an
   assert.ok(logged(out, /test AC1#1: answered before the run stopped, kept/))
   assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'pass']])
   assert.equal(t.merged().flows[0].cases[0].media[0].path, `tester/${basename(webDone)}/shot-AC1-1.png`)
+  assert.equal(t.merged().flows[0].recording, `tester/${basename(webDone)}/flow.webm`, 'the kept side keeps its own recording')
   assert.equal(out.testerPartial, undefined)
+})
+
+test('a side whose checkout cannot be put back is not asked again: not-run, the other side passes, no READY', async () => {
+  const t = await setup({
+    tester: async (i) => {
+      if (i.lane === 'web') return {}
+      put(i.tree, { 'app.js': 'export const a = 9\n' })
+      const lock = (await git(run, i.tree, ['rev-parse', '--path-format=absolute', '--git-path', 'index.lock'])).stdout.trim()
+      writeFileSync(lock, '') // a git process the tester left: the restore cannot stash
+      return {}
+    },
+  })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.equal(t.of('android').length, 1, 'no retry on a tree that is not the tested revision')
+  assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Android', 'not-run']])
+  assert.match(t.merged().flows[1].cases[0].reason, /could not be put back/)
+  assert.ok(testerAgents(t).every((a) => a.endedAt))
+  assert.deepEqual(await t.worktrees(), [])
 })
 
 test('a stop cancels both testers, waits for them, removes their checkouts and leaves no proof', async () => {
