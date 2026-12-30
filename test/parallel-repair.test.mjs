@@ -416,7 +416,7 @@ test('a lane whose commit a hook rejects: nothing is merged, the run blocks and 
   assert.equal(await t.engine.dropTaskWorktrees(t.id), false)
   assert.equal(readFileSync(join(tree, 'src/b.js'), 'utf8'), 'export const v = 2\n')
   assert.equal(existsSync(t.out.tasks[0].worktree.path), false) // the saved lane's tree goes
-  await git(run, tree, ['checkout', '--', '.']) // discarded
+  await git(run, tree, ['reset', '-q', '--hard']) // discarded: the refused commit left the edit staged
   assert.equal(await t.engine.dropTaskWorktrees(t.id), true)
   assert.equal(existsSync(tree), false)
 })
