@@ -1870,12 +1870,13 @@ export class Engine {
           held ??= `${w.path} is not on its task branch ${w.branch}`
           continue
         }
-        if (await dirty(w.path)) { // a killed engine's work
+        const left = await dirty(w.path) // a killed engine's work
+        if (left) {
           const failed = await keep(lane)
           if (failed) { stays(lane, failed); continue }
-          held ??= `${w.branch} had uncommitted work, now committed there`
         }
-        await setAside(lane)
+        const kept = await setAside(lane)
+        if (left) held ??= `${w.path} held uncommitted work, now committed on ${kept ?? w.branch}`
         await this.syncDeps(runId, w, tried, signal) // the run's head may have moved a lockfile since the task was built
         if ((await head(this.d.run, w.path)) !== start || await dirty(w.path)) throw new Error(`${w.path} is not clean at the run's head`)
       }
@@ -2175,7 +2176,8 @@ export class Engine {
       // Only the plain repair rung: the debugger's rung (also when the debugger failed, or on a resume), the stronger model and
       // partial work of a stopped round stay with one.
       const lanes = !verifyOnly && unit.verifyFirst && repairing && !inherited.length && !escalated && !lastRound && cfg.maxEngineers > 1 && rungFor(counts, items) === 'repair'
-        ? repairLanes(items, tasksOf(unit.spec), (await git(this.d.run, wt.path, ['ls-files', '-z'])).stdout.split('\0').filter(Boolean))
+        // without the file list a bare name could hide a peer's file: one repairer then
+        ? await git(this.d.run, wt.path, ['ls-files', '-z']).then((r) => (r.code === 0 ? repairLanes(items, tasksOf(unit.spec), r.stdout.split('\0').filter(Boolean)) : null))
         : null
       const split = lanes && await this.parallelRepair(runId, {
         wt, lanes, round, signal, tried: ctx.depsTried,

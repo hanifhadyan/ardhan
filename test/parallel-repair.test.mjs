@@ -237,7 +237,7 @@ test('task worktrees with uncommitted work (a killed engine): nothing is dispatc
   } })
   assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
   assert.deepEqual(t.repairs.map((r) => [r.id, r.cwd]), [[null, t.out.worktree.path]])
-  assert.match(notes(t), /one repairer, no separate worktrees \(.*had uncommitted work, now committed there\)/)
+  assert.match(notes(t), /one repairer, no separate worktrees \(.*held uncommitted work, now committed on \S+-kept-r2\)/)
   // ship force-removes the task trees: every branch has to hold what was found, not only the first lane's
   for (const x of t.out.tasks) assert.equal(await show(t, `${x.worktree.branch}-kept-r2`, fileOf[x.id]), 'half done\n')
   assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 2\n', 'export const v = 2\n'])
