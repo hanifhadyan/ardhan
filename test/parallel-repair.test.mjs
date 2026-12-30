@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
 import { Engine } from '../src/engine.js'
-import { Store, newRun, parseCriteria } from '../src/store.js'
+import { Store, newRun, parseCriteria, BLOCKED } from '../src/store.js'
 import { timelineOf } from '../src/timeline.js'
 import { resolveRoles } from '../src/models.js'
 import { tasksOf } from '../src/team.js'
@@ -338,6 +338,7 @@ test('the run branch changed while the repairers worked: nothing is merged, the 
   const t = await team(both, repair)
   assert.equal(t.out.stage, 'blocked')
   assert.equal(t.out.blocked.reason, 'repair_base_changed')
+  assert.ok(BLOCKED.repair_base_changed) // else the board and the phone show the raw code
   assert.equal(t.out.ready, null)
   assert.equal(read(t, 'src/a.js'), 'export const v = 1\n')
   assert.ok(existsSync(join(t.out.worktree.path, 'stray.js'))) // not ours to delete
