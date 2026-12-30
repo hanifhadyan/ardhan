@@ -1784,16 +1784,29 @@ export class Engine {
       return st.code !== 0 || porcelainDirty(st.stdout)
     }
     const start = await head(this.d.run, wt.path)
+    // A lane's leftovers go to its task branch: ship force-removes the task trees.
+    const save = async (lane) => {
+      // off its branch, the commit would land on somebody else's
+      if ((await g(lane.tree, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() !== lane.branch) return `it left the branch ${lane.branch}`
+      await this.commitLeftovers(runId, { path: lane.tree })
+      return await dirty(lane.tree) ? 'its work could not be committed' : null
+    }
     try {
       if (await dirty(wt.path)) throw new Error('the run worktree has uncommitted files')
+      let held // a tree a killed engine left uncommitted; every lane's is saved before the first one refuses
       for (const lane of lanes) {
         const w = await this.taskWorktree(runId, lane.id, start)
-        if (await dirty(w.path)) throw new Error(`${w.path} holds uncommitted work`)
+        Object.assign(lane, { tree: w.path, branch: w.branch })
+        if (await dirty(w.path)) {
+          const why = await save(lane)
+          held ??= why ? `${why}; uncommitted work stays in ${w.path}` : `${w.branch} had uncommitted work, now committed there`
+          continue
+        }
         // a branch ahead of `start` (a stopped round's commits) stays as it is and is judged with the rest; a diverged one refuses
         if ((await g(w.path, 'merge', '--ff-only', start)).code !== 0) throw new Error(`branch ${w.branch} has commits the run branch lacks`)
         await this.syncDeps(runId, w, tried, signal) // the run's head may have moved a lockfile since the task was built
-        Object.assign(lane, { tree: w.path, branch: w.branch })
       }
+      if (held) throw new Error(held)
     } catch (e) {
       signal.throwIfAborted()
       note(`repair: one repairer, no separate worktrees (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`)
@@ -1809,14 +1822,7 @@ export class Engine {
       return bad ? { ok: false, error: bad.status === 'rejected' ? String(bad.reason?.message ?? bad.reason) : bad.value.error } : { ok: true }
     }, round)
 
-    // Every lane's leftovers go to its task branch before anything can return: a failed, BLOCKED, thrown or stopped lane
-    // merges nothing, and ship force-removes the task trees.
-    const save = async (lane) => {
-      // off its branch, the commit would land on somebody else's
-      if ((await g(lane.tree, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() !== lane.branch) return `it left the branch ${lane.branch}`
-      await this.commitLeftovers(runId, { path: lane.tree })
-      return await dirty(lane.tree) ? 'its work could not be committed' : null
-    }
+    // Saved before anything can return: a failed, BLOCKED, thrown or stopped lane merges nothing.
     const unsaved = []
     for (const lane of lanes) unsaved.push(await save(lane))
     signal.throwIfAborted()

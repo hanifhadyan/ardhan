@@ -207,15 +207,17 @@ for (const [name, found, options] of [
   })
 }
 
-test('a task worktree that holds uncommitted work: nothing is dispatched to it, one repairer, the work stays', async () => {
+test('task worktrees with uncommitted work (a killed engine): nothing is dispatched, one repairer, each branch keeps it', async () => {
   const t = await team(both, async (id, req) => { for (const f of both) write(req.cwd, f, 'export const v = 2\n'); return { text: 'fixed' } }, { before: (ctx) => {
     const real = ctx.engine.parallelRepair.bind(ctx.engine)
-    ctx.engine.parallelRepair = (runId, args) => { write(ctx.get().tasks[1].worktree.path, 'src/b.js', 'half done\n'); return real(runId, args) }
+    ctx.engine.parallelRepair = (runId, args) => { for (const x of ctx.get().tasks) write(x.worktree.path, fileOf[x.id], 'half done\n'); return real(runId, args) }
   } })
   assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
   assert.deepEqual(t.repairs.map((r) => [r.id, r.cwd]), [[null, t.out.worktree.path]])
-  assert.match(notes(t), /one repairer, no separate worktrees \(.*holds uncommitted work\)/)
-  assert.equal(readFileSync(join(t.out.tasks[1].worktree.path, 'src/b.js'), 'utf8'), 'half done\n')
+  assert.match(notes(t), /one repairer, no separate worktrees \(.*had uncommitted work, now committed there\)/)
+  // ship force-removes the task trees: every branch has to hold what was found, not only the first lane's
+  for (const x of t.out.tasks) assert.equal(await show(t, x.worktree.branch, fileOf[x.id]), 'half done\n')
+  assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 2\n', 'export const v = 2\n'])
 })
 
 test('a lane that edits its peer\'s file is not merged; its findings go to one repairer, the peer\'s fix stays', async () => {
