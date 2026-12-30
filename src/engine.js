@@ -1802,16 +1802,24 @@ export class Engine {
     this.stage(runId, 'repair', { round }) // an install may have moved the stage
     note(`repair round ${round}: ${lanes.length} repairers at once (${lanes.map((l) => l.id).join(', ')})`)
     const settled = await Promise.allSettled(lanes.map((lane) => this.step(runId, 'repair', `Repair round ${round}`, () => ask(lane), round, lane.id)))
+    // Every lane's leftovers go to its task branch before anything can return: a failed, BLOCKED, thrown or stopped lane
+    // merges nothing, and ship force-removes the task trees.
+    const save = async (lane) => {
+      // off its branch, the commit would land on somebody else's
+      if ((await g(lane.tree, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() !== lane.branch) return `it left the branch ${lane.branch}`
+      await this.commitLeftovers(runId, { path: lane.tree })
+      return await dirty(lane.tree) ? 'its work could not be committed' : null
+    }
+    const unsaved = []
+    for (const lane of lanes) unsaved.push(await save(lane))
     signal.throwIfAborted()
     const thrown = settled.find((s) => s.status === 'rejected')
     if (thrown) throw thrown.reason
 
-    const problem = async (lane, res) => {
+    const problem = async (lane, res, unsaved) => {
       if (!res.ok) return res.error ?? res.stopReason
       if (/^\s*(BLOCKED|DISPUTED):/i.test(res.text)) return res.text.trim().split('\n')[0].slice(0, 200)
-      await this.commitLeftovers(runId, { path: lane.tree })
-      if (await dirty(lane.tree)) return 'its work could not be committed'
-      if ((await g(lane.tree, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() !== lane.branch) return `it left the branch ${lane.branch}`
+      if (unsaved) return unsaved
       if ((await g(lane.tree, 'merge-base', '--is-ancestor', start, 'HEAD')).code !== 0) return `it rewrote history before ${start.slice(0, 10)}`
       // as the task scope check in runUnit: agent tools' folders do not count, a rename counts at both ends
       const changed = [...Object.keys(await changes(this.d.run, lane.tree, start)), ...await renameSources(this.d.run, lane.tree, start)]
@@ -1820,10 +1828,10 @@ export class Engine {
       return outside.length ? `it changed files it does not own: ${outside.slice(0, 10).join(', ')}` : null
     }
     const problems = []
-    for (const [i, lane] of lanes.entries()) problems.push(await problem(lane, settled[i].value))
+    for (const [i, lane] of lanes.entries()) problems.push(await problem(lane, settled[i].value, unsaved[i]))
     signal.throwIfAborted() // a stop that came while the lanes were checked merges nothing
     if ((await head(this.d.run, wt.path)) !== start || await dirty(wt.path)) {
-      return { blocked: ['repair_base_changed', `the run worktree ${wt.path} changed while the repairers worked from ${start.slice(0, 10)}, so nothing was merged. Their work stays on ${lanes.map((l) => l.branch).join(', ')}`] }
+      return { blocked: ['repair_base_changed', `the run worktree ${wt.path} changed while the repairers worked from ${start.slice(0, 10)}, so nothing was merged. Their work stays on ${lanes.map((l, i) => (unsaved[i] ? l.tree : l.branch)).join(', ')}`] }
     }
     for (const [i, lane] of lanes.entries()) {
       if (problems[i]) continue
@@ -1832,7 +1840,7 @@ export class Engine {
       const m = await this.mergeTask(runId, lane.id)
       if (!m.merged) problems[i] = m.conflicts?.length ? `merge conflict in ${m.conflicts.join(', ')}` : `merge failed: ${m.error}`
     }
-    lanes.forEach((lane, i) => { if (problems[i]) note(`repair lane ${lane.id} not merged: ${problems[i]}. Its work stays on ${lane.branch}; its findings go to one repairer`) })
+    lanes.forEach((lane, i) => { if (problems[i]) note(`repair lane ${lane.id} not merged: ${problems[i]}. Its work stays ${unsaved[i] ? `in ${lane.tree}` : `on ${lane.branch}`}; its findings go to one repairer`) })
     // a usage limit or a wrong model ends the round as it does for one repairer; what the peer delivered is already merged
     const fatal = settled.map((s) => s.value).find((r) => !r.ok && (r.quota || isUsageLimit(r.error) || r.mismatch))
     if (fatal) return { impl: fatal }

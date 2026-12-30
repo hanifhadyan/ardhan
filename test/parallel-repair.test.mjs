@@ -123,6 +123,7 @@ function together(fix = (id, req) => write(req.cwd, fileOf[id], 'export const v 
 }
 
 const read = (t, file) => readFileSync(join(t.out.worktree.path, file), 'utf8')
+const show = async (t, ref, file) => (await git(run, t.repo, ['show', `${ref}:${file}`])).stdout
 const notes = (t) => t.out.notes.map((n) => n.text).join('\n')
 const revs = async (dir, range) => (await git(run, dir, ['rev-list', range])).stdout.split('\n').filter(Boolean)
 const both = ['src/a.js', 'src/b.js']
@@ -228,7 +229,11 @@ test('a lane that edits its peer\'s file is not merged; its findings go to one r
 
 test('a lane that answers BLOCKED or fails leaves its findings to one repairer', async () => {
   for (const answer of [{ text: 'BLOCKED: I need app.js' }, { stopReason: 'error', error: 'backend died' }]) {
-    const { repair } = together((id, req) => { if (id === 'T2') return answer; write(req.cwd, 'src/a.js', 'export const v = 2\n') })
+    const { repair } = together((id, req) => {
+      if (id !== 'T2') return write(req.cwd, 'src/a.js', 'export const v = 2\n')
+      write(req.cwd, 'src/b.js', 'export const v = 9\n') // left uncommitted
+      return answer
+    })
     const t = await team(both, (id, req, ctx) => {
       if (id) return repair(id, req, ctx)
       write(req.cwd, 'src/b.js', 'export const v = 2\n')
@@ -239,6 +244,8 @@ test('a lane that answers BLOCKED or fails leaves its findings to one repairer',
     assert.equal(read(t, 'src/b.js'), 'export const v = 2\n')
     assert.match(notes(t), /repair lane T2 not merged/)
     assert.ok(t.out.agents.every((a) => a.status !== 'running'))
+    // ship force-removes the task trees: the branch has to hold the refused work
+    assert.equal(await show(t, t.out.tasks[1].worktree.branch, 'src/b.js'), 'export const v = 9\n')
   }
 })
 
@@ -268,6 +275,33 @@ test('a lane that renames its peer\'s file onto one of its own is not merged', a
   assert.match(notes(t), /repair lane T2 not merged: it changed files it does not own: src\/a\.js/)
   assert.equal(read(t, 'src/a.js'), 'export const v = 2\n')
   assert.ok(!existsSync(join(t.out.worktree.path, 'src/b2.js')))
+})
+
+test('one repairer throws: its peer still settles, nothing is merged and both keep their work', async () => {
+  let peerDone = false
+  const { repair } = together(async (id, req) => {
+    write(req.cwd, fileOf[id], 'export const v = 2\n')
+    if (id === 'T2') return
+    await sleep(200)
+    peerDone = true
+  })
+  // a backend that rejects is answered {ok:false}; only the engine's own agent call can throw
+  const t = await team(both, repair, { before: (ctx) => {
+    const real = ctx.engine.agent.bind(ctx.engine)
+    ctx.engine.agent = async (runId, role, route, args, task) => {
+      const res = await real(runId, role, route, args, task)
+      if (role === 'repairer' && task === 'T2') throw new Error('backend exploded')
+      return res
+    }
+  } })
+  assert.ok(peerDone)
+  assert.equal(t.out.stage, 'blocked', JSON.stringify(t.out.blocked))
+  assert.match(JSON.stringify(t.out.blocked), /backend exploded/)
+  assert.equal(t.repairs.length, 2)
+  assert.equal(t.out.ready, null)
+  assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 1\n', 'export const v = 1\n'])
+  assert.ok(t.out.agents.every((a) => a.status !== 'running'))
+  for (const x of t.out.tasks) assert.equal(await show(t, x.worktree.branch, fileOf[x.id]), 'export const v = 2\n')
 })
 
 test('a merge conflict on one lane leaves the run branch clean and sends that lane to one repairer', async () => {
@@ -313,5 +347,5 @@ test('a stop while the repairers work: cancelled, nothing merged, no agent left 
   assert.equal(t.repairs.length, 2)
   assert.ok(t.out.agents.every((a) => a.status !== 'running'))
   assert.equal(read(t, 'src/a.js'), 'export const v = 1\n')
-  for (const x of t.out.tasks) assert.equal(readFileSync(join(x.worktree.path, fileOf[x.id]), 'utf8'), 'export const v = 2\n')
+  for (const x of t.out.tasks) assert.equal(await show(t, x.worktree.branch, fileOf[x.id]), 'export const v = 2\n')
 })
