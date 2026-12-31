@@ -44,8 +44,10 @@ function sideOf(surface) {
 const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier|above|aforementioned|already|depends? on|AC ?-?\d+|(?:case|scenario|flow|step) ?#?\d+|the other (?:case|flow|test|side))\b/i
 const NAMES_OTHER = {
   web: /\b(?:android|emulator|phone|mobile)\b/i,
-  android: /\b(?:web|browser|website|site|desktop|swagger|api docs|(?:via|through|using) (?:the )?(?:http|api))\b/i,
+  android: /\b(?:web|browser|website|site|desktop|swagger|api docs|(?:via|through|using|by|from|over|with|the|an?) (?:the )?(?:http|api))\b/i,
 }
+// an HTTP or database case has no app of its own: an "app" there, unless the web app, is taken as the Android one
+const BARE_APP = /(?<!\bweb[- ])\bapps?\b/i
 
 /**
  * The cases of `toRun` as two groups two testers may run side by side, `[{ lane: 'web', cases }, { lane: 'android', cases }]`, or
@@ -64,7 +66,8 @@ export function testGroups(cases, toRun) {
     const text = `${c.flow} ${c.input} ${c.expected.replace(/\(also proves [^)]*\)$/, '')}` // the suffix names a criterion, not a case
     // a flow of the other side named as one ("the Checkout flow")
     const names = groups[1 - i].cases.some((o) => new RegExp(`\\b${o.flow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} (?:flow|case|scenario)\\b`, 'i').test(text))
-    return names || CARRIED.test(text) || NAMES_OTHER[g.lane].test(text.replace(NARROW, 'viewport'))
+    return names || CARRIED.test(text) || NAMES_OTHER[g.lane].test(text.replace(NARROW, 'viewport')) ||
+      (g.lane === 'web' && !platformOf(c.surface) && BARE_APP.test(text))
   }))
   return tied ? null : groups
 }
