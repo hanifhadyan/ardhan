@@ -3,7 +3,7 @@
 // decide(); the plugin (index.js) does the I/O.
 import { levelOf, detectChecks, projectConfig, hasTests, jsWorkspace, installCommand, installEnv, homeInstallScripts, skippedScriptHint, tail } from './checks.js'
 import { runChecks, checkItems, baseRecord, isHarnessFailure, ranNoTest } from './runner.js'
-import { changedSince, fingerprint, baseline as takeBaseline, linkedPart } from './repo.js'
+import { changedSince, fingerprint, baseline as takeBaseline, linkedPart, depFolders, linkFolderDeps, unlinkDepLinks } from './repo.js'
 import { git, commandArgv } from './proc.js'
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, copyFileSync, symlinkSync, lstatSync, realpathSync } from 'node:fs'
 import { join, dirname, isAbsolute, sep } from 'node:path'
@@ -25,7 +25,8 @@ const sameDeps = (a, b) => DEP_INPUTS.every((f) => {
  * Run `work(dir)` in a temporary detached worktree of `commit`, so the user's tree is untouched. A JS workspace gets a real lockfile
  * install there (its packages need their own node_modules); any other repo links its node_modules/.venv. With `exactDeps` a link is made
  * only when the dependency inputs (package.json, lockfiles, …) are the same as in `repo`: a JS base whose differ is installed from its
- * own lockfile, a Python one cannot be, so it is an error. `work` answers `{ value }` or `{ error }`. Returns that, or `{ error }` (and
+ * own lockfile, a Python one cannot be, so it is an error. Without a root package.json, the package folders the configured checks name
+ * are linked or installed by the run worktree's rule (repo.js). `work` answers `{ value }` or `{ error }`. Returns that, or `{ error }` (and
  * `reason`: the same in words that hold no command output, safe to store and publish) when the checkout could not be made or was
  * disturbed while `work` ran (another process or a cleanup may have removed or moved the folder: then the result is not about `commit`).
  * The checkout is in a folder of its own in the temp folder, always removed; what a killed process leaves there is pruned (temp.js).
@@ -44,11 +45,17 @@ async function withCheckout(run, repo, commit, { key, timeoutMs, signal, exactDe
     const workspace = jsWorkspace(wt)
     // exactDeps: a JS base whose dependencies are not the checkout's installs its own
     const install = workspace || (mismatch && existsSync(join(repo, 'node_modules')) && existsSync(join(wt, 'package.json')))
-    if (install) {
-      const argv = installCommand(wt, { repo })
-      const inst = await run(argv, { cwd: wt, timeoutMs, signal, scrub: true, env: installEnv(repo) })
+    const installIn = async (dir, folder = '') => {
+      const argv = installCommand(dir, { repo })
+      const inst = await run(argv, { cwd: dir, timeoutMs, signal, scrub: true, env: installEnv(repo) })
+      if (inst.code === 0) return null
       const hint = homeInstallScripts(repo) ? '' : skippedScriptHint(`${inst.stdout}\n${inst.stderr}`, repo)
-      if (inst.code !== 0) return { error: `\`${argv.join(' ')}\` failed (exit ${inst.code}): ${tail(inst.stderr, 10)}${hint && `\n${hint}`}`, reason: `\`${argv.join(' ')}\` failed (exit ${inst.code})`, hint }
+      const reason = `${folder && `${folder}: `}\`${argv.join(' ')}\` failed (exit ${inst.code})`
+      return { error: `${reason}: ${tail(inst.stderr, 10)}${hint && `\n${hint}`}`, reason, hint }
+    }
+    if (install) {
+      const failed = await installIn(wt)
+      if (failed) return failed
     }
     for (const dep of install ? ['.venv', 'venv'] : ['node_modules', '.venv', 'venv']) {
       if (existsSync(join(repo, dep)) && !existsSync(join(wt, dep))) {
@@ -56,13 +63,25 @@ async function withCheckout(run, repo, commit, { key, timeoutMs, signal, exactDe
         try { symlinkSync(join(repo, dep), join(wt, dep), 'junction') } catch { /* no link: the work may error */ }
       }
     }
+    // the root is done above; a base without a root package.json has its dependencies in package folders
+    if (!existsSync(join(wt, 'package.json'))) {
+      const { folders, error } = await depFolders(run, wt, detectChecks(wt, projectConfig(repo)).checks)
+      if (error) return { error, reason: 'the package folders of the base could not be listed' }
+      for (const folder of folders) {
+        const dir = join(wt, folder)
+        if (existsSync(join(dir, 'node_modules')) || linkFolderDeps(repo, folder, dir)) continue
+        const failed = await installIn(dir, folder)
+        if (failed) return failed
+      }
+    }
     const out = await work(wt)
     if (out.error) return out
     if (!existsSync(wt) || (await git(run, wt, ['rev-parse', 'HEAD'])).stdout.trim() !== commit) return { error: 'the baseline tree was disturbed while the checks ran' }
     return out
   } finally {
-    // a removal that rejects must neither keep the folder nor replace the error of the work
-    await git(run, repo, ['worktree', 'remove', '--force', wt]).catch(() => {})
+    // git follows a junction on Windows: the links go first, and git removes nothing while one is left (removeTree never follows one).
+    // A removal that rejects must neither keep the folder nor replace the error of the work
+    if (unlinkDepLinks(wt)) await git(run, repo, ['worktree', 'remove', '--force', wt]).catch(() => {})
     // a dependency junction that git left is unlinked, never followed; a folder that stays does not change the result
     await removeTree(box).catch(() => {})
   }
@@ -79,7 +98,7 @@ const scriptsKey = (repo) => (homeInstallScripts(repo) ? '\0scripts' : '')
 export async function baseFailuresAt(run, repo, commit, checks, { cacheDir, timeoutMs = 900_000, signal, onNote = () => {} } = {}) {
   const list = checks.filter((c) => c.stage !== 'full' && !c.files)
   if (!commit || !list.length) return {}
-  const key = createHash('sha256').update(`v3\0${repo}\0${commit}\0${list.map((c) => c.command).join('\0')}${scriptsKey(repo)}`).digest('hex').slice(0, 24)
+  const key = createHash('sha256').update(`v4\0${repo}\0${commit}\0${list.map((c) => c.command).join('\0')}${scriptsKey(repo)}`).digest('hex').slice(0, 24) // v4: package folders get dependencies
   const dir = cacheDir || join(tmpdir(), 'ardhan-baseline')
   const file = join(dir, `${key}.json`)
   if (existsSync(file)) { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { /* recompute */ } }
