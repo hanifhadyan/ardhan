@@ -6,6 +6,9 @@ import { ownsPath, ancestors } from './team.js'
 const FINDING = /^(review|cross|sec|ui|ux):/
 /** A path written in prose: words joined by slashes, or a name with an extension. */
 const PATHS = /[\w@.-]*[\w@-](?:\/[\w@.-]+)+|[\w@.-]*[\w@-]\.[A-Za-z]{1,5}/g
+/** Criteria written as a range: `AC1-AC3`, `AC1–3`, `AC1 to AC3`. */
+const RANGES = /\bACs?\s*(\d+)\s*(?:[–—-]|\.\.+|…|to\b|through\b|thru\b)\s*(?:ACs?\s*)?(\d+)/gi
+const inRange = (line, n) => [...line.replace(/[`*]/g, '').matchAll(RANGES)].some(([, from, to]) => +from <= n && n <= +to)
 
 /**
  * The items as two lanes `[{ id, title, files, done, items }]`, one repairer each, or null: one repairer takes them all.
@@ -19,8 +22,9 @@ const PATHS = /[\w@.-]*[\w@-](?:\/[\w@.-]+)+|[\w@.-]*[\w@-]\.[A-Za-z]{1,5}/g
  */
 // shortcut: a `test:` or `check:` item names no file, so a round that holds one is repaired by one repairer;
 // split those too once the runner reports the files of each.
-// shortcut: a criterion is read only as written on the `Done when:` line (no `AC1-AC3` range, no sub-bullet); parse those
-// if a lane is ever given a criterion that is another task's.
+// shortcut: a criterion is read only as written on the `Done when:` line (no sub-bullet, no `AC1/2`), and a range there
+// keeps one repairer for every criterion it covers; parse those, or split on a range, if a lane is ever given a criterion
+// that is another task's or too many rounds stay serial.
 export function repairLanes(items, tasks, known = []) {
   const ownersOf = (path) => tasks.filter((t) => ownsPath(t.files, path))
   const meant = (name) => (name.includes('/') ? ownersOf(name) : tasks.filter((t) => ownsPath(t.files, name) || t.files.some((f) => f.endsWith(`/${name}`))))
@@ -47,12 +51,17 @@ export function repairLanes(items, tasks, known = []) {
     if (!FINDING.test(item.fp) || !item.file) return null
     const own = ownersOf(item.file.replace(/:\d.*$/, ''))
     if (own.length !== 1 || strays(item, own[0])) return null
-    for (const id of [item.affects ?? []].flat().map(criterion)) claims.set(id, [...(claims.get(id) ?? []), own[0]])
+    const affects = item.affects ?? []
+    if (!Array.isArray(affects)) return null // structured output is not type-checked: `'AC1, AC2'` would claim nothing
+    for (const id of affects.map(criterion)) {
+      if (!/^AC\d+$/.test(id)) return null
+      claims.set(id, [...(claims.get(id) ?? []), own[0]])
+    }
     add(own[0], item)
   }
   for (const item of unmet) {
     const id = criterion(item.fp.slice(3))
-    if (!/^AC\d+$/.test(id)) return null
+    if (!/^AC\d+$/.test(id) || tasks.some((t) => t.done.some((d) => inRange(d, +id.slice(2))))) return null
     const named = new RegExp(`\\b${id}\\b`, 'i')
     const own = new Set([...(claims.get(id) ?? []), ...tasks.filter((t) => t.done.some((d) => named.test(d)))])
     const [task] = own

@@ -97,6 +97,11 @@ test('an unmet criterion goes to the one task whose Done when names it, also whe
   assert.deepEqual(fps(repairLanes([item('src/a.js'), tied('src/b.js', 'ac1 '), unmet()], owned('built', 'AC1 holds'))), want)
 })
 
+test('a range that does not cover the unmet criterion leaves its one owner', () => {
+  const lanes = repairLanes([item('src/a.js'), item('src/b.js'), unmet('AC4')], owned('AC1-AC3 are proven', 'AC4 is logged'))
+  assert.deepEqual(fps(lanes), [['T1', ['src/a.js']], ['T2', ['src/b.js', 'ac:AC4']]])
+})
+
 test('two unmet criteria with one owner each split with no finding', () => {
   const lanes = repairLanes([unmet('AC1'), unmet('AC2')], owned('AC1 holds', 'proves AC2.'))
   assert.deepEqual(fps(lanes), [['T1', ['ac:AC1']], ['T2', ['ac:AC2']]])
@@ -110,6 +115,12 @@ test('an unmet criterion that no one task clearly owns keeps one repairer', () =
   no('findings of two tasks name it', [tied('src/a.js', 'AC1'), tied('src/b.js', 'AC1'), unmet()])
   no('two tasks could own it', [...two, unmet()], owned('AC1 holds', 'AC1 is documented'))
   no('two tasks could own it, a finding picks one', [tied('src/a.js', 'AC1'), item('src/b.js'), unmet()], owned('AC1 holds', 'AC1 is documented'))
+  for (const range of ['AC1-AC3', 'AC1–3', 'AC1 — AC3', 'AC1 to AC3', 'AC1 through 3', 'AC1..AC3', 'ACs 1-3', '`AC1`-`AC3`']) {
+    no(`${range} covers AC2 too`, [...two, unmet('AC2')], owned(`${range} are proven`, 'AC2 is logged'))
+  }
+  for (const affects of ['AC1, AC2', ['AC1, AC2'], ['AC1-AC3']]) {
+    no(`affects ${JSON.stringify(affects)} is not a list of ids`, [{ ...item('src/a.js'), affects }, item('src/b.js'), unmet()], owned('built', 'AC1 holds'))
+  }
   no('AC10 is not AC1', [...two, unmet()], owned('AC10 holds'))
   no('not a criterion id', [...two, unmet('AC.')], owned('AC1 holds'))
   no('its evidence names the peer\'s file', [...two, unmet('AC1', 'src/b.js:3 is wrong')], owned('AC1 holds'))
@@ -287,6 +298,7 @@ for (const [name, found, options] of [
   ['a finding and a Done when that disagree', both, { first: unmetReview({ 'src/a.js': ['AC1'] }), plan: planDone('built', 'AC1 holds') }],
   ['findings of two tasks naming the criterion', both, { first: unmetReview({ 'src/a.js': ['AC1'], 'src/b.js': ['AC1'] }) }],
   ['two tasks whose Done when names the criterion', both, { first: unmetReview(), plan: planDone('AC1 holds', 'AC1 is documented') }],
+  ['a Done when range that covers the criterion', both, { first: unmetReview(), plan: planDone('AC1-AC3 are proven', 'built') }],
   ['an unmet criterion whose evidence names the peer\'s file', both, { first: unmetReview({}, 'src/b.js:1 is still wrong'), plan: planDone('AC1 holds', 'built') }],
   ['a finding on a file no task owns', ['src/a.js', 'app.js'], {}],
   ['findings of dependent tasks', both, { plan: [['T1', 'src/a.js'], ['T2', 'src/b.js', 'T1']] }],
