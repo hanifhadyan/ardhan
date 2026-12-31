@@ -8,43 +8,63 @@ import { git } from './proc.js'
 import { head } from './repo.js'
 import { removeTree } from './temp.js'
 
-// The words a surface may hold to be plainly one platform. Anything else (a phone, a device or its name, "mobile", shared state)
+// words about how a window looks: they name no platform and no device
+const LOOK = 'viewport|width|height|wide|narrow|small|large|window|size|sized|resolution|portrait|landscape|zoom|dark|light|theme|mode|colou?r|scheme|contrast|high|px|\\d+(?:x\\d+)?(?:px)?|a|an|the|in|on|at|with'
+// a \"mobile viewport\" is a size of a browser window, not a phone
+const NARROW = /\b(?:mobile|phone|tablet)(?:[- ]sized?)?[- ](?:viewport|width)s?\b/gi
+// a surface with no window of its own
+const SERVICE = 'https?|api|swagger|openapi|redoc|database|db|sql|postgres(?:ql)?|mysql|sqlite|psql'
+
+// The words a surface may hold to be plainly one side. Anything else (a phone, a device or its name, \"mobile\", shared state)
 // is unsure: a web case on a phone may use the very device the Android lane drives.
 const PLAIN = {
-  web: /^(?:web|browser|desktop|chrome|chromium|firefox|safari|edge|headless|site|website|ui|page|app|screen|window|viewport|a|an|the|in|on|at|\d+(?:x\d+)?)$/,
-  android: /^(?:android|emulator|ui|app|screen|viewport|a|an|the|in|on|at|\d+(?:x\d+)?)$/,
+  web: new RegExp(`^(?:web|browser|desktop|chrome|chromium|firefox|safari|edge|headless|site|website|ui|page|app|screen|${LOOK})$`),
+  android: new RegExp(`^(?:android|emulator|ui|app|screen|${LOOK})$`),
+  service: new RegExp(`^(?:${SERVICE}|rest|docs?|endpoints?|web|browser|ui|page|${LOOK})$`),
 }
+const NAMES_SERVICE = new RegExp(`^(?:${SERVICE})$`)
+
+const wordsOf = (surface) => String(surface).toLowerCase().replace(NARROW, 'viewport').split(/[^a-z0-9]+/).filter(Boolean)
 
 /** `web` or `android` when every word of a case's surface is plainly of that platform; null for anything else (CLI, HTTP, iOS). */
 export function platformOf(surface) {
-  const words = String(surface).toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
+  const words = wordsOf(surface)
   const lane = words.includes('android') ? 'android' : words.includes('web') || words.includes('browser') ? 'web' : null
   return lane && words.every((w) => PLAIN[lane].test(w)) ? lane : null
+}
+
+/** The tester a case goes to: the `web` one also takes a plain HTTP, API docs or database surface; null: unsure. */
+function sideOf(surface) {
+  const words = wordsOf(surface)
+  return platformOf(surface) ?? (words.some((w) => NAMES_SERVICE.test(w)) && words.every((w) => PLAIN.service.test(w)) ? 'web' : null)
 }
 
 // what ties a case to the other side: it names it, it names another case, or it needs state that was there before
 // shortcut: words only; a case that depends on the other side without saying so is not seen. Upgrade when a spec can declare it.
 const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier|above|aforementioned|already|depends? on|AC ?-?\d+|(?:case|scenario|flow|step) ?#?\d+|the other (?:case|flow|test|side))\b/i
-const NAMES_OTHER = { web: /\b(?:android|emulator|phone|mobile)\b/i, android: /\b(?:web|browser|website|site|desktop)\b/i }
+const NAMES_OTHER = {
+  web: /\b(?:android|emulator|phone|mobile)\b/i,
+  android: /\b(?:web|browser|website|site|desktop|swagger|api docs|(?:via|through|using) (?:the )?(?:http|api))\b/i,
+}
 
 /**
  * The cases of `toRun` as two groups two testers may run side by side, `[{ lane: 'web', cases }, { lane: 'android', cases }]`, or
- * null: one tester runs them in order. `cases` are all the spec's cases: a flow counts as a platform only when every case of it does,
+ * null: one tester runs them in order. `cases` are all the spec's cases: a flow counts for a side only when every case of it does,
  * so a flow the two sides share is never split.
  */
 export function testGroups(cases, toRun) {
   const flows = new Map()
   for (const c of cases) {
-    const platform = platformOf(c.surface)
-    flows.set(c.flow, !flows.has(c.flow) || flows.get(c.flow) === platform ? platform : null)
+    const side = sideOf(c.surface)
+    flows.set(c.flow, !flows.has(c.flow) || flows.get(c.flow) === side ? side : null)
   }
   const groups = ['web', 'android'].map((lane) => ({ lane, cases: toRun.filter((c) => flows.get(c.flow) === lane) }))
   if (groups.some((g) => !g.cases.length) || groups[0].cases.length + groups[1].cases.length !== toRun.length) return null
   const tied = groups.some((g, i) => g.cases.some((c) => {
     const text = `${c.flow} ${c.input} ${c.expected.replace(/\(also proves [^)]*\)$/, '')}` // the suffix names a criterion, not a case
-    // a flow of the other side named as one ("the Checkout flow")
+    // a flow of the other side named as one (\"the Checkout flow\")
     const names = groups[1 - i].cases.some((o) => new RegExp(`\\b${o.flow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} (?:flow|case|scenario)\\b`, 'i').test(text))
-    return names || CARRIED.test(text) || NAMES_OTHER[g.lane].test(text)
+    return names || CARRIED.test(text) || NAMES_OTHER[g.lane].test(text.replace(NARROW, 'viewport'))
   }))
   return tied ? null : groups
 }
