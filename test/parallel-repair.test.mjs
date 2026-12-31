@@ -25,7 +25,7 @@ Build the files.
 ## Acceptance criteria
 - [ ] AC1: every file exists
 ## Tasks
-${tasks.map(([id, files, depends]) => `### ${id}: Build ${id}\n- Files: ${files}\n${depends ? `- Depends: ${depends}\n` : ''}- Done when: ${files} is built\n`).join('')}`
+${tasks.map(([id, files, depends, done]) => `### ${id}: Build ${id}\n- Files: ${files}\n${depends ? `- Depends: ${depends}\n` : ''}- Done when: ${done ?? `${files} is built`}\n`).join('')}`
 
 // ---------------------------------------------------------------- the split rule
 
@@ -78,6 +78,57 @@ test('under folder ownership a bare name of the peer\'s file, or of one nobody h
   }
 })
 
+// an unmet criterion: whose is it?
+
+/** Two independent tasks; `one` and `two` are their Done-when lines. */
+const owned = (one = 'built', two = 'built') => tasksOf(spec([['T1', 'src/a.js', '', one], ['T2', 'src/b.js', '', two]]))
+const tied = (file, ...affects) => ({ ...item(file), affects })
+const unmet = (id = 'AC1', why = 'no') => ({ fp: `ac:${id}`, text: `${id} is not met. Reviewer: ${why}` })
+const fps = (lanes) => lanes?.map((l) => [l.id, l.items.map((i) => i.fp.replace(/^review:(.*):x$/, '$1'))])
+
+test('an unmet criterion goes with the findings that name it', () => {
+  const lanes = repairLanes([unmet(), tied('src/a.js', 'AC1'), item('src/b.js')], owned())
+  assert.deepEqual(fps(lanes), [['T1', ['src/a.js', 'ac:AC1']], ['T2', ['src/b.js']]])
+})
+
+test('an unmet criterion goes to the one task whose Done when names it, also when the findings agree', () => {
+  const want = [['T1', ['src/a.js']], ['T2', ['src/b.js', 'ac:AC1']]]
+  assert.deepEqual(fps(repairLanes([item('src/a.js'), item('src/b.js'), unmet()], owned('built', 'AC1 holds'))), want)
+  assert.deepEqual(fps(repairLanes([item('src/a.js'), tied('src/b.js', 'ac1 '), unmet()], owned('built', 'AC1 holds'))), want)
+})
+
+test('a range that does not cover the unmet criterion leaves its one owner', () => {
+  const lanes = repairLanes([item('src/a.js'), item('src/b.js'), unmet('AC4')], owned('AC1-AC3 are proven', 'AC4 is logged'))
+  assert.deepEqual(fps(lanes), [['T1', ['src/a.js']], ['T2', ['src/b.js', 'ac:AC4']]])
+})
+
+test('two unmet criteria with one owner each split with no finding', () => {
+  const lanes = repairLanes([unmet('AC1'), unmet('AC2')], owned('AC1 holds', 'proves AC2.'))
+  assert.deepEqual(fps(lanes), [['T1', ['ac:AC1']], ['T2', ['ac:AC2']]])
+})
+
+test('an unmet criterion that no one task clearly owns keeps one repairer', () => {
+  const two = [item('src/a.js'), item('src/b.js')]
+  const no = (why, items, plan = owned()) => assert.equal(repairLanes(items, plan), null, why)
+  no('no task named', [...two, unmet()])
+  no('the finding and the Done when disagree', [tied('src/a.js', 'ac1'), item('src/b.js'), unmet()], owned('built', 'AC1 holds'))
+  no('findings of two tasks name it', [tied('src/a.js', 'AC1'), tied('src/b.js', 'AC1'), unmet()])
+  no('two tasks could own it', [...two, unmet()], owned('AC1 holds', 'AC1 is documented'))
+  no('two tasks could own it, a finding picks one', [tied('src/a.js', 'AC1'), item('src/b.js'), unmet()], owned('AC1 holds', 'AC1 is documented'))
+  for (const range of ['AC1-AC3', 'AC1–3', 'AC1 — AC3', 'AC1 to AC3', 'AC1 through 3', 'AC1..AC3', 'ACs 1-3', '`AC1`-`AC3`']) {
+    no(`${range} covers AC2 too`, [...two, unmet('AC2')], owned(`${range} are proven`, 'AC2 is logged'))
+  }
+  for (const affects of ['AC1, AC2', ['AC1, AC2'], ['AC1-AC3']]) {
+    no(`affects ${JSON.stringify(affects)} is not a list of ids`, [{ ...item('src/a.js'), affects }, item('src/b.js'), unmet()], owned('built', 'AC1 holds'))
+  }
+  no('AC10 is not AC1', [...two, unmet()], owned('AC10 holds'))
+  no('not a criterion id', [...two, unmet('AC.')], owned('AC1 holds'))
+  no('its evidence names the peer\'s file', [...two, unmet('AC1', 'src/b.js:3 is wrong')], owned('AC1 holds'))
+  no('its evidence names a file no task owns', [...two, unmet('AC1', 'see src/glue.js')], owned('AC1 holds'))
+  no('one owner for everything', [item('src/a.js'), unmet()], owned('AC1 holds'))
+  for (const fp of ['check:unit', 'test:AC1:1', 'note:1', 'agent:stalled']) no(fp, [...two, unmet(), { fp, text: 'x' }], owned('AC1 holds'))
+})
+
 // ---------------------------------------------------------------- the engine
 
 const finding = (file) => ({ severity: 'MAJOR', title: `${file} is wrong`, file, line: 1, detail: 'the value is wrong', fix: 'export 2' })
@@ -88,8 +139,9 @@ const fileOf = { T1: 'src/a.js', T2: 'src/b.js' }
 /**
  * A two-task team run, executed for real. The tasks build their files; the first review of the merged branch reports `found`,
  * later ones nothing. `repair(taskId | null, req, t)` answers a repairer (null: the one on the run worktree).
+ * `first`: the whole answer of that first review, instead of the one built from `found`.
  */
-async function team(found, repair, { plan = [['T1', 'src/a.js'], ['T2', 'src/b.js']], extra, before } = {}) {
+async function team(found, repair, { plan = [['T1', 'src/a.js'], ['T2', 'src/b.js']], extra, before, first } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'ardhan-prepair-'))
   await git(run, repo, ['init', '-q', '-b', 'main'])
   await git(run, repo, ['config', 'user.email', 't@t'])
@@ -111,7 +163,7 @@ async function team(found, repair, { plan = [['T1', 'src/a.js'], ['T2', 'src/b.j
       return repair(id ?? null, req, t)
     }
     if (role !== 'reviewer' || /review ONLY task/.test(req.prompt[0].text)) return { structured: { ready: true, summary: 'ok', criteria: [], findings: [] } }
-    return verdict(t.reviews++ ? [] : found)
+    return t.reviews++ ? verdict([]) : first ?? verdict(found)
   }
   const subagents = {
     async startActivation(s) {
@@ -218,7 +270,36 @@ test('lanes stopped after they committed: a resume sets that work aside and a no
   for (const x of t.out.tasks) assert.equal(await show(t, `${x.worktree.branch}-kept-r2`, fileOf[x.id]), 'export const v = 2\n')
 })
 
+/** A first review that leaves AC1 unmet beside a finding on each file; `affects`: the criteria a file's finding names. */
+const unmetReview = (affects = {}, evidence = 'the value is not there') => ({ structured: {
+  ready: false, summary: 's', criteria: [{ id: 'AC1', met: false, evidence, not_run: false }],
+  findings: both.map((file) => ({ ...finding(file), ...(affects[file] && { affects: affects[file] }) })),
+} })
+const planDone = (one, two) => [['T1', 'src/a.js', '', one], ['T2', 'src/b.js', '', two]]
+
+for (const [name, owner, options] of [
+  ['the finding that names it', 'T1', { first: unmetReview({ 'src/a.js': ['AC1'] }) }],
+  ['the one Done when that names it', 'T2', { first: unmetReview(), plan: planDone('built', 'AC1 holds') }],
+]) {
+  test(`an unmet criterion owned through ${name}: two repairers, ${owner} gets it, verified once merged`, async () => {
+    const { seen, repair } = together()
+    const t = await team(both, repair, options)
+    assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
+    assert.equal(seen.max, 2)
+    assert.deepEqual(t.repairs.map((r) => [r.id, r.prompt.includes('AC1 is not met')]).sort(), [['T1', owner === 'T1'], ['T2', owner === 'T2']])
+    assert.deepEqual([read(t, 'src/a.js'), read(t, 'src/b.js')], ['export const v = 2\n', 'export const v = 2\n'])
+    assert.equal(t.reviews, 2)
+    assert.equal(t.out.verified.head, t.out.ready.head)
+  })
+}
+
 for (const [name, found, options] of [
+  ['an unmet criterion no task names', both, { first: unmetReview() }],
+  ['a finding and a Done when that disagree', both, { first: unmetReview({ 'src/a.js': ['AC1'] }), plan: planDone('built', 'AC1 holds') }],
+  ['findings of two tasks naming the criterion', both, { first: unmetReview({ 'src/a.js': ['AC1'], 'src/b.js': ['AC1'] }) }],
+  ['two tasks whose Done when names the criterion', both, { first: unmetReview(), plan: planDone('AC1 holds', 'AC1 is documented') }],
+  ['a Done when range that covers the criterion', both, { first: unmetReview(), plan: planDone('AC1-AC3 are proven', 'built') }],
+  ['an unmet criterion whose evidence names the peer\'s file', both, { first: unmetReview({}, 'src/b.js:1 is still wrong'), plan: planDone('AC1 holds', 'built') }],
   ['a finding on a file no task owns', ['src/a.js', 'app.js'], {}],
   ['findings of dependent tasks', both, { plan: [['T1', 'src/a.js'], ['T2', 'src/b.js', 'T1']] }],
   ['maxEngineers 1', both, { extra: { maxEngineers: 1 } }],
