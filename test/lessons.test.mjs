@@ -309,6 +309,25 @@ test('briefs: no lessons → byte-for-byte unchanged; with lessons one block of 
   }
 })
 
+test('engine: the debugger brief of a run is ordered by the scope paths of its spec', async () => {
+  const repo = await makeRepo()
+  home()
+  addLessons(repo, Array.from({ length: 5 }, (_, i) => ({ text: `Often ${'abcde'[i]}.` })))
+  addLessons(repo, Array.from({ length: 5 }, (_, i) => ({ text: `Often ${'abcde'[i]}.` }))) // two hits each
+  addLessons(repo, [{ text: 'Keep lib/scoped.js small.' }]) // no check or item names it: only the spec's scope does
+  const calls = []
+  const runAgent = async (a) => {
+    calls.push(a)
+    if (a.role === 'implementer' || a.role === 'repairer') { writeFileSync(join(a.cwd, 'app.js'), `export const a = ${calls.length + 1} // BUG\n`); return { ok: true, text: 'done' } }
+    return { ok: true, text: 'the cause', structured: a.role === 'retro' ? { lessons: [] } : clear.structured }
+  }
+  const store = new Store()
+  const text = '# s\n## Acceptance criteria\n- [ ] AC1: a\n## Scope\n- In: app.js, lib/scoped.js\n'
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'g' }), stage: 'approve', spec: { title: 's', text, sha256: 'x' } })
+  await execute(engineFor(store, runAgent), r.id)
+  for (const role of ['implementer', 'debugger']) assert.match(calls.find((c) => c.role === role).prompt, /otherwise\):\n`+lesson\nKeep lib\/scoped\.js small\./, role)
+})
+
 test('retro: a repaired run asks the cheap role (low effort, read-only) for at most 3 lessons; the next run reads them', async () => {
   const repo = await makeRepo()
   home()

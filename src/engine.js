@@ -3026,7 +3026,7 @@ export class Engine {
       if (task) this.updateUnit(runId, unit.key, (u) => { u.stage = 'repair'; u.stageAt = Date.now() })
       else this.stage(runId, 'repair')
       const run = this.d.store.get(runId)
-      const dbg = await this.step(runId, 'debugger', 'Debugger', async () => this.agent(runId, 'debugger', 'debugger', { parent, cwd: wt.path, prompt: debuggerBrief({ worktree: wt.path, items, style, skills: this.skillsFor(run, 'debugger', { goal: run.goal, paths: scopePaths(unit.spec), tree: wt.path }), lessons: this.lessonsFor(run) }), signal }, task), round, task)
+      const dbg = await this.step(runId, 'debugger', 'Debugger', async () => this.agent(runId, 'debugger', 'debugger', { parent, cwd: wt.path, prompt: debuggerBrief({ worktree: wt.path, items, style, spec: unit.spec, task: unit.task, skills: this.skillsFor(run, 'debugger', { goal: run.goal, paths: scopePaths(unit.spec), tree: wt.path }), lessons: this.lessonsFor(run) }), signal }, task), round, task)
       debugNote = dbg.ok ? dbg.text : null
     }
     return { debugNote, escalated: rung === 'escalate' }
