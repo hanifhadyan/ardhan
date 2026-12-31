@@ -1437,9 +1437,9 @@ const PROOF_SPEC = '# Pay\n## Goal\npay\n## Acceptance criteria\n- [ ] AC1: paid
 /**
  * A real-git run for the security table. The implementer writes `files`, the repairer `fixed`, the code reviewer and the security
  * reviewer answer `review(n)` / `security(n)`; `npm` answers a registry lookup (else: every name is old); `spec` with a Real test
- * case adds a tester. `base`: files committed before the run; `again` resumes it.
+ * case adds a tester. `base`: files committed before the run; `broken(argv)` makes that command throw; `again` resumes it.
  */
-async function tableRun({ base, files, fixed, review = () => clear, security = () => clear, npm, spec } = {}) {
+async function tableRun({ base, files, fixed, review = () => clear, security = () => clear, npm, spec, broken } = {}) {
   const repo = await makeRepo()
   if (base) {
     for (const [f, text] of Object.entries(base)) writeFileSync(join(repo, f), text)
@@ -1464,7 +1464,10 @@ async function tableRun({ base, files, fixed, review = () => clear, security = (
     return { text: 'done' }
   })
   const answered = { code: 0, stdout: JSON.stringify({ 'time.created': '2020-01-02T00:00:00.000Z' }), stderr: '', ms: 0, timedOut: false }
-  const runner = (argv, opts) => (!argv.includes('npm') ? run(argv, opts) : argv.includes('view') ? (npm?.() ?? answered) : { ...answered, stdout: '' })
+  const runner = (argv, opts) => {
+    if (broken?.(argv)) throw new Error('git broke')
+    return !argv.includes('npm') ? run(argv, opts) : argv.includes('view') ? (npm?.() ?? answered) : { ...answered, stdout: '' }
+  }
   const engine = new Engine({ run: runner, store, subagents, roles: () => resolveRoles(catalog) })
   r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'pay' }), ...(spec && { spec: { title: 'Pay', text: spec, sha256: sha256(spec) }, criteria: parseCriteria(spec) }) })
   const out = await engine.execute(r.id, {})
@@ -1635,6 +1638,24 @@ test('security table of a run with a tester: a proof page that cannot take the l
   assert.equal(resumed.stage, 'ready', JSON.stringify(resumed.blocked ?? resumed.notes))
   assert.deepEqual(subagents.calls.slice(before).map((c) => c.role).filter((r) => r === 'repairer' || r === 'implementer'), [])
   assert.match(readFileSync(join(proofDir(out.id), 'index.html'), 'utf8'), /<th scope="row">Security reviewer<\/th><td>passed<\/td>/)
+})
+
+test('security table of a resumed run: a check that throws leaves the earlier record, not checked for the newer commit', async () => {
+  let broke = false
+  const { out, again } = await tableRun({
+    files: { 'src/pay.js': `export const k = '${SECRET}'\n`, 'package.json': '{"name":"x","version":"1.0.0","dependencies":{"old-pkg":"1.0.0"}}\n' },
+    broken: (argv) => broke && argv.includes('cat-file'), // the dependency rule reads the base with it
+  })
+  writeFileSync(join(out.worktree.path, 'notes.txt'), 'by hand\n')
+  await git(run, out.worktree.path, ['add', 'notes.txt'])
+  await git(run, out.worktree.path, ['commit', '-q', '-m', 'by hand'])
+  broke = true
+  const resumed = await again()
+  assert.notEqual(resumed.stage, 'ready')
+  assert.match(JSON.stringify(resumed), /git broke/)
+  assert.deepEqual(resumed.security, out.security)
+  const table = securityTable(resumed.security, (await git(run, out.worktree.path, ['rev-parse', 'HEAD'])).stdout.trim())
+  assert.deepEqual([...new Set(table.map((r) => r.result))], ['not checked'])
 })
 
 test('security table of a team run: one record for the whole branch, from the run\'s own check', async () => {
