@@ -9,8 +9,9 @@ import { constants as fsConstants, openSync, fstatSync, readSync, closeSync, mkd
 import { alive, git, gitIdentity, NO_GIT_SELECTORS } from './proc.js'
 import { AGENT_DIRS, DEFAULT_RISKY, detectChecks, homeProjectFile, appMapFile, levelOf, onlyTests, projectConfig, saveMrReviewer, hasTests, roundChecks, finalChecks, installCommand, jsWorkspace, installEnv, homeInstallScripts, skippedScriptHint, repoPrefs, repoPrefsPath } from './checks.js'
 import { runChecks, checkItems, isConfigError } from './runner.js'
+import { removeTree } from './temp.js'
 import { testGroups, laneCheckouts, platformOf, porcelainDirty } from './parallel-test.js'
-import { changes, head, fingerprint, depsStamp, depFolders, linkFolderDeps, linkStands, unlinkLink, unlinkDepLinks, ownFolder, depState, linkLeft, installBlocker, LOCKS, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes } from './repo.js'
+import { changes, head, fingerprint, depsStamp, depFolders, linkFolderDeps, linkStands, unlinkLink, unlinkDepLinks, ownFolder, depState, linkLeft, installBlocker, LOCKS, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes, treeStatus } from './repo.js'
 import { securityGate, securityHits, pushBlocker } from './security-checks.js'
 import { runAgent, isQuotaError } from './agents.js'
 import { READ_ONLY_ROLES, isUsageLimit } from './cli-agents.js'
@@ -1398,7 +1399,7 @@ export class Engine {
       // (a task worktree that holds the branch goes alone: only its own tree is checked)
       const trees = task ? [wt.path] : [wt.path, ...(holder.tasks ?? []).map((t) => t.worktree).filter((w) => w?.path && !w.removed && existsSync(w.path)).map((w) => w.path)]
       for (const p of trees) {
-        const st = await git(this.d.run, p, ['status', '--porcelain'])
+        const st = await this.statusOf(holder.id, p)
         if (st.code !== 0) throw new Error(`${why}: could not check ${p} for uncommitted changes (${(st.stderr || st.stdout).trim().slice(0, 200) || `exit ${st.code}`}), so nothing was removed. Repair that tree so git status works there, or stop the run and remove the tree by hand (ardhan stop ${holder.id})`)
         const dirty = st.stdout.trim()
         if (dirty) throw new Error(`${why}, and ${p === wt.path ? 'it' : p} has uncommitted changes (${dirty.split('\n').length} path(s)). Commit or discard them there (or ardhan stop ${holder.id}), then start again`)
@@ -1409,6 +1410,7 @@ export class Engine {
       if (task) {
         const left = this.linksLeft(holder.id, wt.path, holder.repo)
         if (left) throw new Error(`${why}: a linked node_modules there could not be removed, so nothing was removed: ${left}`)
+        await this.dropInstalledDeps(holder.id, wt.path)
         const r = await this.queueWorktree(run.repo, ['remove', wt.path])
         this.linksLeft(holder.id, wt.path, holder.repo) // git cannot delete deep node_modules paths on Windows, see removeWorktree
         if (existsSync(wt.path)) throw new Error(`${why}: it could not be removed (no force was used): ${(r.stderr || r.stdout).trim().slice(0, 200) || `exit ${r.code}`}`)
@@ -1601,7 +1603,7 @@ export class Engine {
     // someone else's unfinished merge is not ours to abort
     if (await merging()) throw new Error(`a merge is already in progress in ${cwd}; finish or abort it first`)
     if (at) {
-      const st = await git(this.d.run, cwd, ['status', '--porcelain'])
+      const st = await this.statusOf(runId, cwd)
       if (st.code !== 0 || porcelainDirty(st.stdout) || (await head(this.d.run, cwd)) !== at.into) return { merged: false, moved: true }
     }
     // a repo's commit-msg hook judges this subject too, so it is a conventional one
@@ -1925,7 +1927,7 @@ export class Engine {
         const here = !w.removed && existsSync(w.path) && (await g(w.path, 'symbolic-ref', '-q', '--short', 'HEAD')).stdout.trim() === w.branch
         if (here) {
           await this.commitLeftovers(runId, w)
-          if (await this.holdsWork(w.path)) throw new Error(`its work could not be committed; it stays in ${w.path}`)
+          if (await this.holdsWork(runId, w.path)) throw new Error(`its work could not be committed; it stays in ${w.path}`)
         }
         const to = await head(this.d.run, run.worktree.path)
         const tip = (await g(run.repo, 'rev-parse', '-q', '--verify', `refs/heads/${w.branch}`)).stdout.trim()
@@ -1951,7 +1953,7 @@ export class Engine {
     const g = (cwd, ...args) => git(this.d.run, cwd, args)
     const why = (e) => String(e?.message ?? e).split('\n')[0].slice(0, 200)
     const dirty = async (cwd) => {
-      const st = await g(cwd, 'status', '--porcelain')
+      const st = await this.statusOf(runId, cwd)
       return st.code !== 0 || porcelainDirty(st.stdout)
     }
     const start = await head(this.d.run, wt.path)
@@ -2132,7 +2134,7 @@ export class Engine {
     // Resumed after `ardhan stop` with uncommitted work in the tree: that is the stopped round's partial work, not a human's fix. It is
     // never committed for the round (no verify-only first round, which would commit it as "leftover changes"): an agent round sees it.
     // `inherited` are its paths: commitLeftovers never takes them; the agent must commit them (or drop them) itself.
-    const dirtyPaths = async () => (await git(this.d.run, wt.path, ['status', '--porcelain'])).stdout.split('\n').filter(Boolean).map((l) => l.slice(3))
+    const dirtyPaths = async () => (await this.statusOf(runId, wt.path)).stdout.split('\n').filter(Boolean).map((l) => l.slice(3))
     let inherited = firstVisit && ctx.resumedFrom === 'cancelled' ? await dirtyPaths() : []
     const partial = inherited.length > 0
     if (partial) this.log({ id: runId }, `partial work from the stopped round${task ? ` (${task})` : ''} was kept uncommitted; the next round sees it`)
@@ -2739,7 +2741,7 @@ export class Engine {
             const checkouts = [] // every set made this round, disposed once both sides are done
             const copy = async (lanes) => {
               const made = await laneCheckouts({
-                run: this.d.run, source: wt.path, sha, lanes, note, worktree: (args) => this.queueWorktree(run.repo, args),
+                run: this.d.run, source: wt.path, sha, lanes, note, depDirs: () => this.d.store.get(runId).depDirs, worktree: (args) => this.queueWorktree(run.repo, args),
                 install: async (dir) => {
                   for (const { folder, path } of await this.depTrees(runId, { path: dir })) {
                     if (!existsSync(join(wt.path, folder, 'node_modules')) || !(await depsStamp(this.d.run, path))) continue
@@ -3122,6 +3124,26 @@ export class Engine {
     return false
   }
 
+  /** `git status --porcelain` of a tree of this run, the dependencies of its package folders left out (repo.js treeStatus). */
+  statusOf(runId, cwd) {
+    return treeStatus(this.d.run, cwd, this.d.store.get(runId).depDirs)
+  }
+
+  /**
+   * Remove the installed dependencies of package folders from `tree` right before its unforced removal: git refuses one with
+   * untracked files, and statusOf let these pass. Never through a link, and only where git tracks nothing below.
+   */
+  async dropInstalledDeps(runId, tree) {
+    for (const folder of this.d.store.get(runId).depDirs ?? []) {
+      const dir = join(tree, folder)
+      if (!ownFolder(tree, folder) || depState(dir) !== 'real') continue
+      const tracked = await git(this.d.run, tree, ['ls-files', '-z', '--', `:(literal)${folder}/node_modules`])
+      if (tracked.code !== 0 || tracked.stdout) continue
+      // one that stays makes git refuse the removal, which the caller reports
+      await removeTree(join(dir, 'node_modules')).catch((e) => this.log({ id: runId }, `${folder}: installed dependencies could not be removed from ${tree}: ${e.message}`))
+    }
+  }
+
   /** A package folder whose node_modules the engine makes: never staged, and its links are looked for before a removal. */
   madeDeps(runId, folder) {
     if (!this.d.store.get(runId).depDirs?.includes(folder)) this.d.store.update(runId, (x) => { (x.depDirs ??= []).push(folder) })
@@ -3269,7 +3291,7 @@ export class Engine {
 
   /** The implementer should commit; anything left uncommitted is committed for it so READY means a real commit. */
   async commitLeftovers(runId, wt) {
-    const st = await git(this.d.run, wt.path, ['status', '--porcelain'])
+    const st = await this.statusOf(runId, wt.path)
     if (!st.stdout.trim()) return
     await git(this.d.run, wt.path, ['add', '-A'])
     // the dependencies of package folders are never part of the change, whatever .gitignore says
@@ -3402,7 +3424,7 @@ export class Engine {
     try {
       if (!existsSync(wt.path)) return `Stopped at ${at}: ${where} is missing. Nothing else runs.`
       const sha = (await git(this.d.run, wt.path, ['rev-parse', '--short', 'HEAD'])).stdout.trim()
-      const st = await git(this.d.run, wt.path, ['status', '--porcelain'])
+      const st = await this.statusOf(runId, wt.path)
       if (!sha || st.code !== 0) return `Stopped at ${at}: ${where} is not readable. Nothing else runs.`
       const files = st.stdout.split('\n').filter(Boolean).map((l) => l.slice(3))
       const dirty = files.length ? `uncommitted: ${files.slice(0, 20).join(', ')}${files.length > 20 ? ` (+${files.length - 20} more)` : ''}` : 'clean'
@@ -4000,8 +4022,8 @@ export class Engine {
   }
 
   /** Would removing this worktree lose work: uncommitted files, or a HEAD on no branch? One git cannot read counts too. */
-  async holdsWork(cwd) {
-    const st = await git(this.d.run, cwd, ['status', '--porcelain'])
+  async holdsWork(runId, cwd) {
+    const st = await this.statusOf(runId, cwd)
     return st.code !== 0 || porcelainDirty(st.stdout) || (await git(this.d.run, cwd, ['symbolic-ref', '-q', 'HEAD'])).code !== 0
   }
 
@@ -4018,7 +4040,7 @@ export class Engine {
         continue
       }
       // a repair that could not commit its work (or never got to): forced removal would lose it
-      if (tw.unsaved && existsSync(tw.path) && await this.holdsWork(tw.path)) {
+      if (tw.unsaved && existsSync(tw.path) && await this.holdsWork(runId, tw.path)) {
         left = true
         this.log({ id: runId }, `kept the worktree of ${t.id} (${tw.path}): a repair left work there that is not committed; commit or discard it, then ardhan clean`)
         continue
@@ -4062,6 +4084,7 @@ export class Engine {
       try { await this.d.orca?.kept?.(this.d.store.get(runId), 'worktree kept: a linked node_modules could not be removed') } catch { /* Orca never keeps a worktree */ }
       return false
     }
+    if (safe) await this.dropInstalledDeps(runId, wt.path) // only freeBranchHolder asks for a safe removal, after its checks
     const r = await git(this.d.run, run.repo, ['worktree', 'remove', ...(safe ? [] : ['--force']), wt.path])
     // git cannot delete deep node_modules paths on Windows ("Filename too long"); node can. The links are gone, so
     // this only ever deletes the worktree's own files.

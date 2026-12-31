@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_DIRS } from './checks.js'
 import { git } from './proc.js'
-import { head } from './repo.js'
+import { head, treeStatus } from './repo.js'
 import { removeTree } from './temp.js'
 
 // words about how a window looks and moves, and the ones that join them: they name no platform and no device
@@ -82,9 +82,10 @@ export const porcelainDirty = (stdout) => stdout.split('\n').some((l) => l && !A
  * A detached checkout of `sha` per lane under the temp folder, so each tester builds and writes in its own tree. Throws with the reason
  * when a copy would not be the revision under test or cannot be made; nothing is left then. → { trees (in lane order), dispose }.
  * `worktree(args)`: `git worktree <args>` in the repo; `install(dir)`: the dependencies of one copy; `note(text)`: a copy that stays.
+ * `depDirs()`: the package folders whose untracked dependencies are no change (read again after the installs).
  */
-export async function laneCheckouts({ run, source, sha, lanes, worktree, install, note }) {
-  const status = await git(run, source, ['status', '--porcelain'])
+export async function laneCheckouts({ run, source, sha, lanes, worktree, install, note, depDirs = () => [] }) {
+  const status = await treeStatus(run, source, depDirs())
   if (status.code !== 0) throw new Error(`git status failed: ${firstLine(status)}`)
   if (porcelainDirty(status.stdout)) throw new Error('the worktree has uncommitted files a copy would not hold')
   if ((await head(run, source)) !== sha) throw new Error('the worktree is not at the revision under test')
@@ -121,7 +122,7 @@ export async function laneCheckouts({ run, source, sha, lanes, worktree, install
     if (failed) throw failed.reason
     for (const [i, dir] of trees.entries()) {
       // a checkout hook or the install can change what is tested: the tester takes the tree as it finds it
-      const now = await git(run, dir, ['status', '--porcelain'])
+      const now = await treeStatus(run, dir, depDirs())
       if (now.code !== 0 || porcelainDirty(now.stdout) || (await head(run, dir)) !== sha) {
         throw new Error(`preparing the ${lanes[i]} checkout changed it from the revision under test`)
       }

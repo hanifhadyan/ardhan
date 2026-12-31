@@ -199,6 +199,26 @@ export async function uncommittedHashes(run, repo) {
   return out
 }
 
+/**
+ * `git status --porcelain` of the checkout `cwd` without the untracked dependencies in its package folders `depDirs`: with no
+ * ignore rule over them they are still not work. A tracked file below node_modules stays, and a failed status is returned as it is.
+ */
+export async function treeStatus(run, cwd, depDirs) {
+  if (!depDirs?.length) return git(run, cwd, ['status', '--porcelain'])
+  const r = await git(run, cwd, ['status', '--porcelain', '-z']) // -z: no name is quoted
+  if (r.code !== 0) return r
+  const fields = r.stdout.split('\0')
+  let stdout = ''
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i]
+    if (!entry) continue
+    const [state, path] = [entry.slice(0, 2), entry.slice(3)]
+    if (state === '??' && depDirs.some((d) => `${path}/`.startsWith(`${d}/node_modules/`))) continue
+    stdout += /[RC]/.test(state) ? `${state} ${fields[++i]} -> ${path}\n` : `${entry}\n` // a rename: the old name follows
+  }
+  return { ...r, stdout }
+}
+
 /** Files a test or build run writes as a side effect; they are never part of a change. */
 export const BUILD_CACHE = /(^|\/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|\.nyc_output|\.turbo)(\/|$)|\.py[co]$/
 

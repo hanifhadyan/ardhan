@@ -7,10 +7,10 @@ import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
-import { Engine, sha256 } from '../src/engine.js'
+import { Engine, sha256, freshAttempts } from '../src/engine.js'
 import { Store, newRun, parseCriteria } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
-import { depFolders, linkFolderDeps, unlinkDepLinks } from '../src/repo.js'
+import { depFolders, linkFolderDeps, unlinkDepLinks, treeStatus } from '../src/repo.js'
 import { baseFailuresAt, regressionGate } from '../src/loop.js'
 
 const run = nodeRunner()
@@ -26,6 +26,7 @@ if (folder === 'web' && readFileSync('app.js', 'utf8').includes('broken')) { con
 
 const PKG = (name, version = '1.0.0') => `{"name":"${name}","version":"${version}","dependencies":{"left-pad":"1.3.0"}}\n`
 const LOCK = '{"lockfileVersion":3}\n'
+const BARE = { '.gitignore': 'dist\n' } // no ignore rule covers the dependencies
 
 const put = (root, file, text = '') => { mkdirSync(dirname(join(root, file)), { recursive: true }); writeFileSync(join(root, file), text) }
 const packageFiles = (folder) => ({ [`${folder}/package.json`]: PKG(folder), [`${folder}/package-lock.json`]: LOCK })
@@ -375,9 +376,9 @@ test('AC7: a changed package.json in a linked folder installs that folder before
   assert.deepEqual(mainFiles(repo), before)
 })
 
-test('two testers at once: each of their checkouts installs the package folders, no link', async () => {
+for (const [suffix, files] of [['', {}], [', with no ignore rule for them', BARE]]) test(`two testers at once: each of their checkouts installs the package folders, no link${suffix}`, async () => {
   const text = '# Set a\n## Goal\nset a to 2\n## Acceptance criteria\n- [ ] AC1: a is 2\n## Scope\n- In: app.js\n## Real test\n### Web\n- AC1 · web browser · input: open the page · expected: 2\n### Android\n- AC1 · Android app · input: open the screen · expected: 2\n'
-  const repo = await makeRepo({ folders: ['web'], checks: { web: 'node check.mjs web' }, config: { crossCheck: 'off' } })
+  const repo = await makeRepo({ folders: ['web'], files, checks: { web: 'node check.mjs web' }, config: { crossCheck: 'off' } })
   installed(repo, 'web')
   const before = mainFiles(repo)
   const { rec, installs } = recordingRunner()
@@ -698,6 +699,133 @@ test('E3: a package below a tracked parent link that a check names is logged onc
   await t.engine.prepareDeps(t.id, { path })
   assert.equal(installs.length, 0)
   assert.deepEqual(notes(t.store.get(t.id)).filter((n) => !n.startsWith('pkgs/')), ['apps/web: package folder left alone, it is a link, or is reached through one'])
+})
+
+// --- no ignore rule covers the dependencies: in every tree that has them they are untracked files, not work ---
+
+const PARTIAL = /partial work from the stopped round/
+
+/** A run stopped while its implementer works (`atStop(cwd)` runs first), then resumable as `ardhan resume` does it. */
+async function stoppedRun({ atStop = () => {}, resumed = () => {} } = {}) {
+  const repo = await makeRepo({ files: BARE })
+  installed(repo, 'web'); installed(repo, 'api')
+  let t
+  let stopped = false
+  const script = async (role, req) => {
+    if (role !== 'implementer' && role !== 'repairer') return clear
+    if (stopped) { await resumed(req.cwd); return {} }
+    stopped = true
+    atStop(req.cwd)
+    t.engine.cancel(t.id)
+    return { stopReason: 'error', error: 'cancelled' }
+  }
+  t = setup(repo, { script, runner: recordingRunner().rec })
+  const first = await t.engine.execute(t.id, {})
+  assert.equal(first.stage, 'cancelled', JSON.stringify(first.blocked))
+  assert.ok(existsSync(join(first.worktree.path, 'web', 'node_modules', '.ok')))
+  t.store.update(t.id, (x) => { freshAttempts(x); delete x.blocked; x.outcome = null })
+  return { repo, first, t, resume: () => t.engine.execute(t.id, {}) }
+}
+
+test('stop then resume: installed dependencies are no partial work of the stopped round', async () => {
+  const p = await stoppedRun({ resumed: async (cwd) => {
+    writeFileSync(join(cwd, 'app.js'), 'export const a = 2\n')
+    await git(run, cwd, ['commit', '-qm', 'feat: a', 'app.js'])
+  } })
+  assert.match(p.first.blocked.state, /, clean\./)
+  const out = await p.resume()
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked))
+  assert.ok(!notes(out).some((n) => PARTIAL.test(n)), notes(out).join('\n'))
+  assert.ok(!out.history.some((h) => h.partial))
+})
+
+test('stop then resume: an uncommitted source file beside the dependencies is still kept, and listed without them', async () => {
+  const p = await stoppedRun({ atStop: (cwd) => writeFileSync(join(cwd, 'web', 'partial.js'), 'export const wip = 1\n') })
+  assert.match(p.first.blocked.state, /uncommitted: web\/partial\.js\./)
+  const out = await p.resume()
+  assert.equal(out.blocked?.reason, 'partial_work', JSON.stringify(out.blocked))
+  assert.match(out.blocked.detail, /still uncommitted in web\/partial\.js:/)
+  assert.equal(notes(out).filter((n) => PARTIAL.test(n)).length, 1)
+  assert.ok(existsSync(join(out.worktree.path, 'web', 'partial.js')))
+})
+
+/** A tree of a recorded run that holds `feat/held` with real installs in it (`task`: a task tree), and another run that needs the branch. */
+async function holder({ task = false, files = BARE, prepare = true } = {}) {
+  const repo = await makeRepo({ files })
+  installed(repo, 'web'); installed(repo, 'api')
+  const t = setup(repo, { runner: recordingRunner().rec })
+  const path = await linkedWorktree(repo, 'held', ['-b', 'feat/held'])
+  t.store.update(t.id, (x) => {
+    if (task) x.tasks = [{ id: 'T1', worktree: { path, branch: 'feat/held' } }]
+    else x.worktree = { path, branch: 'feat/held' }
+  })
+  if (prepare) await t.engine.prepareDeps(t.id, { path }, { link: false })
+  const other = t.store.save(newRun(t.store, { sessionId: 's', repo, goal: 'b' }))
+  const tip = (await git(run, repo, ['rev-parse', 'feat/held'])).stdout.trim()
+  return { repo, t, path, free: async () => (await t.engine.freeBranchHolder(other, 'feat/held', tip))() }
+}
+
+test('a holder tree with only installed dependencies is freed; with other work nothing is removed', async () => {
+  for (const task of [false, true]) {
+    const h = await holder({ task })
+    const before = mainFiles(h.repo)
+    // as pnpm leaves it: a link inside the installed packages, here into the main checkout
+    symlinkSync(join(h.repo, 'web', 'node_modules', 'left-pad'), join(h.path, 'web', 'node_modules', 'linked'), 'junction')
+    put(h.path, 'web/new.js')
+    await assert.rejects(h.free(), /uncommitted changes \(1 path/)
+    for (const f of ['web', 'api']) assert.ok(existsSync(join(h.path, f, 'node_modules', '.ok')), f)
+    assert.deepEqual(mainFiles(h.repo), before)
+    rmSync(join(h.path, 'web', 'new.js'))
+    await h.free()
+    assert.ok(!existsSync(h.path), `task: ${task}`)
+    assert.deepEqual(mainFiles(h.repo), before)
+  }
+})
+
+test('a changed tracked file below node_modules counts as work, and its folder is never removed', async () => {
+  const h = await holder({ files: { ...BARE, 'web/node_modules/vendored.js': 'a\n' }, prepare: false })
+  h.t.store.update(h.t.id, (x) => { x.depDirs = ['web'] })
+  put(h.path, 'web/node_modules/.ok')
+  put(h.path, 'web/node_modules/vendored.js', 'b\n')
+  await assert.rejects(h.free(), /uncommitted changes \(1 path/)
+  await git(run, h.path, ['checkout', '--', 'web/node_modules/vendored.js'])
+  await assert.rejects(h.free(), /could not be removed \(no force was used\)/)
+  assert.ok(existsSync(join(h.path, 'web', 'node_modules', '.ok')))
+})
+
+test('treeStatus leaves out only untracked dependencies of the listed folders, whatever git would quote', async () => {
+  const repo = await makeRepo({ folders: ['wé b'], files: { ...BARE, 'wé b/node_modules/vendored.js': 'a\n', 'wé b/node_modules/gone.js': 'a\n' } })
+  const clean = async (dirs) => (await treeStatus(run, repo, dirs)).stdout.split('\n').filter(Boolean)
+  put(repo, 'wé b/node_modules/.ok')
+  assert.deepEqual(await clean(['wé b']), [])
+  assert.equal((await clean([])).length, 1)
+  assert.equal((await clean(['wé'])).length, 1) // a folder name is matched whole
+  put(repo, 'wé b/node_modules/vendored.js', 'b\n')
+  rmSync(join(repo, 'wé b', 'node_modules', 'gone.js'))
+  put(repo, 'node_modules_x')
+  put(repo, 'staged.js')
+  await git(run, repo, ['add', 'staged.js'])
+  await git(run, repo, ['mv', 'app.js', 'moved.js'])
+  assert.deepEqual((await clean(['wé b'])).sort(), [' D wé b/node_modules/gone.js', ' M wé b/node_modules/vendored.js', '?? node_modules_x', 'A  staged.js', 'R  app.js -> moved.js'])
+  assert.equal((await treeStatus(run, join(repo, 'nowhere'), ['wé b'])).code !== 0, true)
+})
+
+test('a lane merge, a parallel repair and the cleanup of an unsaved task tree see no work in installed dependencies', async () => {
+  const repo = await makeRepo({ files: BARE })
+  const t = setup(repo, { runner: recordingRunner().rec })
+  const main = await linkedWorktree(repo, 'run', ['-b', 'feat/run'])
+  const task = await linkedWorktree(repo, 'task', ['-b', 'feat/t1'])
+  put(task, 'app.js', 'export const a = 2\n')
+  await git(run, task, ['commit', '-qam', 'feat: a'])
+  for (const path of [main, task]) await t.engine.prepareDeps(t.id, { path })
+  t.store.update(t.id, (x) => { x.worktree = { path: main, branch: 'feat/run' }; x.tasks = [{ id: 'T1', worktree: { path: task, branch: 'feat/t1', unsaved: true } }] })
+  const head = async (cwd) => (await git(run, cwd, ['rev-parse', 'HEAD'])).stdout.trim()
+  await t.engine.parallelRepair(t.id, { wt: { path: main }, lanes: [], round: 2, signal: new AbortController().signal, tried: new Set() })
+  assert.ok(!notes(t.store.get(t.id)).some((n) => /uncommitted files/.test(n)), notes(t.store.get(t.id)).join('\n'))
+  const m = await t.engine.mergeTask(t.id, 'T1', { sha: await head(task), into: await head(main) })
+  assert.equal(m.merged, true, JSON.stringify(m))
+  assert.equal(await t.engine.dropTaskWorktrees(t.id), true)
+  assert.ok(!existsSync(task))
 })
 
 test('a failed package folder listing fails the preparation and the base, never reads as no packages', async () => {
