@@ -10,12 +10,12 @@ import { removeTree } from './temp.js'
 
 // words about how a window looks: they name no platform and no device
 const LOOK = 'viewport|width|height|wide|narrow|small|large|window|size|sized|resolution|portrait|landscape|zoom|dark|light|theme|mode|colou?r|scheme|contrast|high|px|\\d+(?:x\\d+)?(?:px)?|a|an|the|in|on|at|with'
-// a \"mobile viewport\" is a size of a browser window, not a phone
+// a "mobile viewport" is a size of a browser window, not a phone
 const NARROW = /\b(?:mobile|phone|tablet)(?:[- ]sized?)?[- ](?:viewport|width)s?\b/gi
 // a surface with no window of its own
 const SERVICE = 'https?|api|swagger|openapi|redoc|database|db|sql|postgres(?:ql)?|mysql|sqlite|psql'
 
-// The words a surface may hold to be plainly one side. Anything else (a phone, a device or its name, \"mobile\", shared state)
+// The words a surface may hold to be plainly one side. Anything else (a phone, a device or its name, "mobile", shared state)
 // is unsure: a web case on a phone may use the very device the Android lane drives.
 const PLAIN = {
   web: new RegExp(`^(?:web|browser|desktop|chrome|chromium|firefox|safari|edge|headless|site|website|ui|page|app|screen|${LOOK})$`),
@@ -62,7 +62,7 @@ export function testGroups(cases, toRun) {
   if (groups.some((g) => !g.cases.length) || groups[0].cases.length + groups[1].cases.length !== toRun.length) return null
   const tied = groups.some((g, i) => g.cases.some((c) => {
     const text = `${c.flow} ${c.input} ${c.expected.replace(/\(also proves [^)]*\)$/, '')}` // the suffix names a criterion, not a case
-    // a flow of the other side named as one (\"the Checkout flow\")
+    // a flow of the other side named as one ("the Checkout flow")
     const names = groups[1 - i].cases.some((o) => new RegExp(`\\b${o.flow.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')} (?:flow|case|scenario)\\b`, 'i').test(text))
     return names || CARRIED.test(text) || NAMES_OTHER[g.lane].test(text.replace(NARROW, 'viewport'))
   }))
