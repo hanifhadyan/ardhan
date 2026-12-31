@@ -107,9 +107,10 @@ flowchart LR
   no item. A tester that gives no usable answer after one retry has every case recorded `not-run` with the reason, and the run waits on the main chat (below). The UI and UX reviewers start after the tester answers. A team task, or a spec with no cases, starts no tester.
   A case that names several criteria (`AC5, AC7`, `AC5–AC7`) is written under the first one, with `(also proves AC7)` in its expected text. Any other
   bullet in the section that is not a full case is refused at plan time, for a planner's spec and a `--spec-file` alike, so no case is skipped unseen.
-  The planner writes each `## Real test` flow for one platform (web or a mobile OS) and names it in every surface; a case
-  with no UI names what it uses, and a flow that needs both platforms stays one flow.
-  Later rounds re-run failed cases; a passed UI-surface case (surface names ui, browser, screen, page or mobile) re-runs when the repair
+  The planner is asked to write each `## Real test` flow for one platform (web or a mobile OS) and to name it in every surface;
+  a case with no UI names what it uses, and a flow that needs both platforms stays one flow. Nothing checks that it did.
+  Later rounds re-run failed cases; a passed UI-surface case (surface names ui, browser, website, web app, screen, page,
+  mobile, android, emulator, ios, iphone or ipad, or is plainly web or Android) re-runs when the repair
   changed any code file, any other passed case when it changed a non-UI code file. Such a case is still kept when every item the
   repair worked on is tied to ACs of the spec and none of them is a criterion of the case. An `ac:<AC>` or `test:<AC>:<n>` item is
   tied by its id; any other item by the criteria its finding names (`affects`, asked of the whole-run reviewers, who leave it out
@@ -141,7 +142,8 @@ flowchart LR
   A review or resolve run, a run with no tester and a run whose cases all passed end in READY as before.
 - <a id="parallel-testers"></a>**Two testers.** When the cases to run can be told apart as Android and the rest, and share
   nothing, two testers work at the same time: one takes the web, plain HTTP, API docs and database cases, the other the
-  Android cases. Viewport, size and theme words (`mobile viewport`, `390x844`, `dark mode`) do not stop a split. Each tester
+  Android cases. Viewport, size, theme and motion words, also joined by `and` or commas (`mobile viewport`,
+  `1280px and 390px`, `light and dark`, `reduced motion`, `system animations removed`), do not stop a split. Each tester
   has its own detached checkout of the revision under test, port, data folder, database and evidence folder, and may write
   only its own evidence and data folders. The two checkouts install their dependencies at the same time; a failed or
   stopped install leaves neither behind. A side that does not answer is asked once more in a new checkout on fresh

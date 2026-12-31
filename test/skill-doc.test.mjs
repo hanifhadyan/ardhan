@@ -359,8 +359,18 @@ test('Reference tester: a finding ties a repair to criteria only with all items 
   assert.match(tester, /a reviewer that leaves out an affected criterion can let a broken case keep an old pass/)
 })
 
-test('Reference and planner: one platform per flow', () => {
-  assert.match(flatDoc('docs/reference.md'), /The planner writes each `## Real test` flow for one platform .* a flow that needs both platforms stays one flow/)
+test('Reference and planner: one platform per flow, asked of the planner and not checked', () => {
+  assert.match(flatDoc('docs/reference.md'), /The planner is asked to write each `## Real test` flow for one platform .* a flow that needs both platforms stays one flow\. Nothing checks that it did\./)
+})
+
+test('Reference: the surfaces a repair retests as windows include Android and iOS', () => {
+  assert.match(bullet(/^- <a id="tester"><\/a>/m), /surface names ui, browser, website, web app, screen, page, mobile, android, emulator, ios, iphone or ipad, or is plainly web or Android\)/)
+})
+
+test('Reference and plan, two testers: joining and motion words do not stop a split', () => {
+  for (const [name, text] of [['reference', bullet(/^- <a id="parallel-testers"><\/a>/m)], ['plan', flatDoc('docs/plans/parallel-speed.md')]]) {
+    assert.match(text, /theme and motion words, also joined by `and` or commas/, name)
+  }
 })
 
 test('Reference and plan, two testers: web also takes HTTP, API docs and database cases; installs run at once; the limits', () => {

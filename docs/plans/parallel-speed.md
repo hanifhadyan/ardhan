@@ -8,8 +8,9 @@ runs serially. No new setting turns any of this on or off.
 ### 1. Real tests on two independent flows
 
 Android flows and the rest get a tester each, at the same time (never more than two): one takes the web, plain HTTP, API
-docs and database cases, the other the Android cases. Viewport and theme words do not stop a split. The planner writes each
-flow for one platform, names the surface plainly and keeps a flow that needs both platforms as one flow. Each tester has its
+docs and database cases, the other the Android cases. Viewport, size, theme and motion words, also joined by `and` or
+commas, do not stop a split. The planner is asked to write each flow for one platform, to name the surface plainly and to
+keep a flow that needs both platforms as one flow; nothing checks that it did. Each tester has its
 own detached checkout of the revision under test, port, data folder, database and evidence folder, and may write only its
 own evidence and data folders. The two checkouts install their dependencies at the same time; a failed or stopped install
 leaves neither behind, and one tester runs. A side that does not answer is asked once more in a new checkout on fresh
@@ -17,8 +18,9 @@ resources; the other side keeps its proof. The answers merge into one manifest i
 
 One tester runs everything when: the cases are all on one side; a flow or a case's surface mixes the two; a surface is not
 plainly one of them (a physical phone, a device name, bare "mobile", iOS, CLI); a case mentions shared or earlier state,
-another case or the other side (an Android case that mentions the web, HTTP, the API or the database counts); the worktree is not committed at the revision under test; it has submodules; or a clean
-checkout cannot be made.
+another case or the other side (an Android case that mentions the web, HTTP, the API or the database counts, and so does an
+HTTP or database case that mentions an "app" that is not the web app); the worktree is not committed at the revision under
+test; it has submodules; or a clean checkout cannot be made.
 
 Limits: the tie between cases is found by words, so a dependency the case text does not name is not seen. Two testers use
 more CPU, memory and tokens at once.
