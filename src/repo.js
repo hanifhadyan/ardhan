@@ -1,7 +1,7 @@
 // Where a repo stands: HEAD, a fingerprint of the working tree, and the files already changed before the agent
 // started (with content hashes), so the user's own uncommitted edits are never counted as the agent's change.
 import { createHash } from 'node:crypto'
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix, relative, resolve, sep } from 'node:path'
 import { git } from './proc.js'
@@ -270,7 +270,7 @@ export async function depFolders(run, dir, checks) {
   const commands = checks.flatMap((c) => [c.command, c.related])
   const named = (folder) => commands.some((c) => namesFolder(c, folder))
   const linked = 'it is a link, or is reached through one'
-  const toFolder = (p) => { try { return lstatSync(p).isSymbolicLink() && statSync(p).isDirectory() } catch { return false } }
+  const toFolder = (p) => { try { return lstatSync(p).isSymbolicLink() && existsSync(join(p, 'package.json')) } catch { return false } }
   const folders = []
   const skipped = all.stdout.split('\0').filter((l) => l.startsWith('120000 ')).map((l) => l.slice(l.indexOf('\t') + 1))
     .filter((f) => !/(^|\/)node_modules(\/|$)/.test(f) && named(f) && toFolder(join(dir, f))).map((folder) => ({ folder, why: linked }))

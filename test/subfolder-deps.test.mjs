@@ -656,9 +656,11 @@ test('AC5: the regression gate runs the base with the package folders, linked or
 })
 
 test('E3: a committed link to a package folder that a check names is logged once', { skip: !canLinkDirs() && 'no directory symlinks' }, async () => {
-  const repo = await makeRepo({ folders: ['pkg'], checks: { web: 'cd web && npm test' } })
+  const repo = await makeRepo({ folders: ['pkg'], checks: { web: 'cd web && npm test && ls static' } })
   await git(run, repo, ['config', 'core.symlinks', 'true'])
   symlinkSync('pkg', join(repo, 'web'), 'dir')
+  put(repo, 'assets/x.txt')
+  symlinkSync('assets', join(repo, 'static'), 'dir') // a link a check names that leads to no package: not logged
   await git(run, repo, ['add', '-A']); await git(run, repo, ['commit', '-q', '-m', 'link'])
   const { rec, installs } = recordingRunner()
   const t = setup(repo, { runner: rec })
@@ -667,6 +669,7 @@ test('E3: a committed link to a package folder that a check names is logged once
   await t.engine.prepareDeps(t.id, { path })
   assert.equal(installs.length, 0)
   assert.equal(notes(t.store.get(t.id)).filter((n) => n === 'web: package folder left alone, it is a link, or is reached through one').length, 1)
+  assert.ok(!notes(t.store.get(t.id)).some((n) => n.startsWith('static:')))
 })
 
 test('a failed package folder listing fails the preparation and the base, never reads as no packages', async () => {
