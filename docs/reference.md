@@ -117,8 +117,8 @@ flowchart LR
   when unsure). With a finding among the items, the tie also needs that every code file the repair changed is one those findings
   name. An item with no criterion or an unknown id, one more code file, a verify-only round, commits by a human or others, or a
   resumed run whose interrupted repair changed the tree before the tester answered fall back to the changed-file rule alone.
-  Limits: a reviewer that leaves out an affected criterion can let a broken case keep an old pass, and an open MINOR the repairer
-  also fixes in a named file is tied to no criterion. The rest log
+  Limits: a reviewer that leaves out an affected criterion can let a broken case keep an old pass. The open MINORs the repairer
+  also fixes count as items too, so one that names no known criterion means every case follows the changed-file rule. The rest log
   `test <AC>#<n>: passed at <sha10>, unchanged` and keep their evidence. A docs- or test-only repair re-runs none, and the tester never
   re-runs `not-run` cases. The engine matches the tester's cases to the spec's inside each AC id: first by the case number the tester wrote
   (a criterion `AC1#2` pairs with the asked case `AC1#2`), then by equal `input` text, then by order. A matched case keeps its status; an asked case it did not report is `not-run` ("the tester did not report this case"), an

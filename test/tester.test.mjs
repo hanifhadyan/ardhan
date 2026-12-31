@@ -999,6 +999,29 @@ for (const [name, findings, options] of [
   })
 }
 
+/** A MINOR in app.js beside the MAJOR that affects AC2: the repairer is told to fix it too. */
+const nit = (affects) => tied(affects, { severity: 'MINOR', title: 'b reads oddly' })
+const major2 = tied(['AC2'])
+for (const [name, reviewer, extra, config] of [
+  ['a MINOR that affects the other criterion', [major2, nit(['AC1'])]],
+  ['a MINOR that names no criterion', [major2, nit()]],
+  ['a MINOR the cross-check ties to another criterion', [major2, nit(['AC2'])], { 'cross-check': [nit(['AC1'])] }, { crossCheck: 'always' }],
+  ['a specialist MINOR that affects the other criterion', [major2], { 'ui-reviewer': [nit(['AC1'])] }],
+  ['a UX MINOR listed once with the UI one', [major2], { 'ui-reviewer': [nit(['AC2'])], 'ux-reviewer': [nit(['AC1'])] }],
+]) {
+  test(`later rounds: ${name} re-runs every passed case the changed files can show`, async () => {
+    const { ran, kept } = await retest(reviewer, { extra, config })
+    assert.deepEqual(ran, ALL)
+    assert.deepEqual(kept, [])
+  })
+}
+
+test('later rounds: MINORs tied to the same criterion keep the passed cases of the others', async () => {
+  const { t, kept } = await retest([major2, nit(['AC2'])], { extra: { 'ui-reviewer': [nit(['AC2'])] } })
+  assert.match(t.of('repairer')[0].prompt, /b reads oddly/)
+  assert.deepEqual(kept, ['AC1#1', 'AC1#2'])
+})
+
 test('later rounds: a finding that names both criteria keeps none', async () => {
   assert.deepEqual((await retest([tied(['AC1', 'AC2'])])).ran, ALL)
 })

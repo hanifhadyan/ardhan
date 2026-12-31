@@ -252,10 +252,25 @@ const findingText = (f) => `[${f.severity}] ${f.title} (${f.file}${f.line ? `:${
 /** A recorded MINOR as a brief lists it; an older record has no `text`. */
 const minorText = (f) => f.text ?? `[MINOR] ${f.title} (${f.file})`
 
-/** `minors` ({ title, file, text }) once each by file|title, the first one kept. */
+/** `minors` ({ title, file, text, affects }) once each by file|title, the first one kept with the criteria of all; one naming none: unknown. */
 function uniqueMinors(minors) {
-  const seen = new Set()
-  return minors.filter((m) => { const key = `${m.file}|${m.title}`; return !seen.has(key) && seen.add(key) })
+  const kept = new Map()
+  for (const m of minors) {
+    const key = `${m.file}|${m.title}`
+    const first = kept.get(key)
+    const both = first && [first.affects, m.affects].every((a) => Array.isArray(a) && a.length)
+    kept.set(key, first ? { ...first, affects: both ? [...first.affects, ...m.affects] : undefined } : m)
+  }
+  return [...kept.values()]
+}
+
+/**
+ * The open MINORs a repairer also fixes, as items of `linkedAcs`. Every specialist record counts too: `openMinors` drops a UX nit
+ * the UI reviewer also reported, and the criteria only that one names must not be lost.
+ */
+function minorItems(unit) {
+  const specialists = Object.values(unit.specialists ?? {}).flatMap((s) => (s.findings ?? []).filter((f) => f.severity === 'MINOR'))
+  return [...openMinors(unit), ...specialists].map((f) => ({ fp: 'minor', file: f.file && String(f.file), affects: f.affects }))
 }
 
 /**
@@ -314,9 +329,8 @@ function shownCode(s) {
  * its fingerprint, any other by the criteria its finding named (`affects`). Else null, and only the changed files decide what the
  * tester runs again. An id is compared as written: a case key (`AC2#1`) is not a criterion.
  * `files`: the files the findings name, outside which their tie does not hold; null without a finding.
+ * `items`: everything the repairer was given, the open MINORs (`minorItems`) too.
  */
-// shortcut: the open MINORs a repairer also fixes are not items, so one fixed in a named file is tied to no criterion; give minors
-// their `affects` too if a kept case ever turns out broken that way.
 function linkedAcs(items, spec) {
   const known = new Set(parseCriteria(spec).map((c) => c.id))
   const ids = new Set()
@@ -2278,7 +2292,8 @@ export class Engine {
       // change, or when HEAD is not the commit the tester last judged: others' commits, also ones an interrupted verify round took
       // over while the saved items stayed, are more than this repair.
       const judged = this.unitState(runId, key).tester?.head
-      const workedOn = !judged || verifyOnly || (humanChanged && round === firstRound) || judged !== await head(this.d.run, wt.path) ? [] : items
+      const workedOn = !judged || verifyOnly || (humanChanged && round === firstRound) || judged !== await head(this.d.run, wt.path) || !items.length
+        ? [] : [...items, ...minorItems(this.unitState(runId, key))]
       const images = this.designImages(run)
       // A team's combined verification round: findings with separate owners get a repairer each, at once (parallel-repair.js).
       // Only the plain repair rung: the debugger's rung (also when the debugger failed, or on a resume), the stronger model and
@@ -2898,7 +2913,7 @@ export class Engine {
         // a specialist's criteria never reach markCriteria or make an `ac:` item: the spec is context for it
         for (const sp of specs) {
           items.push(...findingsToItems({ ...sp.res.structured, criteria: [] }, sp.source))
-          const fresh = (sp.res.structured.findings ?? []).map((f) => ({ severity: f.severity, title: f.title, file: f.file, text: findingText(f) }))
+          const fresh = (sp.res.structured.findings ?? []).map((f) => ({ severity: f.severity, title: f.title, file: f.file, text: findingText(f), affects: f.affects }))
           sp.findings = [...fresh, ...carryMinors(sp.earlier, fresh, sp.repaired, wt.path)]
           specFindings.push(...sp.findings)
         }
@@ -2907,7 +2922,7 @@ export class Engine {
         const unmet = new Set([...reports.flatMap((r) => (r.criteria ?? []).filter((c) => !c.met).map((c) => c.id)), ...(lane?.fails ?? []).map((f) => f.id)]) // a failed real-test case is not a met criterion
         // The MINORs this round reported, then the earlier ones it did not report again that stay open (`carryMinors`).
         const found = reports.flatMap((r) => r.findings ?? [])
-        const minors = found.filter((f) => f.severity === 'MINOR').map((f) => ({ title: f.title, file: f.file, text: findingText(f) }))
+        const minors = found.filter((f) => f.severity === 'MINOR').map((f) => ({ title: f.title, file: f.file, text: findingText(f), affects: f.affects }))
         this.updateUnit(runId, key, (x) => {
           x.reviewedHead = sha
           x.reviewedSeen = seen
@@ -2917,7 +2932,7 @@ export class Engine {
           x.reviewedMinor = uniqueMinors([...minors, ...carryMinors(x.reviewedMinor ?? [], found, codeRepaired, wt.path)])
           for (const sp of specs) {
             ;(x.specialists ??= {})[sp.kind] = { head: sha, seen, open: items.filter((i) => i.fp.startsWith(`${sp.source}:`)).map((i) => i.text),
-              findings: sp.findings.map((f) => ({ severity: f.severity, title: f.title, file: f.file, text: f.text })) }
+              findings: sp.findings.map((f) => ({ severity: f.severity, title: f.title, file: f.file, text: f.text, affects: f.affects })) }
           }
         })
       }
