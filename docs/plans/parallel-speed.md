@@ -18,7 +18,8 @@ resources; the other side keeps its proof. The answers merge into one manifest i
 
 One tester runs everything when: the cases are all on one side; a flow or a case's surface mixes the two; a surface is not
 plainly one of them (a physical phone, a device name, bare "mobile", iOS, CLI); a case mentions shared or earlier state,
-another case or the other side (an Android case that mentions the web, HTTP, the API or the database counts, and so does an
+another case or the other side (an Android case that mentions the web, HTTP, the API or the database, or writes a call such
+as `POST /login`, counts, and so does an
 HTTP or database case that mentions an "app" that is not the web app); the worktree is not committed at the revision under
 test; it has submodules; or a clean checkout cannot be made.
 

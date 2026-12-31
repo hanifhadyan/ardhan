@@ -679,6 +679,9 @@ for (const [name, realTest] of [
   ['a database case that needs what the application made', `### Rows\n- AC1 · database · input: select the order · expected: the order placed in the application is stored\n${ANDROID}`],
   ['a shared database', `### Rows\n- AC1 · shared database · input: select · expected: one row\n${ANDROID}`],
   ['a database case that needs carried state', `### Rows\n- AC1 · database · input: select the same order · expected: one row\n${ANDROID}`],
+  // the Android side would use what the HTTP case made in the other tester's database
+  ...['use the token returned by POST /login', 'open the list filled by `POST /orders`', 'send what `GET` /orders/{id} returned', 'retry after delete /orders/1']
+    .map((what) => [`an Android case that says to ${what}`, `### Login\n- AC1 · HTTP · input: POST /login · expected: a token\n### Android\n- AC2 · Android app · input: ${what} · expected: it shows\n`]),
   ['a phone width on a real phone', `### Web\n- AC1 · browser, real phone width · input: x · expected: y\n${ANDROID}`],
   ['a mobile app of no named platform', `${HTTP}### App\n- AC2 · mobile app · input: x · expected: y\n`],
 ]) {

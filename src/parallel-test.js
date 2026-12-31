@@ -44,7 +44,8 @@ function sideOf(surface) {
 const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier|above|aforementioned|already|depends? on|AC ?-?\d+|(?:case|scenario|flow|step) ?#?\d+|the other (?:case|flow|test|side))\b/i
 const NAMES_OTHER = {
   web: /\b(?:android|emulator|phone|mobile)\b/i,
-  android: new RegExp(`\\b(?:web|browser|website|site|desktop|(?:${SERVICE}|endpoint)s?)\\b`, 'i'),
+  // the last branch: an HTTP call written as method and path (`POST /login`)
+  android: new RegExp(`\\b(?:web|browser|website|site|desktop|(?:${SERVICE}|endpoint)s?)\\b|\\b(?:get|post|put|patch|delete|head|options)[\`'"]*\\s+[\`'"]*/`, 'i'),
 }
 // an HTTP or database case has no app of its own: an "app" there, unless the web app, is taken as the Android one
 const BARE_APP = /(?<!\bweb[- ])\bapp(?:s|lication(?!\/)s?)?\b/i // "application/json" names no app

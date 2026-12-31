@@ -150,7 +150,7 @@ flowchart LR
   resources; the other keeps its proof. One proof comes out, in spec order. One tester runs everything when the cases are all
   on one side; a flow or a case's surface mixes the two; a surface is not plainly one of them (a physical phone, a device
   name, bare "mobile", iOS, CLI); a case's text names shared or earlier state, another case or the other side (an Android
-  case that mentions the web, HTTP, the API or the database; an HTTP or database case that mentions an "app" that is not the
+  case that mentions the web, HTTP, the API or the database, or writes an HTTP method and path such as `POST /login`; an HTTP or database case that mentions an "app" that is not the
   web app); files are uncommitted; there are submodules; or a clean checkout
   cannot be made. A branch that moves while the testers work is checked and reviewed again. Limits: the tie between cases is
   found by words, so a dependency the text does not name is not seen; two testers use more CPU, memory and tokens at once.
