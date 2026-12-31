@@ -163,7 +163,7 @@ export function pathsIn(text, names) {
     if (path) spaced.push(path)
     return path ? ' ' : quoted
   })
-  const words = prose.match(/(?:[^\s"'`,;<>|={]|\{[^}\s]*\})+/g) ?? []
+  const words = prose.match(/(?:[^\s"'`,;<>|={]|\{[^}\s]{0,300}\})+/g) ?? [] // unbounded, a run of `{` is quadratic
   // check output is untrusted and can hold huge words: none that long is a path, and trimPath is quadratic
   return [...spaced, ...words.filter((w) => w.length <= 300).map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t) || names?.has(t.toLowerCase()))]
 }

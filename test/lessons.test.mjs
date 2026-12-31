@@ -12,7 +12,7 @@ import { Store, newRun } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { tasksOf } from '../src/team.js'
 import { implementerBrief, debuggerBrief, plannerBrief, lessonsBlock } from '../src/briefs.js'
-import { MAX_LESSONS, lessonsPath, normalizeLesson, loadLessons, addLessons, removeLesson, clearLessons, factsOf, rankLessons, SELF } from '../src/lessons.js'
+import { MAX_LESSONS, lessonsPath, normalizeLesson, loadLessons, addLessons, removeLesson, clearLessons, factsOf, rankLessons, pathsIn, SELF } from '../src/lessons.js'
 import { nextIssue } from '../src/self.js'
 import { main, statusText } from '../bin/ardhan.mjs'
 import { clearHostEnv, NO_HERMES } from './host-env.mjs'
@@ -243,6 +243,12 @@ test('rankLessons: a quoted or backticked path with spaces is one path, a quoted
 test('rankLessons: a glob with many wildcards from a spec or goal does not stall a brief', () => {
   assert.deepEqual(relevant([`src/${'*a'.repeat(25)}b`], [`Keep src/${'a'.repeat(50)} small.`]), [])
   assert.equal(relevant(['src/**/*.test.*'], ['Fix src/a/b.test.js.']).length, 1)
+})
+
+test('pathsIn: a huge run of `{` in check output is read in linear time', () => {
+  const start = Date.now()
+  assert.deepEqual(pathsIn(`${'{'.repeat(200_000)} src/a.js`), ['src/a.js'])
+  assert.ok(Date.now() - start < 5000) // unbounded it took 16 s
 })
 
 test('rankLessons: route folders with brackets or parentheses match literally', () => {
