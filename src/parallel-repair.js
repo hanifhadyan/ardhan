@@ -52,7 +52,8 @@ export function repairLanes(items, tasks, known = []) {
     const own = ownersOf(item.file.replace(/:\d.*$/, ''))
     if (own.length !== 1 || strays(item, own[0])) return null
     const affects = item.affects ?? []
-    if (!Array.isArray(affects)) return null // structured output is not type-checked: `'AC1, AC2'` would claim nothing
+    // structured output is not type-checked: `'AC1, AC2'` would claim nothing, `[['AC1']]` would read as AC1
+    if (!Array.isArray(affects) || !affects.every((id) => typeof id === 'string')) return null
     for (const id of affects.map(criterion)) {
       if (!/^AC\d+$/.test(id)) return null
       claims.set(id, [...(claims.get(id) ?? []), own[0]])

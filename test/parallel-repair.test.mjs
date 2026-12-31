@@ -118,7 +118,7 @@ test('an unmet criterion that no one task clearly owns keeps one repairer', () =
   for (const range of ['AC1-AC3', 'AC1–3', 'AC1 — AC3', 'AC1 to AC3', 'AC1 through 3', 'AC1..AC3', 'ACs 1-3', '`AC1`-`AC3`']) {
     no(`${range} covers AC2 too`, [...two, unmet('AC2')], owned(`${range} are proven`, 'AC2 is logged'))
   }
-  for (const affects of ['AC1, AC2', ['AC1, AC2'], ['AC1-AC3']]) {
+  for (const affects of ['AC1, AC2', ['AC1, AC2'], ['AC1-AC3'], [['AC1']], [1]]) {
     no(`affects ${JSON.stringify(affects)} is not a list of ids`, [{ ...item('src/a.js'), affects }, item('src/b.js'), unmet()], owned('built', 'AC1 holds'))
   }
   no('AC10 is not AC1', [...two, unmet()], owned('AC10 holds'))
