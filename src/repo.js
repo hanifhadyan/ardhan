@@ -1,11 +1,11 @@
 // Where a repo stands: HEAD, a fingerprint of the working tree, and the files already changed before the agent
 // started (with content hashes), so the user's own uncommitted edits are never counted as the agent's change.
 import { createHash } from 'node:crypto'
-import { lstatSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmdirSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
 import { readFile, realpath, stat } from 'node:fs/promises'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, join, posix } from 'node:path'
 import { git } from './proc.js'
-import { AGENT_DIRS } from './checks.js'
+import { AGENT_DIRS, jsWorkspace, namesFolder, repoPrefs } from './checks.js'
 
 export async function toplevel(run, cwd, opts) {
   const r = await git(run, cwd, ['rev-parse', '--show-toplevel'], opts)
@@ -224,6 +224,81 @@ export async function depsStamp(run, dir) {
   const h = createHash('sha256')
   for (const n of names) h.update(`${n}\0${await fileHash(dir, n)}\n`)
   return h.digest('hex')
+}
+
+export const LOCKS = ['pnpm-lock.yaml', 'yarn.lock', 'package-lock.json']
+// the file a package manager writes into the node_modules it installed → the lockfile that install came from
+const MARKERS = { '.modules.yaml': 'pnpm-lock.yaml', '.yarn-integrity': 'yarn.lock', '.package-lock.json': 'package-lock.json' }
+
+/** Is `folder` a folder of `root` itself, reached through no link? */
+function ownFolder(root, folder) {
+  try { return realpathSync(join(root, folder)) === join(realpathSync(root), folder) } catch { return false }
+}
+
+/**
+ * Where the dependencies of the tree `dir` go. With a package.json at its root: the root (''). Without one: the package folders
+ * (a tracked package.json and lockfile of their own) that one of `checks` names. → { folders, skipped: [{folder, why}] }
+ */
+export async function depFolders(run, dir, checks) {
+  if (existsSync(join(dir, 'package.json'))) return { folders: [''], skipped: [] }
+  const r = await git(run, dir, ['ls-files', '-z', '--', ...['package.json', ...LOCKS].map((f) => `:(glob)**/${f}`)])
+  // no list, no folder: the caller says `error` and goes on to its own look at the tree (a worktree that lost its link)
+  if (r.code !== 0) return { folders: [], skipped: [], error: `git ls-files failed (exit ${r.code}): ${r.stderr.trim().slice(-200)}` }
+  const files = new Set(r.stdout.split('\0').filter((f) => f && !/(^|\/)node_modules\//.test(f) && existsSync(join(dir, f))))
+  const commands = checks.flatMap((c) => [c.command, c.related])
+  const folders = []
+  const skipped = []
+  // sorted by folder, so an outer one comes before one nested in it: its reinstall removes the node_modules below it
+  for (const folder of [...files].filter((f) => posix.basename(f) === 'package.json' && f !== 'package.json').map((f) => posix.dirname(f)).sort()) {
+    const locked = LOCKS.some((l) => files.has(`${folder}/${l}`))
+    if (!commands.some((c) => namesFolder(c, folder))) { if (locked) skipped.push({ folder, why: 'no check names it' }) }
+    else if (!ownFolder(dir, folder)) skipped.push({ folder, why: 'it is a link, or is reached through one' })
+    else if (!locked) skipped.push({ folder, why: 'it has no lockfile of its own' })
+    else folders.push(folder)
+  }
+  return { folders, skipped }
+}
+
+/**
+ * Link the main checkout's node_modules of the package folder `folder` into `dir` (that folder in a checkout) → linked. Only when
+ * the lockfile the install came from (its marker says which; no marker, no link) and the package.json are the same in both, the
+ * folder is no workspace and the repo does not need real installs.
+ */
+export function linkFolderDeps(repo, folder, dir) {
+  const main = join(repo, folder)
+  const same = (f) => { try { return readFileSync(join(main, f)).equals(readFileSync(join(dir, f))) } catch { return false } }
+  if (jsWorkspace(dir) || repoPrefs(repo).realDeps || !ownFolder(repo, folder)) return false
+  const locks = Object.keys(MARKERS).filter((m) => existsSync(join(main, 'node_modules', m))).map((m) => MARKERS[m])
+  if (!locks.length || !locks.every(same) || !same('package.json')) return false
+  try { symlinkSync(join(main, 'node_modules'), join(dir, 'node_modules'), 'junction') } catch { return false }
+  return true
+}
+
+/** Remove the link `path` itself, never what it points to → false when it is still there. */
+export function unlinkLink(path) {
+  try { unlinkSync(path) } catch { try { rmdirSync(path) } catch { return false } }
+  return true
+}
+
+/**
+ * Unlink every node_modules LINK below `root`, before a checkout is removed: a removal that goes through one deletes the main
+ * checkout's packages. Never follows a link. It looks at every folder, not only today's package folders: the checks or the
+ * packages may have changed since a link was made. → false when a link is left: remove nothing then.
+ */
+export function unlinkDepLinks(root) {
+  let clean = true
+  const walk = (dir) => {
+    let entries
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { return } // gone, or unreadable: nothing is removed through it either
+    for (const e of entries) {
+      const path = join(dir, e.name)
+      if (e.name === 'node_modules') {
+        if (e.isSymbolicLink() && !unlinkLink(path)) clean = false
+      } else if (e.isDirectory() && e.name !== '.git') walk(path)
+    }
+  }
+  walk(root)
+  return clean
 }
 
 /** The starting point of one prompt. */

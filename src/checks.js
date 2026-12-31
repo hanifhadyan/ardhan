@@ -128,6 +128,21 @@ export function jsWorkspace(dir) {
   } catch { return false } // no or unreadable package.json: not a workspace
 }
 
+/** Per-repo memory in `<ardhanHome()>/repo-prefs.json` (e.g. "this repo needs a real install in worktrees"). */
+export const repoPrefsPath = () => join(ardhanHome(), 'repo-prefs.json')
+export function repoPrefs(repo) {
+  try { return JSON.parse(readFileSync(repoPrefsPath(), 'utf8'))[repo] ?? {} } catch { return {} }
+}
+
+/**
+ * Does `command` name the package folder `folder` as a whole word or path: `cd web`, `--prefix=web`, `./web/tsconfig.json`?
+ * Not `webpack`, and for `web` not `apps/web`.
+ */
+export function namesFolder(command, folder) {
+  const path = folder.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`(?<![^\\s'"\`=(;&|<>,:])(?:\\./)?${path}(?![^\\s'"\`=);&|<>,:/])`).test(String(command ?? '').replace(/\\/g, '/'))
+}
+
 /**
  * The lockfile install command (argv) for `dir`: pnpm, then yarn, then `npm ci`; wrapped in `cmd` on win32.
  * Install scripts are off (`--ignore-scripts`; yarn berry, which has `.yarnrc.yml`: `--mode=skip-build`) unless the home

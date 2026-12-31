@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 
 import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join, basename } from 'node:path'
-import { projectConfig, detectChecks, homeProjectFile, saveMrReviewer, installCommand, installEnv, homeInstallScripts, skippedScriptHint } from '../src/checks.js'
+import { projectConfig, detectChecks, homeProjectFile, saveMrReviewer, installCommand, installEnv, homeInstallScripts, skippedScriptHint, namesFolder } from '../src/checks.js'
 
 function setup({ repoFile, homeFile } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'ardhan-cfg-'))
@@ -66,6 +66,13 @@ test('saveMrReviewer refuses a home file it cannot read and leaves it as it is',
   assert.equal(readFileSync(homeProjectFile(repo), 'utf8'), '{nope')
   const arr = setup({ homeFile: '[1]' })
   assert.throws(() => saveMrReviewer(arr, 'alice'), /not a JSON object/)
+})
+
+test('namesFolder: a folder named as a whole word or path', () => {
+  for (const c of ['cd web', 'npm --prefix web test', '--prefix=web', 'node ./web/x.mjs', 'tsc -p "web/tsconfig.json"', 'cd web&&npm t', 'cd web;ls']) assert.ok(namesFolder(c, 'web'), c)
+  for (const c of ['webpack', 'my-web', 'web-app', 'cd apps/web', '../web', 'web.js', '', undefined]) assert.ok(!namesFolder(c, 'web'), String(c))
+  assert.ok(namesFolder('cd apps\\web', 'apps/web'))
+  assert.ok(!namesFolder('cd appsxweb', 'apps.web'), 'a folder name is not a pattern')
 })
 
 test('installCommand: install scripts are off by default, per package manager', () => {
