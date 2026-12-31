@@ -161,6 +161,15 @@ function braces(path) {
   return out
 }
 
+/** Can the glob hold a file inside this folder? pathsOverlap tests a glob only against a path as written. */
+function reaches(glob, folder) {
+  const pattern = glob.split('/')
+  return folder.split('/').every((dir, i, dirs) => {
+    const deep = dirs.slice(0, i + 1).some((_, k) => pattern[k]?.includes('**')) // `**` takes any number of folders
+    return deep || (i < pattern.length - 1 && pathsOverlap(dir, pattern[i]))
+  })
+}
+
 /**
  * The lessons in the order a brief takes them: first the ones that name a file or folder of `paths` (the files, folders
  * and globs an agent works on), then, inside both groups, most hits and then newest. A lesson's path with a folder matches
@@ -173,7 +182,9 @@ export function rankLessons(lessons, paths = []) {
   const named = (word) => {
     const t = comparable(word)
     if (!t || t.includes('*')) return false
-    return word.includes('/') ? mine.some((p) => pathsOverlap(t, p)) : !SHARED_NAME.test(t) && names.has(t)
+    if (!word.includes('/')) return !SHARED_NAME.test(t) && names.has(t)
+    const folder = word.endsWith('/') || !/[^/]\.[a-z0-9]+$/.test(t)
+    return mine.some((p) => pathsOverlap(t, p) || (folder && p.includes('*') && reaches(p, t)))
   }
   const relevant = new Set(mine.length ? (lessons ?? []).filter((l) => pathsIn(l.text).some(named)) : [])
   return [...(lessons ?? [])].sort((a, b) => relevant.has(b) - relevant.has(a) || (b.hits || 0) - (a.hits || 0) || (b.at || 0) - (a.at || 0))

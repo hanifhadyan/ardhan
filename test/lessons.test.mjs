@@ -217,6 +217,13 @@ test('rankLessons: a full path matches that path or a folder or glob holding it;
   assert.deepEqual(relevant(['src/a.js'], ['Run the tests in src/*.js.']), []) // a lesson's text is never a pattern
 })
 
+test('rankLessons: a glob covers the folders it can hold a file in, and no other folder or file', () => {
+  const texts = ['Keep src/auth/ isolated.', 'Keep src/auth isolated.', 'Keep src/a/b/ isolated.', 'Keep lib/auth/ isolated.', 'Fix src/auth/login.ts.']
+  assert.deepEqual(relevant(['src/**/*.js'], texts), texts.slice(0, 3))
+  assert.deepEqual(relevant(['src/*/index.js'], texts), texts.slice(0, 2))
+  assert.deepEqual(relevant(['src/*.js', '*.js'], texts), [])
+})
+
 test('rankLessons: route folders with brackets or parentheses match literally', () => {
   const texts = ['Keep (in app/(shop)/[id]) server only.', 'See app/(shop)/[id]/page.tsx.', 'The [locale]/(auth) group needs a guard.']
   assert.deepEqual(relevant(['app/(shop)/[id]/page.tsx'], texts), texts.slice(0, 2))
