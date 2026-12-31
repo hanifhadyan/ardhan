@@ -315,6 +315,8 @@ function shownCode(s) {
  * tester runs again. An id is compared as written: a case key (`AC2#1`) is not a criterion.
  * `files`: the files the findings name, outside which their tie does not hold; null without a finding.
  */
+// shortcut: the open MINORs a repairer also fixes are not items, so one fixed in a named file is tied to no criterion; give minors
+// their `affects` too if a kept case ever turns out broken that way.
 function linkedAcs(items, spec) {
   const known = new Set(parseCriteria(spec).map((c) => c.id))
   const ids = new Set()
