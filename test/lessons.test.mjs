@@ -244,8 +244,20 @@ test('rankLessons: a quoted or backticked path with spaces is one path, a quoted
 })
 
 test('rankLessons: a glob with many wildcards from a spec or goal does not stall a brief', () => {
-  assert.deepEqual(relevant([`src/${'*a'.repeat(25)}b`], [`Keep src/${'a'.repeat(50)} small.`]), [])
+  const inside = `Keep src/${'a'.repeat(50)} small.`
+  assert.deepEqual(relevant([`src/${'*a'.repeat(25)}b`], [inside, 'Keep lib/a small.']), [inside]) // by its fixed part, never as a regex
   assert.equal(relevant(['src/**/*.test.*'], ['Fix src/a/b.test.js.']).length, 1)
+})
+
+test('rankLessons: a root-level brace or extensionless glob matches the files inside it', () => {
+  assert.equal(relevant(['**/*.{ts,tsx}'], ['Fix src/a.ts']).length, 1)
+  assert.equal(relevant(['{src,lib}/**/*.js'], ['Fix src/a.js']).length, 1)
+  assert.equal(relevant(['**/Dockerfile'], ['Fix api/Dockerfile']).length, 1)
+})
+
+test('rankLessons: a glob with more than 3 wildcards is judged by its fixed part', () => {
+  assert.deepEqual(relevant(['apps/*/src/**/*.test.*'], ['Fix apps/web/src/a.test.ts', 'Fix lib/a.test.ts']), ['Fix apps/web/src/a.test.ts'])
+  assert.equal(relevant(['src/**/__tests__/**/*.test.*'], ['Fix src/a/__tests__/b.test.js']).length, 1)
 })
 
 test('rankLessons: a huge run of `{` in check output is searched in linear time', () => {

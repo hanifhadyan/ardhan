@@ -683,7 +683,8 @@ otherwise": first the relevant lessons, then by most hits and newest. Relevant i
 the agent works on: the files a team task owns, else the spec's scope paths, plus the file of each repair item (the
 planner, with no spec yet, takes the scope of the previous spec). A path with a folder in a lesson matches that path, a
 folder that holds it or a file inside it; a glob of the spec covers the files it matches and the folders under its fixed
-part (the folders before the first `*` or `{`), and one with more than 3 wildcards is ignored. A bare file name matches
+part (the folders before the first `*` or `{`). A glob with braces or more than 3 wildcards counts by its fixed part
+alone, so one that starts at the repo root (`**/*.{ts,tsx}`) covers every path. A bare file name matches
 any file of that name, except `index`, `page`, `layout`, `route`, `main`, `app` and `README` files. The text of the
 repair items (for the planner, the goal) is only searched for the lesson's paths and file names, word for word: no path
 is read out of it and nothing in it is a pattern. A path with spaces is found when it is one of the files or scope paths

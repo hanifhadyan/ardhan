@@ -120,6 +120,11 @@ const WILDCARD = /\*\*\/|\*\*|\*/g
 const JOINED = /[\p{L}\p{N}_-]/u
 
 const slashed = (s) => String(s ?? '').replace(/\\/g, '/').toLowerCase()
+/** The folders of a glob before its first `*` or `{`, '' when it starts at the repo root; a path that is no glob, as it is. */
+const fixedPart = (p) => {
+  const at = p.search(/[*{]/)
+  return at < 0 ? p : p.slice(0, Math.max(0, p.lastIndexOf('/', at)))
+}
 const comparable = (p) => slashed(p).replace(/(:\d+(-\d+)?)+$/, '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
 
 /** A lesson's word without the punctuation of the sentence around it and a `:line`; the brackets of a route folder stay. */
@@ -161,8 +166,7 @@ function holds(text, word, path, folder) {
  * paths out of `texts`, and neither is ever a pattern. Pure.
  */
 export function rankLessons(lessons, { paths = [], texts = [] } = {}) {
-  // shortcut: a glob with more than 3 wildcards matches nothing, as each one multiplies the backtracking; raise it if a real scope needs more.
-  const mine = paths.map(comparable).filter((p) => p && (p.match(WILDCARD)?.length ?? 0) <= 3)
+  const mine = paths.map(comparable).filter(Boolean)
   const names = new Set(paths.filter((p) => !/[\\/]$/.test(p)).map((p) => comparable(p).split('/').pop()))
   const prose = texts.map(slashed)
   // shortcut: a path with a space is found only when it is one of `paths`; one that only a goal or repair text names is matched by its pieces.
@@ -177,10 +181,13 @@ export function rankLessons(lessons, { paths = [], texts = [] } = {}) {
     if (prose.some((text) => holds(text, word, path, folder))) return true
     if (!path) return names.has(word)
     return mine.some((p) => {
-      if (!p.includes('{') && !(folder && p.includes('*'))) return pathsOverlap(word, p)
-      // pathsOverlap reads no braces and no folder against a glob: the folders before the first `*` or `{` stand for it
-      const fixed = p.slice(0, Math.max(0, p.lastIndexOf('/', p.search(/[*{]/))))
-      return fixed !== '' && pathsOverlap(word, fixed)
+      // pathsOverlap reads no braces, and its regex backtracks more with each wildcard: such a glob is only its fixed part
+      // shortcut: at the repo root that part holds every path; read the glob itself if that ranks too many lessons.
+      const readable = !p.includes('{') && (p.match(WILDCARD)?.length ?? 0) <= 3
+      if (readable && pathsOverlap(word, p)) return true
+      if (readable && !(folder && p.includes('*'))) return false // a folder can hold a file of a glob it does not match
+      const fixed = fixedPart(p)
+      return fixed ? pathsOverlap(word, fixed) : !readable
     })
   }
   const relevant = new Set((lessons ?? []).filter((l) => spaced.some((p) => holds(slashed(l.text), p, true)) || l.text.split(/[\s"'`,;]+/).map(trimWord).some(named)))
