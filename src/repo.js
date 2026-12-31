@@ -270,10 +270,19 @@ export async function depFolders(run, dir, checks) {
   const commands = checks.flatMap((c) => [c.command, c.related])
   const named = (folder) => commands.some((c) => namesFolder(c, folder))
   const linked = 'it is a link, or is reached through one'
-  const toFolder = (p) => { try { return lstatSync(p).isSymbolicLink() && existsSync(join(p, 'package.json')) } catch { return false } }
+  const isLink = (p) => { try { return lstatSync(p).isSymbolicLink() } catch { return false } }
+  const links = all.stdout.split('\0').filter((l) => l.startsWith('120000 ')).map((l) => l.slice(l.indexOf('\t') + 1))
+    .filter((f) => !/(^|\/)node_modules(\/|$)/.test(f) && isLink(join(dir, f)))
+  // nothing below a tracked link is tracked, so a package there is found by the paths a command names (read, never written)
+  const reached = (command, link) => {
+    const words = String(command ?? '').replace(/\\/g, '/').split(/[\s'"`=(;&|<>,:]+/).map((w) => w.replace(/^\.\//, ''))
+    const below = words.filter((w) => w.startsWith(`${link}/`)).flatMap((w) => w.split('/').filter(Boolean).map((_, i, parts) => parts.slice(0, i + 1).join('/')))
+    return [link, ...below]
+      .filter((p) => !/(^|\/)(\.\.|node_modules)(\/|$)/.test(p) && namesFolder(command, p) && existsSync(join(dir, p, 'package.json')))
+      .sort((a, b) => b.split('/').length - a.split('/').length)[0] // the deepest package
+  }
   const folders = []
-  const skipped = all.stdout.split('\0').filter((l) => l.startsWith('120000 ')).map((l) => l.slice(l.indexOf('\t') + 1))
-    .filter((f) => !/(^|\/)node_modules(\/|$)/.test(f) && named(f) && toFolder(join(dir, f))).map((folder) => ({ folder, why: linked }))
+  const skipped = [...new Set(commands.flatMap((c) => links.map((l) => reached(c, l))).filter(Boolean))].map((folder) => ({ folder, why: linked }))
   // sorted by folder, so an outer one comes before one nested in it: its reinstall removes the node_modules below it
   for (const folder of [...files].filter((f) => posix.basename(f) === 'package.json' && f !== 'package.json').map((f) => posix.dirname(f)).sort()) {
     const locked = LOCKS.some((l) => files.has(`${folder}/${l}`))

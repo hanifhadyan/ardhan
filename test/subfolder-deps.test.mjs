@@ -684,6 +684,22 @@ test('E3: a committed link to a package folder that a check names is logged once
   assert.ok(!notes(t.store.get(t.id)).some((n) => n.startsWith('static:')))
 })
 
+test('E3: a package below a tracked parent link that a check names is logged once', { skip: !canLinkDirs() && 'no directory symlinks' }, async () => {
+  const repo = await makeRepo({ folders: ['pkgs/web'], checks: { web: 'cd apps/web && npm test', docs: 'ls ./docs/guide apps/web/../x' } })
+  await git(run, repo, ['config', 'core.symlinks', 'true'])
+  symlinkSync('pkgs', join(repo, 'apps'), 'dir')
+  put(repo, 'assets/guide/x.txt')
+  symlinkSync('assets', join(repo, 'docs'), 'dir') // no package.json on the named path: not logged
+  await git(run, repo, ['add', '-A']); await git(run, repo, ['commit', '-q', '-m', 'link'])
+  const { rec, installs } = recordingRunner()
+  const t = setup(repo, { runner: rec })
+  const path = await linkedWorktree(repo)
+  await t.engine.prepareDeps(t.id, { path })
+  await t.engine.prepareDeps(t.id, { path })
+  assert.equal(installs.length, 0)
+  assert.deepEqual(notes(t.store.get(t.id)).filter((n) => !n.startsWith('pkgs/')), ['apps/web: package folder left alone, it is a link, or is reached through one'])
+})
+
 test('a failed package folder listing fails the preparation and the base, never reads as no packages', async () => {
   const repo = await makeRepo()
   const broken = (argv, o) => (argv.includes('ls-files') && argv.includes('-s') ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: index broken', ms: 0 }) : run(argv, o))
