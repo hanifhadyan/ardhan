@@ -266,6 +266,12 @@ test('rankLessons: a folder or glob with a space holds the files inside it', () 
   }
 })
 
+test('rankLessons: a one-segment folder is not the same word in a text, as in a failed `test` check', () => {
+  const lesson = ['Put fixtures under test/ only.']
+  assert.deepEqual(relevant([], lesson, ['Check `test` fails']), [])
+  for (const text of ['FAIL test/a.test.mjs', 'at ./test/x.js:3', 'Nothing under test/ ran.']) assert.deepEqual(relevant([], lesson, [text]), lesson, text)
+})
+
 test('rankLessons: a huge run of `{` in check output is searched in linear time', () => {
   const start = Date.now()
   assert.equal(relevant([], ['Fix src/a.js.'], [`${'{'.repeat(200_000)} src/a.js`]).length, 1)

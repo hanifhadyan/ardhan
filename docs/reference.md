@@ -687,7 +687,8 @@ part (the folders before the first `*` or `{`). A glob with braces or more than 
 alone, so one that starts at the repo root (`**/*.{ts,tsx}`) covers every path. A bare file name matches
 any file of that name, except `index`, `page`, `layout`, `route`, `main`, `app` and `README` files. The text of the
 repair items (for the planner, the goal) is only searched for the lesson's paths and file names, word for word: no path
-is read out of it and nothing in it is a pattern. A path with spaces is found when it is one of the files or scope paths
+is read out of it and nothing in it is a pattern. A one-segment folder such as `test/` counts there only with its `/`.
+A path with spaces is found when it is one of the files or scope paths
 above, not reliably when only that text names it. With no path or text, or no such lesson, the order
 is most hits, then newest. The retro is shown every saved lesson, so a repeat of any of them is counted instead of saved
 again. A run that was READY in round 1 with nothing to note makes no model call. A retro that

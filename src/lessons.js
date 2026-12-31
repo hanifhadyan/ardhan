@@ -146,7 +146,8 @@ function trimWord(word) {
 
 /**
  * Does `text` name `word` as a whole, not as a piece of a longer name or path? Both lower case, with `/`. A literal
- * search, as `text` is untrusted. `path`: nothing but `./` may lead to it. `folder`: more of the path may follow.
+ * search, as `text` is untrusted. `path`: nothing but `./` may lead to it. `folder`: more of the path may follow, and
+ * anything may follow the `/` a `word` ends with.
  */
 function holds(text, word, path, folder) {
   const joined = (c = '') => JOINED.test(c)
@@ -154,7 +155,7 @@ function holds(text, word, path, folder) {
     const before = text[i - 1]
     const starts = before === '/' ? !path || (text[i - 2] === '.' && text[i - 3] !== '.' && !joined(text[i - 3])) : before !== '.' && !joined(before)
     const [after, next] = [text[i + word.length], text[i + word.length + 1]]
-    if (starts && !joined(after) && !(after === '.' && joined(next)) && !(after === '/' && !folder)) return true
+    if (starts && ((folder && word.endsWith('/')) || (!joined(after) && !(after === '.' && joined(next)) && !(after === '/' && !folder)))) return true
   }
   return false
 }
@@ -179,7 +180,9 @@ export function rankLessons(lessons, { paths = [], texts = [] } = {}) {
     const path = /[\\/]/.test(raw)
     if (!path && (SHARED_NAME.test(word) || !(names.has(word) || /\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/.test(word)))) return false
     const folder = path && (/[\\/]$/.test(raw) || !/[^/]\.[a-z0-9]+$/.test(word))
-    if (prose.some((text) => holds(text, word, path, folder))) return true
+    // a one-segment folder keeps its `/`, or the plain word (`test` in "Check `test` fails") would count
+    const sought = /[\\/]$/.test(raw) && !word.includes('/') ? `${word}/` : word
+    if (prose.some((text) => holds(text, sought, path, folder))) return true
     if (!path) return names.has(word)
     return mine.some((p) => {
       // pathsOverlap reads no braces, and its regex backtracks more with each wildcard: such a glob is only its fixed part
