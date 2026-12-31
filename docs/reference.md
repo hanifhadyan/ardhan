@@ -679,14 +679,15 @@ model (a check that failed and was fixed, a repair round that changed nothing, a
 failed on the base commit, a blocked task, a merge conflict, a build that needed a real install), asks the `cheap`
 role (read-only, low effort, 2 min limit) for at most 3 one-sentence lessons, and saves them for that repository. The
 next run's planner, engineers and debugger get at most 5 in their brief, marked "follow them unless the spec says
-otherwise": first the lessons that name a file or folder the agent works on, then by most hits and newest. Those files are
-the ones a team task owns, else the spec's scope paths; a repair and the debugger add the files their items name; the
-planner takes the paths in the goal and in the previous spec. A path with a folder in a lesson matches that path or a
-folder or glob holding it (a named folder also matches the files inside, and a glob that can hold one). A bare file name
-matches any file of that name, except `index`, `page`, `layout`, `route`, `main`, `app` and `README` files; one without
-an extension needs a capital (`LICENSE`), unless it is a `Dockerfile`, `Jenkinsfile` or `Makefile`. A path with spaces
-counts when quoted or in backticks. A `*` in a repair item's text is no path, and a glob with more than 3 wildcards is
-ignored. With no path, or no such lesson, the order
+otherwise": first the relevant lessons, then by most hits and newest. Relevant is a lesson that names a file or folder
+the agent works on: the files a team task owns, else the spec's scope paths, plus the file of each repair item (the
+planner, with no spec yet, takes the scope of the previous spec). A path with a folder in a lesson matches that path, a
+folder that holds it or a file inside it; a glob of the spec covers the files it matches and the folders under its fixed
+part (the folders before the first `*` or `{`), and one with more than 3 wildcards is ignored. A bare file name matches
+any file of that name, except `index`, `page`, `layout`, `route`, `main`, `app` and `README` files. The text of the
+repair items (for the planner, the goal) is only searched for the lesson's paths and file names, word for word: no path
+is read out of it and nothing in it is a pattern. A path with spaces is found when it is one of the files or scope paths
+above, not reliably when only that text names it. With no path or text, or no such lesson, the order
 is most hits, then newest. The retro is shown every saved lesson, so a repeat of any of them is counted instead of saved
 again. A run that was READY in round 1 with nothing to note makes no model call. A retro that
 fails or times out is logged and skipped; it never changes the run's outcome. The retro runs after the outcome is
