@@ -25,7 +25,6 @@ export function fence(label, text) {
 export const skillsBlock = (skills) => (skills?.length ? `\n\nWorking rules for this task:\n${skills.map((s) => fence(s.name, s.text)).join('\n')}` : '')
 
 const cameBack = (l) => l.hits >= 2 // lessons.js: `hits` starts at 1 and goes up each time a lesson repeats
-/** The lessons one brief lists: the first 5 for the files its agent works on. */
 const listed = (lessons, paths) => rankLessons(lessons, paths).slice(0, 5)
 
 /** One short block of the repo's lessons (lessons.js rankLessons: the ones about `paths` first): at most 5, each fenced as untrusted text; a lesson that came back is marked `seen <n> times`. '' when there are none, so the brief is unchanged. */
