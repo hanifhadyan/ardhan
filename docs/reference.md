@@ -171,6 +171,13 @@ flowchart LR
   repo's own `.git/ardhan-wt/` when the session is confined to its workspace (workspace-write), so the helpers may write there.
 - Dependencies: the worktree links your checkout's `node_modules` when the lockfile is the same (instant). A build that
   refuses a linked folder (Next.js/Turbopack) gets a real install once, and Ardhan remembers that repo.
+- <a id="package-folders"></a>Package folders: with no `package.json` at the root, a tracked folder with a `package.json` and a lockfile of its
+  own gets dependencies when a configured check names its path (`cd web`, `--prefix api`, `apps/web/tsconfig.json`), in the run,
+  task, tester and review worktrees and in the base checkout (a review's worktrees and a tester's always install). The other package
+  folders are logged once and left alone. A folder is linked only when its `package.json` and the lockfile your installed
+  `node_modules` came from are the same in both (`.package-lock.json`, `.yarn-integrity` or `.modules.yaml` inside it says which; with
+  none of them there is no link); else it is installed. A changed manifest or lockfile updates it before the next check, and every
+  `node_modules` link is removed before a checkout is.
 - Commit identity: every commit of a run (merges, leftovers, resolve merges, the read-only stash, `ardhan self revert`) and
   every agent's commits use the repo's own `git config user.name` and `user.email` (local config beats global), read
   once per run. To change it, run `git config user.name` / `user.email` in the repo. Ardhan has no author setting and
