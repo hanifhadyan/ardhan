@@ -313,6 +313,13 @@ test('plannerBrief: the optional ## Real test section goes last, one ### per flo
   assert.match(para, /no runnable behaviour.*write no section at all/)
 })
 
+test('plannerBrief: each real-test flow is for one platform, the surface is named plainly, and a flow that needs both stays one', () => {
+  const p = plannerBrief({ goal: 'g', repo: '/r' })
+  const para = p.slice(p.indexOf('Real test: '), p.indexOf('\n## Real test\n'))
+  assert.match(para, /Write each flow for one platform \(web or a mobile OS\) and name it plainly in every surface \(web UI, Android UI, iOS UI\), never only "mobile" or "phone" when you know which/)
+  assert.match(para, /A flow that needs both platforms \(an action on one, its result seen on the other\) stays one flow: never split it/)
+})
+
 test('plannerBrief: a change to an endpoint, query, table or policy needs an access-rule criterion and a refusal case in ## Real test', () => {
   const p = plannerBrief({ goal: 'g', repo: '/r' })
   const para = p.slice(p.indexOf('Access rule: '), p.indexOf('Real test: '))
