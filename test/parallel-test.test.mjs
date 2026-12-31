@@ -628,6 +628,10 @@ test('testGroups: HTTP, API docs and database flows join the web side', () => {
     [['web', ['AC1#1', 'AC2#1', 'AC3#1', 'AC4#1']], ['android', ['AC1#2']]])
 })
 
+test('testGroups: an HTTP case that names the web app or a media type is still on the web side', () => {
+  assert.deepEqual(split(`### Orders API\n- AC1 · HTTP · input: GET /orders · expected: the order placed in the web application is listed as application/json\n${ANDROID}`), [['web', ['AC1#1']], ['android', ['AC1#2']]])
+})
+
 test('testGroups: an HTTP case that names the web app is still on the web side', () => {
   assert.deepEqual(split(`### Orders API\n- AC1 · HTTP · input: GET /orders · expected: the order placed in the web app is listed\n${ANDROID}`), [['web', ['AC1#1']], ['android', ['AC1#2']]])
 })
@@ -654,6 +658,10 @@ for (const [name, realTest] of [
   ['an HTTP case that needs what the app made', `### Orders API\n- AC1 · HTTP · input: GET /orders · expected: the order the app placed is listed\n${ANDROID}`],
   ['an Android case that needs what was created by the API', `### Orders API\n- AC1 · HTTP · input: POST /orders · expected: 201\n### Android\n- AC2 · Android app · input: open the list · expected: the order created by the API is shown\n`],
   ['an Android case that needs what the API created', `${HTTP}### Android\n- AC2 · Android app · input: open the list · expected: the order the API created is shown\n`],
+  // a word between the article and "API" once split these: any API or database word now ties an Android case
+  ...['the order created by the REST API', 'the order created by the Orders API', 'the order created by the backend API', 'the row in the database']
+    .map((what) => [`an Android case that expects ${what} to show`, `${HTTP}### Android\n- AC2 · Android app · input: open the list · expected: ${what} is shown\n`]),
+  ['a database case that needs what the application made', `### Rows\n- AC1 · database · input: select the order · expected: the order placed in the application is stored\n${ANDROID}`],
   ['a shared database', `### Rows\n- AC1 · shared database · input: select · expected: one row\n${ANDROID}`],
   ['a database case that needs carried state', `### Rows\n- AC1 · database · input: select the same order · expected: one row\n${ANDROID}`],
   ['a phone width on a real phone', `### Web\n- AC1 · browser, real phone width · input: x · expected: y\n${ANDROID}`],

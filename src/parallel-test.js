@@ -44,10 +44,10 @@ function sideOf(surface) {
 const CARRIED = /\b(?:same|shared?|sync\w*|previous\w*|earlier|above|aforementioned|already|depends? on|AC ?-?\d+|(?:case|scenario|flow|step) ?#?\d+|the other (?:case|flow|test|side))\b/i
 const NAMES_OTHER = {
   web: /\b(?:android|emulator|phone|mobile)\b/i,
-  android: /\b(?:web|browser|website|site|desktop|swagger|api docs|(?:via|through|using|by|from|over|with|the|an?) (?:the )?(?:http|api))\b/i,
+  android: new RegExp(`\\b(?:web|browser|website|site|desktop|(?:${SERVICE}|endpoint)s?)\\b`, 'i'),
 }
 // an HTTP or database case has no app of its own: an "app" there, unless the web app, is taken as the Android one
-const BARE_APP = /(?<!\bweb[- ])\bapps?\b/i
+const BARE_APP = /(?<!\bweb[- ])\bapp(?:s|lication(?!\/)s?)?\b/i // "application/json" names no app
 
 /**
  * The cases of `toRun` as two groups two testers may run side by side, `[{ lane: 'web', cases }, { lane: 'android', cases }]`, or
