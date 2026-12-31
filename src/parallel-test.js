@@ -8,8 +8,8 @@ import { git } from './proc.js'
 import { head } from './repo.js'
 import { removeTree } from './temp.js'
 
-// words about how a window looks: they name no platform and no device
-const LOOK = 'viewport|width|height|wide|narrow|small|large|window|size|sized|resolution|portrait|landscape|zoom|dark|light|theme|mode|colou?r|scheme|contrast|high|px|\\d+(?:x\\d+)?(?:px)?|a|an|the|in|on|at|with'
+// words about how a window looks and moves, and the ones that join them: they name no platform and no device
+const LOOK = 'viewport|width|height|wide|narrow|small|large|window|size|sized|resolution|portrait|landscape|zoom|dark|light|theme|mode|colou?r|scheme|contrast|high|reduced|motion|system|animations?|removed|px|\\d+(?:x\\d+)?(?:px)?|and|a|an|the|in|on|at|with'
 // a "mobile viewport" is a size of a browser window, not a phone
 const NARROW = /\b(?:mobile|phone|tablet)(?:[- ]sized?)?[- ](?:viewport|width)s?\b/gi
 // a surface with no window of its own
