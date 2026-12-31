@@ -20,17 +20,16 @@ test('briefs: implementer, debugger, planner and reviewers read the repo rule fi
   assert.equal(count(retroPrompt(['f'])), 0)
 })
 
-test('retroPrompt: shows the saved repo lessons, capped at 15, one line each', () => {
+test('retroPrompt: lists every saved repo lesson up to the store limit of 30, one line each', () => {
   const block = (p, label) => new RegExp('`+' + label + '\\n([\\s\\S]*?)\\n`+').exec(p)[1]
   assert.equal(block(retroPrompt(['f']), 'saved-repo-lessons'), '(none)')
   assert.equal(block(retroPrompt(['f']), 'known-ardhan-issues'), '(none)')
-  const saved = Array.from({ length: 20 }, (_, i) => ({ id: `id${i}`, text: `lesson ${i}`, hits: 1, at: i }))
+  const saved = Array.from({ length: 30 }, (_, i) => ({ id: `id${i}`, text: `lesson ${i}`, hits: 1, at: i }))
   saved[3] = { id: 'many', text: 'two\nlines   here', hits: 4, at: 1 }
   const p = retroPrompt(['f'], [{ id: 'k1', text: 'an issue' }], saved)
   const lines = block(p, 'saved-repo-lessons').split('\n')
-  assert.equal(lines.length, 15)
-  assert.deepEqual(lines.slice(0, 3), ['many: two lines here', 'id19: lesson 19', 'id18: lesson 18']) // most hits, then newest
-  assert.ok(!lines.some((l) => l.startsWith('id0:')))
+  assert.deepEqual(lines.map((l) => l.split(':')[0]).sort(), saved.map((l) => l.id).sort())
+  assert.deepEqual(lines.slice(0, 3), ['many: two lines here', 'id29: lesson 29', 'id28: lesson 28']) // most hits, then newest
   assert.equal(block(p, 'known-ardhan-issues'), 'k1: an issue') // unchanged
   assert.match(p, /For an "ardhan" lesson, use only an id from known-ardhan-issues\. For a "repo" lesson, use only an id from saved-repo-lessons/)
 })
