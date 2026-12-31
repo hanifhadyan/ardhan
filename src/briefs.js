@@ -45,7 +45,9 @@ function workPaths(worktree, task, spec, items) {
     const at = root ? path.toLowerCase().lastIndexOf(root) : -1
     return at < 0 ? path : path.slice(at + root.length)
   }
-  return [...(task?.files ?? scopePaths(spec)), ...(items ?? []).flatMap((i) => [i.file, ...pathsIn(i.text)]).filter(Boolean).map(inTree)]
+  // Item text quotes check output and commands: a `*` there is no file worked on, and must not become a glob.
+  const named = (items ?? []).flatMap((i) => [i.file, ...pathsIn(i.text)]).filter((p) => p && !p.includes('*'))
+  return [...(task?.files ?? scopePaths(spec)), ...named.map(inTree)]
 }
 
 /** The planner's rule for a repeated lesson (see lessonsBlock): '' unless one is listed, so the brief is unchanged. */

@@ -683,6 +683,16 @@ test('briefs: a quoted path with spaces in a goal or a repair item counts as tha
   }
 })
 
+test('briefs: a glob in item text (check command or output) is no path worked on', () => {
+  const others = Array.from({ length: 5 }, (_, i) => lesson(`keep src/o${i}.js`, 9, 100 - i))
+  const long = `src/${'a'.repeat(50)}`
+  const lessons = [...others, lesson('keep lib/x.js'), lesson(long)]
+  const items = failed('prettier --check "**/*.js"', `lib/x.js\nsrc/${'*a'.repeat(25)}b`)
+  for (const brief of [implementerBrief({ ...base, round: 2, items, lessons }), debuggerBrief({ worktree: '/w', items, lessons })]) {
+    assert.deepEqual(shown(brief), ['keep lib/x.js', ...others.slice(0, 4).map((l) => l.text)])
+  }
+})
+
 test('briefs: of more than 5 relevant lessons, most hits and then newest are shown', () => {
   const lessons = [1, 2, 3, 4, 5, 6, 7].map((n) => lesson(`src/a.js ${n}`, n === 2 ? 3 : 1, n))
   assert.deepEqual(shown(implementerBrief({ ...base, spec: SCOPE_SPEC, round: 1, lessons })), [2, 7, 6, 5, 4].map((n) => `src/a.js ${n}`))

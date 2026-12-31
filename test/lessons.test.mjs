@@ -240,6 +240,11 @@ test('rankLessons: a quoted or backticked path with spaces is one path, a quoted
   assert.deepEqual(relevant(['src/a.js'], commands), commands)
 })
 
+test('rankLessons: a glob with many wildcards from a spec or goal does not stall a brief', () => {
+  assert.deepEqual(relevant([`src/${'*a'.repeat(25)}b`], [`Keep src/${'a'.repeat(50)} small.`]), [])
+  assert.equal(relevant(['src/**/*.test.*'], ['Fix src/a/b.test.js.']).length, 1)
+})
+
 test('rankLessons: route folders with brackets or parentheses match literally', () => {
   const texts = ['Keep (in app/(shop)/[id]) server only.', 'See app/(shop)/[id]/page.tsx.', 'The [locale]/(auth) group needs a guard.']
   assert.deepEqual(relevant(['app/(shop)/[id]/page.tsx'], texts), texts.slice(0, 2))

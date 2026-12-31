@@ -123,6 +123,8 @@ const BARE_NAME = /^[^.*]*[A-Z][^.*]*$/
 const LINE_COL = /(?<![\s/(])\(\d+(,\d+)?\)(?![\w/])/g
 /** A quoted or backticked span on one line; the bounds keep it linear on huge check output. */
 const QUOTED = /(?<![\w/])(?:"([^"\n]{1,300})"|'([^'\n]{1,300})'|`([^`\n]{1,300})`)(?![\w/])/g
+/** The wildcards of a glob, as team.js reads them. */
+const WILDCARD = /\*\*\/|\*\*|\*/g
 
 /** `(x)` around the whole word, not `(a)/(b)`. */
 const wraps = (t, open, close) => t.startsWith(open) && t.endsWith(close) && [...t.slice(1, -1)].reduce((d, c) => (d < 0 ? d : d + (c === open) - (c === close)), 0) === 0
@@ -197,7 +199,8 @@ function reaches(glob, folder) {
  * many folders share it. A lesson's text is never read as a pattern. Pure.
  */
 export function rankLessons(lessons, paths = []) {
-  const mine = [...new Set(paths.flatMap((p) => braces(comparable(p))).filter(Boolean))]
+  // shortcut: a glob with more than 3 wildcards matches nothing, as each one multiplies the backtracking; raise it if a real scope needs more.
+  const mine = [...new Set(paths.flatMap((p) => braces(comparable(p))).filter((p) => p && (p.match(WILDCARD)?.length ?? 0) <= 3))]
   const names = new Set(mine.map((p) => p.slice(p.lastIndexOf('/') + 1)))
   const bare = new Set(paths.map((p) => String(p).replace(/\\/g, '/').replace(/(:\d+(-\d+)?)+$/, '').split('/').pop()).filter((n) => BARE_NAME.test(n)).map((n) => n.toLowerCase()))
   const named = (word) => {
