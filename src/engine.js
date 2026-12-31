@@ -150,6 +150,9 @@ export function needsRealDeps(output) {
     || /^\S*sh: (?:\d+: )?\S+: (?:command )?not found/m.test(text)
 }
 
+// what a tool that a linked package folder does not resolve prints: cmd for a missing bin, npx for a missing tsc
+const FOLDER_TOOL_MISSING = /is not recognized as an internal or external command|not the tsc command/i
+
 function setRepoPref(repo, patch) {
   let all = {}
   try { all = JSON.parse(readFileSync(repoPrefsPath(), 'utf8')) } catch { /* first write */ }
@@ -2987,20 +2990,27 @@ export class Engine {
    * Both the per-round and the full-stage checks go through here; after the install node_modules is no link, so it cannot loop.
    */
   async checksOnRealDeps(runId, wt, list, opts, restage, live) {
-    let res = (await runChecks(this.d.run, wt.path, list, { ...opts, stopOnConfigError: true })).results
+    const checks = async () => (await runChecks(this.d.run, wt.path, list, { stopOnConfigError: true, ...opts })).results
+    let res = await checks()
     live()
+    const failed = (says) => res.some((r) => r.status !== 'PASS' && says(r.fullOutput ?? r.output))
     // a check that cannot start is no dependency problem: no install, no rerun (the run stops on it)
-    if (!res.some((r) => isConfigError(r.spawnError)) && res.some((r) => r.status !== 'PASS' && needsRealDeps(r.fullOutput ?? r.output))) {
-      const linked = (await this.depTrees(runId, wt)).filter((t) => unlinkDeps(t.path))
-      if (!linked.length) return res
-      const names = linked.map((t) => t.folder).filter(Boolean).join(', ')
-      this.log({ id: runId }, `the build cannot use a linked node_modules here: installing dependencies in the worktree (remembered for this repo)${names && `: ${names}`}`)
-      setRepoPref(this.d.store.get(runId).repo, { realDeps: true })
-      for (const t of linked) await this.installDeps(runId, t)
-      restage()
-      res = (await runChecks(this.d.run, wt.path, list, { ...opts, stopOnConfigError: true })).results
-      live()
+    if (res.some((r) => isConfigError(r.spawnError))) return res
+    const build = failed(needsRealDeps)
+    if (!build && !failed((o) => FOLDER_TOOL_MISSING.test(o))) return res
+    const linked = []
+    for (const t of await this.depTrees(runId, wt)) {
+      // the root: only for a build failure, and not for the merge checks (`foldersOnly`)
+      if (t.folder ? ownFolder(t.root, t.folder) : build && !opts.foldersOnly) { if (unlinkDeps(t.path)) linked.push(t) }
     }
+    if (!linked.length) return res
+    const names = linked.map((t) => t.folder).filter(Boolean).join(', ')
+    this.log({ id: runId }, `the build cannot use a linked node_modules here: installing dependencies in the worktree (remembered for this repo)${names && `: ${names}`}`)
+    setRepoPref(this.d.store.get(runId).repo, { realDeps: true })
+    for (const t of linked) await this.installDeps(runId, t, opts.signal)
+    restage()
+    res = await checks()
+    live()
     return res
   }
 
@@ -4689,7 +4699,8 @@ export class Engine {
       if (!checks.length) this.log(run, 'no checks found for this project: the merge goes up without checks')
       else {
         const changed = (await g(['diff', '--name-only', c.head, 'HEAD'])).stdout.split('\n').filter(Boolean)
-        const { results } = await this.step(runId, 'checks', 'Checks on the merge', () => runChecks(this.d.run, path, checks, { files: changed, signal }))
+        // every check runs to its own result (no stopOnConfigError); package folders get the one real install a run's checks get
+        const results = await this.step(runId, 'checks', 'Checks on the merge', () => this.checksOnRealDeps(runId, { path }, checks, { files: changed, signal, stopOnConfigError: false, foldersOnly: true }, () => this.stage(runId, 'checks'), () => signal.throwIfAborted()))
         this.d.store.update(runId, (x) => { for (const r of results) x.checks[r.name] = { status: r.status, ms: r.ms } })
         const bad = results.filter((r) => r.status === 'FAIL' || r.status === 'ERROR')
         if (bad.length) {

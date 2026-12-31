@@ -551,6 +551,47 @@ test('AC2: a root repository keeps its tracked nested node_modules link, so a sa
   assert.ok(!existsSync(path))
 })
 
+test('AC6: a Windows missing bin and a missing tsc on a linked folder get the one real install', async () => {
+  for (const said of ["'tsc' is not recognized as an internal or external command,", 'This is not the tsc command you are looking for']) {
+    const script = `import {lstatSync} from 'node:fs'\nif (lstatSync('web/node_modules').isSymbolicLink()) { console.log(${JSON.stringify(said)}); process.exit(1) }`
+    const repo = await makeRepo({ folders: ['web'], checks: { web: 'node tool.mjs web' }, files: { 'tool.mjs': script } })
+    installed(repo, 'web')
+    const { rec, installs } = recordingRunner()
+    const t = setup(repo, { script: implement(), runner: rec })
+    const out = await t.engine.execute(t.id, {})
+    assert.equal(out.stage, 'ready', `${said}: ${JSON.stringify(out.blocked)}`)
+    assert.equal(installs.length, 1, said)
+    assert.equal(t.subagents.of('repairer').length, 0)
+  }
+})
+
+test('AC6: the checks on a resolved merge get the one real install too', async () => {
+  const linked = `import {lstatSync} from 'node:fs'\nif (lstatSync('web/node_modules').isSymbolicLink()) { console.log('Error [ERR_MODULE_NOT_FOUND]: x'); process.exit(1) }`
+  const repo = await makeRepo({ folders: ['web'], checks: { web: 'node linked.mjs web' }, files: { 'linked.mjs': linked } })
+  installed(repo, 'web')
+  const commit = async (branch, text) => {
+    await git(run, repo, ['checkout', '-q', ...branch])
+    put(repo, 'app.js', text)
+    await git(run, repo, ['commit', '-qam', text])
+  }
+  await commit(['-b', 'feat'], 'export const a = 2\n')
+  const featHead = (await git(run, repo, ['rev-parse', 'HEAD'])).stdout.trim()
+  await commit(['main'], 'export const a = 3\n')
+  const bare = join(mkdtempSync(join(tmpdir(), 'ardhan-sub-origin-')), 'o.git')
+  await git(run, repo, ['init', '-q', '--bare', '-b', 'main', bare])
+  await git(run, repo, ['remote', 'add', 'origin', bare])
+  assert.equal((await git(run, repo, ['push', '-q', 'origin', 'main', 'feat'])).code, 0)
+  const mr = { iid: 7, title: 'MR', state: 'opened', source_branch: 'feat', target_branch: 'main', source_project_id: 1, target_project_id: 1, web_url: 'https://git.test/g/api/-/merge_requests/7', diff_refs: { head_sha: featHead } }
+  const { rec, installs } = recordingRunner()
+  const forge = (argv, o) => (argv[0] === 'glab' ? Promise.resolve({ code: 0, stdout: JSON.stringify(mr), stderr: '', ms: 0 }) : rec(argv, o))
+  const t = setup(repo, { runner: forge, script: async (role, req) => { writeFileSync(join(req.cwd, 'app.js'), 'export const a = 23\n'); return {} } })
+  t.store.update(t.id, (x) => { x.kind = 'resolve'; x.resolveOf = { iid: 7, forge: 'gitlab' } })
+  const out = await t.engine.resolve(t.id, {})
+  assert.equal(out.stage, 'done', `${JSON.stringify(out.blocked)}\n${notes(out).join('\n')}`)
+  assert.equal(installs.length, 1)
+  assert.ok(notes(out).some((n) => /cannot use a linked node_modules.*: web/.test(n)))
+})
+
 test('AC7: a failed install is not repeated by task preparation then sync, nor after the linked-module retry', async () => {
   const repo = await makeRepo()
   const p = recordingRunner({ fail: 'web' })
