@@ -47,6 +47,7 @@ const given = (prompt) => ({
 /**
  * A run on a fresh repo. `tester(info, n, args)` (`info.lane`: web, android or mixed; `n`: the try of that lane) returns an agent
  * answer to give back as is, or { status?, media?, doc? } for the manifest it writes; by default every case passes with a screenshot.
+ * `unfinished`: case keys it leaves out of the manifest; `cut`: the answer given instead of a result after the manifest is written.
  */
 async function setup({ text = SPEC, tester = () => ({}), check = 'process.exit(0)', repair, files = {} } = {}) {
   const repo = mkdtempSync(join(tmpdir(), 'ardhan-parallel-'))
@@ -79,13 +80,14 @@ async function setup({ text = SPEC, tester = () => ({}), check = 'process.exit(0
     if (said.ok === false) return said
     mkdirSync(info.evidence, { recursive: true })
     const flows = {}
-    for (const c of cases) {
+    for (const c of cases.filter((c) => !said.unfinished?.includes(c.key))) {
       const file = `shot-${c.key.replace('#', '-')}.png`
       writeFileSync(join(info.evidence, file), PNG)
       ;(flows[c.flow] ??= []).push({ criterion: c.key, surface: c.surface, input: c.input, expected: c.expected, actual: c.expected, status: said.status ?? 'pass', media: said.media ?? [{ path: `tester/${basename(info.evidence)}/${file}`, caption: c.key }] })
     }
     const doc = said.doc?.(info, flows) ?? { flows: Object.entries(flows).map(([name, list]) => ({ name, cases: list })) }
     writeFileSync(join(info.evidence, 'manifest.json'), JSON.stringify(doc))
+    if (said.cut) return said.cut
     return { ok: true, text: '', structured: { summary: 'ran', manifest: join(info.evidence, 'manifest.json') }, model: a.route.model }
   }
   const engine = new Engine({ run, store, runAgent, roles: () => resolveRoles(catalog) })
@@ -718,4 +720,38 @@ for (const [name, realTest] of [
 test('testGroups: a flow shared by both platforms is not split when only one of its cases runs again', () => {
   const all = CASES(`### Shared\n- AC1 · browser · input: a · expected: b\n- AC1 · Android app · input: c · expected: d\n${ANDROID}`)
   assert.equal(testGroups(all, [all[0], all[2]]), null)
+})
+
+// ---------------------------------------------------------------- a tester that was cut off keeps its finished cases
+
+const TWO = spec(`${WEB}- AC1 · web browser · input: reload the page · expected: the page still shows 2\n${ANDROID}- AC1 · Android app · input: reopen the screen · expected: the screen still shows 2\n`)
+/** The second case of a side, by the order of TWO: web holds AC1#1 and AC1#2, Android AC1#3 and AC1#4. */
+const SECOND = { web: ['AC1#2'], android: ['AC1#4'] }
+const askedOf = (t, lane) => t.of(lane).map((i) => i.keys)
+
+test('cut off: each side keeps its own finished cases, and one side\'s loss does not touch the other\'s', async () => {
+  const stall = { ok: false, error: 'stalled' }
+  const t = await setup({
+    text: TWO,
+    tester: (i, n) => {
+      if (n === 1) return { unfinished: SECOND[i.lane], cut: stall }
+      return i.lane === 'web' ? {} : stall
+    },
+  })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.deepEqual(askedOf(t, 'web'), [['AC1#1', 'AC1#2'], ['AC1#2']])
+  assert.deepEqual(askedOf(t, 'android'), [['AC1#3', 'AC1#4'], ['AC1#4']])
+  assert.deepEqual(t.statuses(), [['Web', 'pass', 'pass'], ['Android', 'pass', 'not-run']])
+})
+
+test('cut off: a usage limit on one side keeps its finished case; on resume it is asked only for the other', async () => {
+  const t = await setup({ text: TWO, tester: (i, n) => (i.lane === 'web' && n === 1 ? { unfinished: SECOND.web, cut: { ok: false, error: 'usage limit reached', provider: 'claude' } } : {}) })
+  const paused = await t.engine.execute(t.id, {})
+  assert.equal(paused.stage, 'paused', JSON.stringify(paused.blocked ?? paused.notes))
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.deepEqual(askedOf(t, 'web'), [['AC1#1', 'AC1#2'], ['AC1#2']])
+  assert.equal(t.of('android').length, 1)
+  assert.deepEqual(t.statuses(), [['Web', 'pass', 'pass'], ['Android', 'pass', 'pass']])
 })

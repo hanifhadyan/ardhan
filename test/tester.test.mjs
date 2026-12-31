@@ -61,7 +61,8 @@ const given = (prompt) => ({
 /**
  * A run on a fresh repo with a fake `runAgent`. The implementer writes `files`; the repairer is `repair(args, n, run)`; a reviewer answers
  * `answer(role, n)`; the tester answers `tester(info, n, args)` with { status, ... } per case key (a `fail` or `not-run` verdict) or `false`
- * for a result it did not write, and by default writes a `pass` manifest with a screenshot per case. `expect`: the roles whose answers wait
+ * for a result it did not write, and by default writes a `pass` manifest with a screenshot per case. A case verdict `null` leaves it
+ * out of the manifest (not finished); `cut` is the answer given instead of a result after the manifest is written. `expect`: the roles whose answers wait
  * for each other's start in the first round.
  */
 async function setup({ config, seed, files = { 'app.js': 'export const a = 2\n' }, repair, answer = (role) => report(role), tester = () => ({}), spec = SPEC, expect, manifest, learn } = {}) {
@@ -97,7 +98,8 @@ async function setup({ config, seed, files = { 'app.js': 'export const a = 2\n' 
       const flows = {}
       for (const key of info.keys) {
         const c = all.find((x) => x.key === key)
-        const v = verdicts[key] ?? { status: 'pass' }
+        const v = verdicts[key] === undefined ? { status: 'pass' } : verdicts[key]
+        if (v === null) continue
         const file = `shot-${key.replace('#', '-')}.png`
         const media = v.status === 'not-run' ? [] : [{ path: `tester/${basename(info.evidence)}/${file}`, caption: key }]
         if (media.length) writeFileSync(join(info.evidence, file), PNG)
@@ -105,6 +107,7 @@ async function setup({ config, seed, files = { 'app.js': 'export const a = 2\n' 
       }
       const doc = manifest ? manifest(info, flows) : { flows: Object.entries(flows).map(([name, cases]) => ({ name, cases })) }
       writeFileSync(join(info.evidence, 'manifest.json'), typeof doc === 'string' ? doc : JSON.stringify(doc))
+      if (verdicts.cut) return typeof verdicts.cut === 'function' ? verdicts.cut(a) : verdicts.cut
       return { ok: true, text: '', structured: { summary: 'ran', manifest: join(info.evidence, 'manifest.json') }, model: a.route.model }
     }
     events.push(`answer:${a.role}`)
@@ -1779,4 +1782,208 @@ test('app map: over cap keeps the old one; missing/empty/symlink writes nothing;
   assert.match(mapNotes(failed.out)[0].text, /^app map not saved \(\w+\); the tester's cases are kept$/)
   assert.deepEqual(casesOf(failed.t).map((c) => c.status), ['pass', 'pass'])
   assert.equal(failed.out.outcome, 'READY')
+})
+
+// ---------------------------------------------------------------- a tester that was cut off keeps its finished cases
+
+const SPEC3 = `${SPEC}- AC1 · CLI (node app.js -v) · input: run it with -v · expected: prints v2
+`
+const ALL3 = ['AC1#1', 'AC1#2', 'AC1#3']
+const STALL = { ok: false, error: 'tester stalled: no output for 10 min, stopped', stopReason: 'stalled' }
+const LIMIT = { ok: false, error: 'usage limit reached', provider: 'claude' }
+/** The first try finishes AC1#1 and AC1#2 and ends with `end`; a later try passes what it is asked. */
+const cutOnce = (end = STALL) => (i, n) => (n === 1 ? { 'AC1#3': null, cut: end } : {})
+const evidenceOf = (t, n) => basename(given(t.of('tester')[n].prompt).evidence)
+const folderOf = (c) => c.media[0].path.split('/')[1]
+const statusesOf = (t) => casesOf(t).map((c) => c.status)
+const ready = (out) => assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+
+test('cut off: a tester stopped by its time limit keeps its finished cases; the second try is asked for the rest only', async () => {
+  const t = await setup({
+    spec: SPEC3,
+    config: { agentTimeoutMinutes: 0.02 },
+    tester: (i, n) => {
+      if (n > 1) return {}
+      writeFileSync(join(i.evidence, 'manifest.tmp.json'), '{"flows": [') // cut in the middle of a replace
+      return { 'AC1#1': { status: 'pass', actual: 'password: hunter2abc' }, 'AC1#3': null, cut: (a) => new Promise((r) => {
+        const alive = setInterval(() => {}, 100) // the engine's time limit timer does not keep the process alive by itself
+        const stop = () => { clearInterval(alive); r({ ok: false, error: 'aborted', stopReason: 'cancelled' }) }
+        if (a.signal.aborted) stop(); else a.signal.addEventListener('abort', stop, { once: true })
+      }) }
+    },
+    // the cut try also has a recording of the whole flow
+    manifest: (i, flows) => ({ flows: Object.entries(flows).map(([name, cases]) => {
+      if (cases.length !== 2) return { name, cases }
+      writeFileSync(join(i.evidence, 'flow.webm'), 'x')
+      return { name, cases, recording: `tester/${basename(i.evidence)}/flow.webm` }
+    }) }),
+  })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.equal(t.of('tester').length, 2)
+  assert.deepEqual([keysOf(t, 0), keysOf(t, 1)], [ALL3, ['AC1#3']])
+  assert.doesNotMatch(t.of('tester')[0].prompt, /already proven/)
+  assert.match(t.of('tester')[1].prompt, /already proven/)
+  assert.deepEqual(statusesOf(t), ['pass', 'pass', 'pass'])
+  assert.deepEqual(casesOf(t).map(folderOf), [evidenceOf(t, 0), evidenceOf(t, 0), evidenceOf(t, 1)])
+  assert.ok(casesOf(t).every((c) => existsSync(join(t.proof(), c.media[0].path))))
+  assert.equal(merged(t).flows[0].recording, undefined, 'a cut try\'s recording of a flow can be incomplete')
+  assert.equal(casesOf(t)[0].actual, 'password: <REDACTED>')
+  assert.deepEqual(leaksIn(t, /hunter2abc/), [])
+  assert.equal(existsSync(join(t.proof(), 'tester', evidenceOf(t, 0), 'manifest.tmp.json')), false)
+  assert.ok(logged(out, /test AC1#1: finished before the tester was cut off, kept/))
+})
+
+test('cut off: a second try that is cut too keeps its finished cases; only the case with no result is not-run', async () => {
+  const t = await setup({ spec: SPEC3, tester: (i, n) => (n === 1 ? { 'AC1#2': null, 'AC1#3': null, cut: STALL } : { 'AC1#3': null, cut: { ok: false, error: 'tester ran past its time limit, stopped', stopReason: 'timeout' } }) })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.equal(t.of('tester').length, 2, 'no third try')
+  assert.deepEqual(keysOf(t, 1), ['AC1#2', 'AC1#3'])
+  assert.deepEqual(statusesOf(t), ['pass', 'pass', 'not-run'])
+  assert.match(casesOf(t)[2].reason, /ran past its time limit/)
+  assert.deepEqual(out.mainChat.cases, ['AC1#3'])
+})
+
+test('cut off: no second try when the cut try finished every case', async () => {
+  const t = await setup({ spec: SPEC3, tester: () => ({ cut: STALL }) })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.equal(t.of('tester').length, 1)
+  assert.deepEqual(statusesOf(t), ['pass', 'pass', 'pass'])
+  assert.equal(logged(out, /asking it once more|stay not-run/), false)
+})
+
+test('cut off: a case reported not-run, or passed without the screenshot its surface needs, is asked again', async () => {
+  const t = await setup({
+    spec: SPEC3,
+    tester: (i, n) => (n === 1 ? { 'AC1#1': { status: 'not-run', reason: 'needs the main chat' }, cut: STALL } : {}),
+    manifest: (i, flows) => ({ flows: Object.entries(flows).map(([name, cases]) => ({ name, cases: cases.map((c) => (cases.length === 3 && c.input === 'open the page' ? { ...c, media: [] } : c)) })) }),
+  })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.deepEqual(keysOf(t, 1), ['AC1#1', 'AC1#2'])
+  assert.deepEqual(statusesOf(t), ['pass', 'pass', 'pass'])
+})
+
+const changed = (i, flows, edit) => ({ flows: Object.entries(flows).map(([name, cases]) => ({ name, cases: cases.map(edit) })) })
+for (const [name, first] of [
+  ['it finished no case (no manifest)', () => STALL],
+  ['its manifest is not JSON', () => ({ cut: STALL })],
+  ['one case it reports is refused', () => ({ 'AC1#3': null, cut: STALL })],
+  ['it changed a tracked file', (i, a) => { put(a.cwd, { 'app.js': 'export const a = 99\n' }); return { cut: STALL } }],
+  ['it ran on another model', () => ({ cut: { ...STALL, model: 'claude-haiku-5-5' } })],
+  ['it ran on another provider', () => ({ cut: { ...STALL, provider: 'codex' } })],
+]) {
+  test(`cut off: nothing of the try is kept when ${name}; every case is asked again`, async () => {
+    const t = await setup({
+      spec: SPEC3,
+      tester: (i, n, a) => (n === 1 ? first(i, a) : STALL),
+      manifest: /not JSON/.test(name) ? () => '{"flows": [' : /refused/.test(name) ? (i, flows) => changed(i, flows, (c) => (c.input === 'run it' ? { ...c, media: [{ path: `tester/${basename(i.evidence)}/gone.png` }] } : c)) : undefined,
+    })
+    const out = await t.engine.execute(t.id, {})
+    waits(out)
+    assert.deepEqual(keysOf(t, 1), ALL3)
+    assert.deepEqual(statusesOf(t), ['not-run', 'not-run', 'not-run'])
+    assert.deepEqual(readdirSync(join(t.proof(), 'tester')), [], 'no evidence folder is left')
+    assert.equal(logged(out, /finished before the tester was cut off/), false)
+  })
+}
+
+test('cut off: a tester the backend refused for its model keeps nothing and is not asked again', async () => {
+  const t = await setup({ spec: SPEC3, tester: () => ({ cut: { ok: false, mismatch: true, error: 'tester ran on model x, not y' } }) })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.equal(t.of('tester').length, 1)
+  assert.deepEqual(statusesOf(t), ['not-run', 'not-run', 'not-run'])
+})
+
+test('cut off: a second try that reports a kept case again does not replace it, and its repeat fills no other place', async () => {
+  const t = await setup({
+    spec: SPEC3,
+    tester: (i, n) => (n === 1 ? { 'AC1#2': null, 'AC1#3': null, cut: STALL } : {}),
+    manifest: (i, flows) => {
+      const [name, cases] = Object.entries(flows)[0]
+      if (cases[0].input === 'run it') return { flows: [{ name, cases }] } // the first try
+      const again = { criterion: 'AC1', surface: cases[0].surface, input: 'run it', expected: 'prints 2', actual: 'blank', status: 'fail' }
+      return { flows: [{ name, cases: [{ ...cases[0], criterion: 'AC1#2' }, again, { ...again, criterion: 'AC1#1' }] }] }
+    },
+  })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.deepEqual(statusesOf(t), ['pass', 'pass', 'not-run'])
+  assert.equal(folderOf(casesOf(t)[0]), evidenceOf(t, 0))
+  assert.equal(t.of('repairer').length, 0)
+})
+
+test('cut off: a usage limit pauses the run; on resume only the unfinished case is asked', async () => {
+  const t = await setup({ spec: SPEC3, tester: cutOnce(LIMIT) })
+  const paused = await t.engine.execute(t.id, {})
+  assert.equal(paused.stage, 'paused', JSON.stringify(paused.blocked ?? paused.notes))
+  assert.equal(t.of('tester').length, 1)
+  assert.equal(existsSync(join(t.proof(), 'manifest.json')), false)
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.deepEqual(keysOf(t, 1), ['AC1#3'])
+  assert.match(t.of('tester')[1].prompt, /already proven/)
+  assert.ok(logged(out, /test AC1#1: answered before the run stopped, kept/))
+  assert.deepEqual(statusesOf(t), ['pass', 'pass', 'pass'])
+  assert.deepEqual(casesOf(t).map(folderOf), [evidenceOf(t, 0), evidenceOf(t, 0), evidenceOf(t, 1)])
+  assert.equal(out.testerPartial, undefined)
+})
+
+/** The first try is cut with two cases; the run is stopped while the second try works. */
+const stoppedAfterCut = async () => {
+  const t = await setup({
+    spec: SPEC3,
+    tester: (i, n) => {
+      if (n === 1) return { 'AC1#3': null, cut: STALL }
+      if (n > 2) return {}
+      t.engine.cancel(t.id)
+      return { 'AC1#3': null, cut: { ok: false, error: 'cancelled', stopReason: 'cancelled' } }
+    },
+  })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'cancelled', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(existsSync(join(t.proof(), 'manifest.json')), false)
+  return { t, stopped: out }
+}
+
+test('cut off: a run stopped after a cut goes on with the kept cases when it resumes', async () => {
+  const { t } = await stoppedAfterCut()
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.deepEqual(keysOf(t, 2), ['AC1#3'])
+  assert.deepEqual(statusesOf(t), ['pass', 'pass', 'pass'])
+})
+
+for (const [name, change] of [
+  ['the head moved', async (t, stopped) => {
+    put(stopped.worktree.path, { 'app.js': 'export const a = 4\n' })
+    await git(run, stopped.worktree.path, ['commit', '-q', '-am', 'a human edit'])
+  }],
+  ['the user added a decision', (t) => t.store.update(t.id, (x) => { (x.corrections ??= []).push({ kind: 'note', text: 'show 2 in bold', stage: 'review', at: Date.now() }) })],
+]) {
+  test(`cut off: no kept case is used once ${name}`, async () => {
+    const { t, stopped } = await stoppedAfterCut()
+    await change(t, stopped)
+    const out = await t.engine.execute(t.id, {})
+    ready(out)
+    assert.deepEqual(keysOf(t, 2), ALL3)
+    assert.equal(logged(out, /answered before the run stopped, kept/), false)
+  })
+}
+
+test('cut off: a kept fail is one repair item; the proof holds every case once, in the spec order', async () => {
+  let atRepair
+  const t = await setup({
+    spec: SPEC3,
+    tester: (i, n) => (n === 1 ? { 'AC1#1': { status: 'fail', actual: 'blank' }, 'AC1#3': null, cut: STALL } : {}),
+    repair: (a) => { atRepair = casesOf(t).map((c) => [c.input, c.status]); bump(a) },
+  })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  assert.deepEqual(keysOf(t, 1), ['AC1#3'])
+  assert.deepEqual(atRepair, [['run it', 'fail'], ['open the page', 'pass'], ['run it with -v', 'pass']])
+  assert.deepEqual(out.history[0].items, ['test:AC1:1'])
 })
