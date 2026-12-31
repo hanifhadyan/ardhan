@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const read = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8')
+const read = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8').replace(/\r\n/g, '\n') // an autocrlf checkout
 const skill = read('skills/ardhan/SKILL.md')
 const section = skill.split(/^## Real test after READY\n/m)[1].split(/^## /m)[0]
 const flat = section.replace(/\s+/g, ' ')
@@ -318,10 +318,74 @@ test('Run step 3 and the reference describe the regression test gate', () => {
   assert.match(ref, /`Regression test: fails on base <sha10>, passes on head <sha10>`/)
 })
 
+test('README, reference and the plan describe the parallel work and that review and real test stay concurrent', () => {
+  const ref = read('docs/reference.md').replace(/\s+/g, ' ')
+  const plan = read('docs/plans/parallel-speed.md').replace(/\s+/g, ' ')
+  assert.match(read('README.md'), /\]\(docs\/plans\/parallel-speed\.md\)/)
+  assert.match(ref, /\]\(plans\/parallel-speed\.md\)/)
+  assert.match(ref, /\*\*Two testers\.\*\*/)
+  assert.match(ref, /\*\*Two repairers\.\*\*/)
+  for (const n of [1, 2, 3, 4]) assert.match(plan, new RegExp(`### ${n}\\. `), `phase ${n}`)
+  assert.match(plan, /Keep review and real testing concurrent/)
+  assert.match(plan, /ten comparable builds/)
+  // every resume restarts the time `status` prints, so elapsed time is read from the record
+  assert.match(plan, /\| Elapsed time \| `ready\.at` minus the `startedAt` of the first `implementer` agent, both from `ardhan status <RUN> --json` \(pauses included/)
+  for (const measure of ['Elapsed time', 'Repair attempts', 'Failed tester attempts', 'New tokens', 'Missed defects']) assert.ok(plan.includes(`| ${measure} |`), measure)
+})
+
 test('Real test after READY: one short video per UI case (one AC, at most 60 s) in its media, none for API or CLI cases', () => {
   assert.match(flat, /For each UI case record its own short video, at most 60 seconds \(one AC per video, never the whole flow in one; a longer one is cut at 60 s\), with Playwright `recordVideo` at the case viewport, and add it to that case's `media` as the `\.webm` file with a caption; the case screenshots stay required; an API or CLI case gets no video, and a video that failed is explained in your report\./)
   assert.match(flat, /Write the manifest: `\{ "flows": \[\{ "name", "cases": \[\{ "criterion"/)
   assert.match(flat, /A UI case's video is one of its `media` items \(`\.webm`, one AC, at most 60 s\)\./)
   assert.match(flat, /a GIF and an MP4 per case video/)
   assert.match(flat, /Film it with `filmCase` from [^\n]*it adds a visible pointer \(headless video has none\), wheel-scrolls to each target, moves the mouse there, clicks for real and holds about 1 second before and 2 seconds after each action[^\n]*act only through its `tap`, `scroll` and `reach`, never `el\.click\(\)`, `scrollIntoView` or a reload; run bulk checks \(every entry, every viewport\) in a context without a recording and film each distinct action once\./)
+})
+
+// ---------------------------------------------------------------- parallel work and retests: what the docs promise is what the code does
+const flatDoc = (p) => read(p).replace(/\s+/g, ' ')
+const bullet = (from) => reference.split(from)[1].split(/^(?:- |#)/m)[0].replace(/\s+/g, ' ')
+
+test('Reference time limits: an open tool call is no stall; the total limit still ends it', () => {
+  const row = reference.match(/^\| Time limits \|.*$/m)[0]
+  assert.match(row, /stopped after 10 min with no output while its stream shows no open tool call and nothing it started uses CPU/)
+  assert.match(row, /A tool that never ends is stopped by the 45 min limit/)
+})
+
+test('Reference tester: a finding ties a repair to criteria only with all items tied and no other code file changed', () => {
+  const tester = bullet(/^- <a id="tester"><\/a>/m)
+  assert.match(tester, /the criteria its finding names \(`affects`, asked of the whole-run reviewers, who leave it out when unsure\)/)
+  assert.match(tester, /every code file the repair changed is one those findings name/)
+  assert.match(tester, /an unknown id/)
+  assert.match(tester, /a reviewer that leaves out an affected criterion can let a broken case keep an old pass/)
+})
+
+test('Reference and planner: one platform per flow, asked of the planner and not checked', () => {
+  assert.match(flatDoc('docs/reference.md'), /The planner is asked to write each `## Real test` flow for one platform .* a flow that needs both platforms stays one flow\. Nothing checks that it did\./)
+})
+
+test('Reference: the surfaces a repair retests as windows include Android and iOS', () => {
+  assert.match(bullet(/^- <a id="tester"><\/a>/m), /surface names ui, browser, website, web app, screen, page, mobile, android, emulator, ios, iphone or ipad, or is plainly web or Android\)/)
+})
+
+test('Reference and plan, two testers: joining and motion words do not stop a split', () => {
+  for (const [name, text] of [['reference', bullet(/^- <a id="parallel-testers"><\/a>/m)], ['plan', flatDoc('docs/plans/parallel-speed.md')]]) {
+    assert.match(text, /theme and motion words, also joined by `and` or commas/, name)
+  }
+})
+
+test('Reference and plan, two testers: web also takes HTTP, API docs and database cases; installs run at once; the limits', () => {
+  for (const [name, text] of [['reference', bullet(/^- <a id="parallel-testers"><\/a>/m)], ['plan', flatDoc('docs/plans/parallel-speed.md')]]) {
+    assert.match(text, /web(, plain)? HTTP, API docs and database cases/, name)
+    assert.match(text, /install(s)? (their )?dependencies at the same time/, name)
+    assert.match(text, /more CPU, memory and tokens/, name)
+    assert.match(text, /is not seen/, name)
+  }
+})
+
+test('Reference and plan, two repairers: an unmet criterion splits only with one clear owner', () => {
+  for (const [name, text] of [['reference', bullet(/^- \*\*Two repairers\.\*\*/m)], ['plan', flatDoc('docs/plans/parallel-speed.md')]]) {
+    assert.match(text, /unmet criterion .*findings that name it .*`Done when`/, name)
+    assert.match(text, /`test:`, `check:`, `note:` and `agent:`/, name)
+    assert.doesNotMatch(text, /`ac:`, `test:` and `check:`/, name)
+  }
 })

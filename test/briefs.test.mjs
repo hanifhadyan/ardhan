@@ -313,6 +313,13 @@ test('plannerBrief: the optional ## Real test section goes last, one ### per flo
   assert.match(para, /no runnable behaviour.*write no section at all/)
 })
 
+test('plannerBrief: each real-test flow is for one platform, the surface is named plainly, and a flow that needs both stays one', () => {
+  const p = plannerBrief({ goal: 'g', repo: '/r' })
+  const para = p.slice(p.indexOf('Real test: '), p.indexOf('\n## Real test\n'))
+  assert.match(para, /Write each flow for one platform \(web or a mobile OS\) and name it plainly in every surface \(web UI, Android UI, iOS UI\), never only "mobile" or "phone" when you know which/)
+  assert.match(para, /A flow that needs both platforms \(an action on one, its result seen on the other\) stays one flow: never split it/)
+})
+
 test('plannerBrief: a change to an endpoint, query, table or policy needs an access-rule criterion and a refusal case in ## Real test', () => {
   const p = plannerBrief({ goal: 'g', repo: '/r' })
   const para = p.slice(p.indexOf('Access rule: '), p.indexOf('Real test: '))
@@ -413,7 +420,25 @@ test('reviewPrompt: review and cross_check text is byte-identical to before the 
     styled: [{ style: { ponytail: true, caveman: 'full' } }, '694551827b4ad480'], noSpec: [{ spec: undefined }, 'd39bce2dc11305f1'],
     context: [{ context: 'ctx', proofs: [{ path: 'p', sha256: 's', head: 'h', note: 'n' }] }, '5b6063f08b8fde38'],
   }
-  for (const [name, [over, want]] of Object.entries(cases)) assert.equal(sha(reviewPrompt({ ...rv, ...over })), want, name)
+  // the affects ask (tested on its own below) is cut, so the pins still show that nothing else moved
+  for (const [name, [over, want]] of Object.entries(cases)) assert.equal(sha(reviewPrompt({ ...rv, ...over }).replace(/\nIn each finding's "affects" list[^\n]*/, '')), want, name)
+})
+
+test('REVIEW_SCHEMA: a finding may name the criteria it affects', () => {
+  const finding = REVIEW_SCHEMA.properties.findings.items
+  assert.deepEqual(finding.properties.affects, { type: 'array', items: { type: 'string' } })
+  assert.ok(!finding.required.includes('affects'))
+})
+
+test('reviewPrompt: every reviewer of a run is asked which criteria a finding affects and to leave it out when unsure; a task reviewer and a review with no spec are not', () => {
+  const rv = { goal: 'g', spec: '# s\n- [ ] AC1: x', base: 'abc', files: ['a.vue'] }
+  const ask = /In each finding's "affects" list, name every acceptance criterion id \(AC1, …\) whose behaviour the finding or its fix can affect[^\n]*Leave "affects" out when you are unsure/
+  for (const kind of ['review', 'cross_check', 'security', 'ui', 'ux']) {
+    assert.match(reviewPrompt({ ...rv, kind }), ask, kind)
+    assert.match(reviewPrompt({ ...rv, kind, followUp: { since: 'abc1234567', open: [], met: [] } }), ask, `${kind} follow-up`)
+  }
+  assert.doesNotMatch(reviewPrompt({ ...rv, task }), /affects" list/)
+  assert.doesNotMatch(reviewPrompt({ ...rv, spec: undefined }), /affects" list/)
 })
 
 test('reviewPrompt: security, ui and ux kinds name their area, keep the spec as context and never ask for criteria', () => {
@@ -607,6 +632,24 @@ test('implementerBrief: the self-check line is in round 1 and repair briefs only
     assert.ok(brief.indexOf('Self-check:') < brief.indexOf('- Commit your work'), 'the self-check comes before the commit rules')
     for (const skills of [undefined, [], [lenses[0]]]) assert.doesNotMatch(implementerBrief({ ...base, ...x, skills }), /Self-check/)
   }
+})
+
+const teamTasksPart = (p) => p.slice(p.indexOf('Team tasks: '), p.indexOf('Regression test: '))
+
+test('plannerBrief: every goal is judged for independent parts by files and behaviour; a small, coupled or unsure one stays single', () => {
+  const part = teamTasksPart(plannerBrief({ goal: 'g', repo: '/r' }))
+  assert.match(part, /for every goal, first judge which parts are independent, by the files each would change and by the behaviour each changes/)
+  assert.match(part, /parts that still share a file, state or behaviour once their common prerequisite is merged are coupled/)
+  assert.match(part, /ONLY when the goal needs more than one engineer session and has at least two substantial independent parts/)
+  assert.match(part, /For a small or coupled goal, or when unsure, leave the section out entirely: one engineer builds it/)
+  assert.match(part, /Say which you chose and why in one `## Approach` bullet/)
+})
+
+test('plannerBrief: a task groups related criteria with their tests, the shared prerequisite comes first, Depends only when needed', () => {
+  const part = teamTasksPart(plannerBrief({ goal: 'g', repo: '/r' }))
+  assert.match(part, /Related acceptance criteria and their tests go in one task: name their AC ids in its `Done when`/)
+  assert.match(part, /the others depend on it\. Put that prerequisite task first/)
+  assert.match(part, /List a task under `Depends` only when the work needs it: tasks that wait for nothing run at the same time/)
 })
 
 test('plannerBrief: an MR or PR is written !N on GitHub too, never #N, for Base and Branch', () => {

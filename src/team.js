@@ -73,7 +73,8 @@ const clash = (x, y) => {
 }
 
 /** Ids a task depends on, directly or through others (cycle safe). */
-function ancestors(byId, id) {
+export function ancestors(tasks, id) {
+  const byId = new Map(tasks.map((t) => [t.id, t]))
   const seen = new Set()
   const walk = (i) => { for (const d of byId.get(i)?.depends ?? []) if (!seen.has(d)) { seen.add(d); walk(d) } }
   walk(id)
@@ -86,7 +87,7 @@ function ancestors(byId, id) {
  */
 export function ownedFiles(tasks, id) {
   const byId = new Map(tasks.map((t) => [t.id, t]))
-  return [...new Set([...(byId.get(id)?.files ?? []), ...[...ancestors(byId, id)].flatMap((d) => byId.get(d)?.files ?? [])])]
+  return [...new Set([...(byId.get(id)?.files ?? []), ...[...ancestors(tasks, id)].flatMap((d) => byId.get(d)?.files ?? [])])]
 }
 
 /** Problems that make the task list unusable; [] when valid. */
@@ -116,7 +117,7 @@ export function validateTasks(tasks, { maxTasks = 6 } = {}) {
   for (let i = 0; i < tasks.length; i++) {
     for (let j = i + 1; j < tasks.length; j++) {
       const [x, y] = [tasks[i], tasks[j]]
-      if (x.id === y.id || ancestors(byId, x.id).has(y.id) || ancestors(byId, y.id).has(x.id)) continue
+      if (x.id === y.id || ancestors(tasks, x.id).has(y.id) || ancestors(tasks, y.id).has(x.id)) continue
       const c = clash(x, y)
       if (c) problems.push(`${x.id} (${c[0]}) and ${y.id} (${c[1]}) own overlapping paths and neither depends on the other`)
     }

@@ -470,6 +470,9 @@ export const BLOCKED = {
   task_blocked: 'a part of the work could not finish', unverified: 'a reviewer did not answer', cleanup_failed: 'the clean-up failed',
   agent_failed: 'an agent failed', agent_stalled: 'an agent stalled', model_mismatch: 'the wrong model answered',
   base_failure: 'a check fails on the base commit too', check_config: 'a check cannot start', proof_unavailable: 'the real-test proof report could not be written', partial_work: 'the work of the stopped round is still uncommitted',
+  repair_base_changed: 'the work changed while the repairers were busy, so not all of their work was merged',
+  repair_unsaved: 'a repairer’s work could not be committed; it stays in its worktree',
+  head_moved: 'the branch moved after it was checked',
 }
 
 /** Why a run is paused, in words. `until`: the reset time of a usage limit, as the view writes it. */

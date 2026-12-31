@@ -294,9 +294,39 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
 // unrelated skills in files outside the worktree. This is the hook's own off switch; the agent CLI passes it on to hooks.
 const NO_SKILL_HINTS = { SKILL_AUTOROUTE_DISABLE: '1' }
 
+// Codex item types that are a running tool; its plan list also starts an item and keeps it open for the whole turn.
+const CODEX_CALLS = new Set(['command_execution', 'mcp_tool_call', 'web_search'])
+const MAX_LINE = 8 * 1024 * 1024
+
+/** A call id as text; '' when the value is no usable id (an object would never match itself again). */
+const callId = (v) => (typeof v === 'string' || Number.isFinite(v) ? String(v) : '')
+
+/** Add to and remove from `open` (call ids) what one stream line says started or ended: Claude, Codex and Hermes. */
+function followCalls(line, open) {
+  let e
+  try { e = JSON.parse(line) } catch {
+    // A broken line may be a call's end. Forget them all: the CPU check decides again, so none stays open for good.
+    if (/^\s*\{|"tool_result"|"item\.completed"/.test(line)) open.clear()
+    return
+  }
+  const start = (v) => { if (callId(v)) open.add(callId(v)) }
+  const end = (v) => { if (callId(v)) open.delete(callId(v)); else open.clear() } // an end with no usable id may be any call's
+  if (e?.type === 'tool_use') start(e.tool_call_id) // Hermes
+  else if (e?.type === 'tool_result') end(e.tool_call_id)
+  else if (e?.type === 'assistant' || e?.type === 'user') { // Claude
+    for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
+      if (b?.type === 'tool_use') start(b.id)
+      else if (b?.type === 'tool_result') end(b.tool_use_id)
+    }
+  } else if (e?.type === 'item.started' && CODEX_CALLS.has(e.item?.type)) start(e.item.id)
+  else if (e?.type === 'item.completed') end(e.item?.id)
+  else if (e?.type === 'result' || e?.type === 'turn.completed' || e?.type === 'turn.failed') open.clear() // the turn is over
+}
+
 /**
  * Spawn a process, feed stdin, stream stdout. Killed (its whole process group) when `signal` aborts, after `timeoutMs`
- * in total, or after `idleMs` with no output at all (a stalled agent). An inherited env is `scrubEnv(process.env)`: no service credentials.
+ * in total, or after `idleMs` with no output (a stalled agent) unless its stream shows an open tool call or a descendant
+ * is busy. An inherited env is `scrubEnv(process.env)`: no service credentials.
  * @returns {Promise<{code, stdout, stderr, ms, timedOut, stalled, aborted}>}
  */
 export function streamRun(argv, { cwd, stdin = '', env, inherit = true, timeoutMs = 45 * 60_000, idleMs = 10 * 60_000, signal, onLine } = {}) {
@@ -320,9 +350,11 @@ export function streamRun(argv, { cwd, stdin = '', env, inherit = true, timeoutM
       ending = endTree(child.pid).then(() => { child.stdout.destroy(); child.stderr.destroy() }) // a survivor holding the pipes cannot block 'close'
     }
     const total = setTimeout(() => kill('timeout'), timeoutMs)
-    // A silent agent is stalled only when nothing it started uses CPU either: a test suite or build can be quiet for minutes.
+    // A silent agent is stalled only when its stream shows no open tool call and nothing it started uses CPU: a test suite
+    // or build can be quiet for minutes, and a Hermes agent's commands run under the gateway, not under the agent.
     // Each time the idle timer fires, the CPU the descendants used since the last sample is compared with the wall time.
     // shortcut: assumes 100 ticks/s (Linux default; Windows is scaled to it) and loses the CPU of a descendant that exited and was reaped by a process outside the tree (init, a gone parent) between samples; a reaping parent in the tree, the agent included through its cutime + cstime, is netted out by cpuSince; `total` still caps a hung tool.
+    const open = new Set() // ids of the tool calls started and not ended
     let sample = descendantCpu(child.pid)
     let sampleAt = Date.now()
     const onIdle = () => {
@@ -331,7 +363,7 @@ export function streamRun(argv, { cwd, stdin = '', env, inherit = true, timeoutM
       const busy = Boolean(cur && sample) && cpuSince(sample, cur) / CLK_TCK >= BUSY_CPU * ((now - sampleAt) / 1000)
       sample = cur
       sampleAt = now
-      if (busy && !why) idle = setTimeout(onIdle, idleMs)
+      if ((open.size || busy) && !why) idle = setTimeout(onIdle, idleMs)
       else kill('stalled')
     }
     let idle = setTimeout(onIdle, idleMs)
@@ -342,11 +374,12 @@ export function streamRun(argv, { cwd, stdin = '', env, inherit = true, timeoutM
       touch()
       const s = String(d)
       stdout = (stdout + s).slice(-8 * 1024 * 1024)
-      if (onLine) {
-        buf += s
-        const lines = buf.split(/\r?\n/)
-        buf = lines.pop()
-        for (const l of lines) { try { onLine(l) } catch { /* a listener never breaks the agent */ } }
+      const lines = (buf + s).split(/\r?\n/)
+      buf = lines.pop()
+      if (buf.length > MAX_LINE) { buf = ''; open.clear() } // a line with no end is a broken one
+      for (const l of lines) {
+        followCalls(l, open)
+        try { onLine?.(l) } catch { /* a listener never breaks the agent */ }
       }
     })
     child.stderr.on('data', (d) => { touch(); stderr = (stderr + d).slice(-256 * 1024) })
