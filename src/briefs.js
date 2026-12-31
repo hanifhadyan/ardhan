@@ -4,7 +4,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ponytailRules, rtkRules, cavemanReply, commitRules } from './style.js'
 import { hasEdgeCases, regressionTest, regressionText } from './store.js'
-import { rankLessons, pathsIn, MAX_LESSONS } from './lessons.js'
+import { rankLessons, MAX_LESSONS } from './lessons.js'
 import { scopePaths } from './ticket.js'
 
 const extras = (...parts) => parts.filter(Boolean).map((p) => `\n${p}\n`).join('')
@@ -25,32 +25,27 @@ export function fence(label, text) {
 export const skillsBlock = (skills) => (skills?.length ? `\n\nWorking rules for this task:\n${skills.map((s) => fence(s.name, s.text)).join('\n')}` : '')
 
 const cameBack = (l) => l.hits >= 2 // lessons.js: `hits` starts at 1 and goes up each time a lesson repeats
-const listed = (lessons, paths) => rankLessons(lessons, paths).slice(0, 5)
+const listed = (lessons, work) => rankLessons(lessons, work).slice(0, 5)
 
-/** One short block of the repo's lessons (lessons.js rankLessons: the ones about `paths` first): at most 5, each fenced as untrusted text; a lesson that came back is marked `seen <n> times`. '' when there are none, so the brief is unchanged. */
-export function lessonsBlock(lessons, paths) {
-  const top = listed(lessons, paths)
+/** One short block of the repo's lessons (lessons.js rankLessons: the ones about `work` ({ paths, texts }) first): at most 5, each fenced as untrusted text; a lesson that came back is marked `seen <n> times`. '' when there are none, so the brief is unchanged. */
+export function lessonsBlock(lessons, work) {
+  const top = listed(lessons, work)
   return top.length ? `\n\nLessons from earlier runs in this repo (follow them unless the spec says otherwise):\n${top.map((l) => `${cameBack(l) ? `seen ${l.hits} times\n` : ''}${fence('lesson', l.text)}`).join('\n')}` : ''
 }
 
-/** What an engineer works on: its task's files, else the spec's scope paths, and the files its repair items name. */
-function workPaths(worktree, task, spec, items) {
-  const slashed = (p) => String(p).replace(/\\/g, '/')
+/** What an engineer works on (rankLessons): its task's files, else the spec's scope paths, plus the files and texts of its repair items. */
+function workOn(worktree, task, spec, items = []) {
   // a stack trace or a reviewer may give the absolute path, and a lesson names a file from the repo root.
-  // The case stays: a capital marks a file without an extension (lessons.js).
-  const root = worktree ? `${slashed(worktree).toLowerCase()}/` : ''
-  const inTree = (p) => {
-    const path = slashed(p)
-    const at = root ? path.toLowerCase().lastIndexOf(root) : -1
-    return at < 0 ? path : path.slice(at + root.length)
+  const root = worktree ? `${String(worktree).replace(/\\/g, '/').toLowerCase()}/` : ''
+  const inTree = (s) => {
+    const t = String(s ?? '').replace(/\\/g, '/').toLowerCase()
+    return root ? t.split(root).join(' ').trim() : t
   }
-  // Item text quotes check output and commands: a `*` there is no file worked on, and must not become a glob.
-  const named = (items ?? []).flatMap((i) => [i.file, ...pathsIn(i.text)]).filter((p) => p && !p.includes('*'))
-  return [...(task?.files ?? scopePaths(spec)), ...named.map(inTree)]
+  return { paths: [...(task?.files ?? scopePaths(spec)), ...items.map((i) => i.file).filter(Boolean).map(inTree)], texts: items.map((i) => inTree(i.text)) }
 }
 
 /** The planner's rule for a repeated lesson (see lessonsBlock): '' unless one is listed, so the brief is unchanged. */
-const repeatedLessonRule = (lessons, paths) => (listed(lessons, paths).some(cameBack)
+const repeatedLessonRule = (lessons, work) => (listed(lessons, work).some(cameBack)
   ? '\n\nA lesson marked "seen <n> times" came back: a repeated code-mistake lesson that no existing check catches → one acceptance criterion that adds a rule to the repo\'s existing linter config or a test, shown to fail on the mistake, with no new dependency.'
   : '')
 
@@ -359,7 +354,7 @@ export function implementerBrief({ goal, images, spec, worktree, round, items, d
   return `You are Ardhan's implementer. Work ONLY inside this git worktree: ${worktree}
 (Every file path you edit must be under it. Do not touch the user's main checkout.)
 
-${spec ? `Implement this approved spec:\n${fence('spec', spec)}` : `Goal:\n${fence('goal', goal)}`}${task ? taskBlock(task) : ''}${approvalBlock(approval)}${imagesBlock(images)}${repair}${lessonsBlock(lessons, workPaths(worktree, task, spec, items))}
+${spec ? `Implement this approved spec:\n${fence('spec', spec)}` : `Goal:\n${fence('goal', goal)}`}${task ? taskBlock(task) : ''}${approvalBlock(approval)}${imagesBlock(images)}${repair}${lessonsBlock(lessons, workOn(worktree, task, spec, items))}
 
 Rules:
 - ${repoRules} Follow the repo's existing patterns.
@@ -381,7 +376,7 @@ export function debuggerBrief({ worktree, items, style = {}, skills, lessons, sp
   return `You are Ardhan's debugger. Read-only: do not edit files. Work in ${worktree}.
 ${repoRules}
 The same failure came back after a repair attempt:
-${items.map((it, i) => `${i + 1}. ${it.text}`).join('\n')}${skillsBlock(skills)}${lessonsBlock(lessons, workPaths(worktree, task, spec, items))}
+${items.map((it, i) => `${i + 1}. ${it.text}`).join('\n')}${skillsBlock(skills)}${lessonsBlock(lessons, workOn(worktree, task, spec, items))}
 
 Find the ROOT CAUSE (not the symptom). Read the code, run read-only commands and tests if useful.${style.rtk ? `\n${rtkRules()}` : ''}
 Reply with: the root cause in 2-4 sentences, the exact file(s) and line(s) to change, and the fix to make.${style.caveman ? ` ${cavemanReply(style.caveman)}` : ''}`
@@ -411,13 +406,13 @@ const previousBlock = (previous) => (previous
   : '')
 
 export function plannerBrief({ goal, images, repo, style = {}, skills, lessons, ticket, continues, earlier, previous }) {
-  const paths = [...pathsIn(goal), ...scopePaths(previous)] // no spec yet: what the goal or the previous spec names
+  const work = { paths: scopePaths(previous), texts: [goal] } // no spec yet
   return `You are Ardhan's planner. Read-only: do not edit files. The repo is ${repo}.
 ${repoRules}
 Turn this goal into a short, concrete spec the user will approve before any code is written.${style.ponytail ? '\nPlan the smallest version that does the whole job: reuse what the repo already has, and list what you deliberately leave out under "Out".' : ''}${style.rtk ? `\n${rtkRules()}` : ''}
 
 Goal (user text):
-${fence('goal', goal)}${ticket ? ticketBlock(ticket) : ''}${continues ? `\n\nThis goal is a follow-up phase of earlier work on branch ${continues.branch}, whose MR is ${continues.mr}. Plan only the new phase. Add no Base line and no Branch line: Ardhan continues that branch and MR by itself.` : ''}${imagesBlock(images, true)}${previousBlock(previous)}${earlierBlock(earlier)}${skillsBlock(skills)}${lessonsBlock(lessons, paths)}${repeatedLessonRule(lessons, paths)}
+${fence('goal', goal)}${ticket ? ticketBlock(ticket) : ''}${continues ? `\n\nThis goal is a follow-up phase of earlier work on branch ${continues.branch}, whose MR is ${continues.mr}. Plan only the new phase. Add no Base line and no Branch line: Ardhan continues that branch and MR by itself.` : ''}${imagesBlock(images, true)}${previousBlock(previous)}${earlierBlock(earlier)}${skillsBlock(skills)}${lessonsBlock(lessons, work)}${repeatedLessonRule(lessons, work)}
 
 Before you write the spec, look for the answer first in: the repo's docs (README, docs/, ADRs, rule files), the ticket and its comments (when the goal comes from one), the code, and the earlier runs of this repo (listed above, with their run records). Ask the user only what none of them answers.
 

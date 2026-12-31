@@ -112,32 +112,26 @@ export function clearLessons(repo) {
   return n
 }
 
-/** File names many folders share: one of them alone in a lesson does not say which file is meant. */
-const SHARED_NAME = /^(index|page|layout|route|main|app|readme)(\.[a-z0-9]+)?$/
-/** A word that names a file without a slash: an extension, or a file that has none. */
-const FILE_NAME = /\.[a-z0-9]+$|^(dockerfile|jenkinsfile|makefile)$/i
-/** The base name of another file without an extension (LICENSE, Gemfile), known only from the paths worked on. */
-// shortcut: a capital marks it, so the "or" of an `and/or` path is no file, and a lower-case `bin/tool` needs its folder in the lesson.
-const BARE_NAME = /^[^.*]*[A-Z][^.*]*$/
-/** tsc writes `file(line,col)`. A route group `(shop)` follows a slash, so it stays. */
-const LINE_COL = /(?<![\s/(])\(\d+(,\d+)?\)(?![\w/])/g
-/** A quoted or backticked span on one line; the bounds keep it linear on huge check output. */
-const QUOTED = /(?<![\w/])(?:"([^"\n]{1,300})"|'([^'\n]{1,300})'|`([^`\n]{1,300})`)(?![\w/])/g
+/** Words that alone say no file: names many folders share, and `e.g`/`i.e`, which only look like they have an extension. */
+const SHARED_NAME = /^((index|page|layout|route|main|app|readme)(\.[a-z0-9]+)?|e\.g|i\.e)$/
 /** The wildcards of a glob, as team.js reads them. */
 const WILDCARD = /\*\*\/|\*\*|\*/g
+/** A character that makes what is beside it part of a longer name. */
+const JOINED = /[\p{L}\p{N}_-]/u
 
-/** `(x)` around the whole word, not `(a)/(b)`. */
-const wraps = (t, open, close) => t.startsWith(open) && t.endsWith(close) && [...t.slice(1, -1)].reduce((d, c) => (d < 0 ? d : d + (c === open) - (c === close)), 0) === 0
+const slashed = (s) => String(s ?? '').replace(/\\/g, '/').toLowerCase()
+const comparable = (p) => slashed(p).replace(/(:\d+(-\d+)?)+$/, '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
 
-/** A word without the punctuation of the sentence around it; the brackets of a route folder stay. */
-function trimPath(word) {
+/** A lesson's word without the punctuation of the sentence around it and a `:line`; the brackets of a route folder stay. */
+function trimWord(word) {
   let t = word
   for (let before = ''; before !== t;) {
     before = t
-    t = t.replace(/[.:!?]+$/, '').replace(/(:\d+(-\d+)?)+$/, '')
+    t = t.replace(/[.:!?]+$/, '').replace(/:\d+(-\d+)?$/, '')
     for (const [open, close] of ['()', '[]', '{}']) {
       const extra = t.split(open).length - t.split(close).length // opened and not closed; < 0: the reverse
-      if (wraps(t, open, close)) t = t.slice(1, -1)
+      // a pair around the whole word, not `(a)/(b)`
+      if (!extra && t.startsWith(open) && t.endsWith(close) && !t.slice(1, -1).split(open)[0].includes(close)) t = t.slice(1, -1)
       else if (extra > 0 && t.startsWith(open)) t = t.slice(1)
       else if (extra < 0 && t.endsWith(close)) t = t.slice(0, -1)
     }
@@ -145,72 +139,51 @@ function trimPath(word) {
   return t
 }
 
-/** A quoted span that is one path with spaces in it (`src/account settings/page.tsx`), else null: not a command, a sentence or a list. */
-// shortcut: the first folder has no space and no flag marks a command; `node_modules/.bin/x src/a.js` reads as one path.
-function spacedPath(span) {
-  const t = trimPath(span.trim())
-  const words = t.split(/\s+/)
-  const one = words.length > 1 && words[0].includes('/') && /(\.[a-z0-9]+|\/)$/i.test(t) && !/[&;|<>$=*,]/.test(t)
-  return one && !words.slice(0, -1).some((w) => /(\.[a-z0-9]+|\/)$/i.test(w)) && !words.some((w) => w.startsWith('-')) ? t : null
-}
-
-/** The paths and file names written in prose (a lesson, a goal, a repair item), with `/` as the separator. `names`: more bare words that count, lower case. Specs: ticket.js scopePaths. */
-// shortcut: a path with spaces is read as two words unless it is quoted.
-export function pathsIn(text, names) {
-  const spaced = []
-  const prose = String(text ?? '').replace(/\\/g, '/').replace(LINE_COL, '').replace(QUOTED, (quoted, a, b, c) => {
-    const path = spacedPath(a ?? b ?? c)
-    if (path) spaced.push(path)
-    return path ? ' ' : quoted
-  })
-  const words = prose.match(/(?:[^\s"'`,;<>|={]|\{[^}\s]{0,300}\})+/g) ?? [] // unbounded, a run of `{` is quadratic
-  // check output is untrusted and can hold huge words: none that long is a path, and trimPath is quadratic
-  return [...spaced, ...words.filter((w) => w.length <= 300).map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t) || names?.has(t.toLowerCase()))]
-}
-
-const comparable = (p) => String(p).replace(/\\/g, '/').toLowerCase().replace(/(:\d+(-\d+)?)+$/, '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
-
-/** `a.{js,ts}` → `a.js`, `a.ts`: pathsOverlap reads `*` only. */
-// shortcut: stops past 64 paths and compares the rest as written, so brace runs in check output cannot explode.
-function braces(path) {
-  const out = [path]
-  for (let i = 0; i < out.length && out.length <= 64;) {
-    const p = out[i]
-    const m = /\{([^{}]*,[^{}]*)\}/.exec(p)
-    if (m) out.splice(i, 1, ...m[1].split(',').map((x) => p.slice(0, m.index) + x + p.slice(m.index + m[0].length)))
-    else i++
+/**
+ * Does `text` name `word` as a whole, not as a piece of a longer name or path? Both lower case, with `/`. A literal
+ * search, as `text` is untrusted. `path`: nothing but `./` may lead to it. `folder`: more of the path may follow.
+ */
+function holds(text, word, path, folder) {
+  const joined = (c = '') => JOINED.test(c)
+  for (let i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + 1)) {
+    const before = text[i - 1]
+    const starts = before === '/' ? !path || (text[i - 2] === '.' && text[i - 3] !== '.' && !joined(text[i - 3])) : before !== '.' && !joined(before)
+    const [after, next] = [text[i + word.length], text[i + word.length + 1]]
+    if (starts && !joined(after) && !(after === '.' && joined(next)) && !(after === '/' && !folder)) return true
   }
-  return out
-}
-
-/** Can the glob hold a file inside this folder? pathsOverlap tests a glob only against a path as written. */
-function reaches(glob, folder) {
-  const pattern = glob.split('/')
-  return folder.split('/').every((dir, i, dirs) => {
-    const deep = dirs.slice(0, i + 1).some((_, k) => pattern[k]?.includes('**')) // `**` takes any number of folders
-    return deep || (i < pattern.length - 1 && pathsOverlap(dir, pattern[i]))
-  })
+  return false
 }
 
 /**
- * The lessons in the order a brief takes them: first the ones that name a file or folder of `paths` (the files, folders
- * and globs an agent works on), then, inside both groups, most hits and then newest. A lesson's path with a folder matches
- * that path or what holds it (and a named folder, what is inside); a bare file name matches that name anywhere, unless
- * many folders share it. A lesson's text is never read as a pattern. Pure.
+ * The lessons in the order a brief takes them: first the relevant ones, then, inside both groups, most hits and then
+ * newest. Relevant: a word of the lesson is a path or file name of `paths` (the files, folders and globs an agent works
+ * on), or stands literally in one of `texts` (a goal, repair items). Only the lesson is split into words: nothing reads
+ * paths out of `texts`, and neither is ever a pattern. Pure.
  */
-export function rankLessons(lessons, paths = []) {
+export function rankLessons(lessons, { paths = [], texts = [] } = {}) {
   // shortcut: a glob with more than 3 wildcards matches nothing, as each one multiplies the backtracking; raise it if a real scope needs more.
-  const mine = [...new Set(paths.flatMap((p) => braces(comparable(p))).filter((p) => p && (p.match(WILDCARD)?.length ?? 0) <= 3))]
-  const names = new Set(mine.map((p) => p.slice(p.lastIndexOf('/') + 1)))
-  const bare = new Set(paths.map((p) => String(p).replace(/\\/g, '/').replace(/(:\d+(-\d+)?)+$/, '').split('/').pop()).filter((n) => BARE_NAME.test(n)).map((n) => n.toLowerCase()))
-  const named = (word) => {
-    const t = comparable(word)
-    if (!t || t.includes('*')) return false
-    if (!word.includes('/')) return !SHARED_NAME.test(t) && names.has(t)
-    const folder = word.endsWith('/') || !/[^/]\.[a-z0-9]+$/.test(t)
-    return mine.some((p) => pathsOverlap(t, p) || (folder && p.includes('*') && reaches(p, t)))
+  const mine = paths.map(comparable).filter((p) => p && (p.match(WILDCARD)?.length ?? 0) <= 3)
+  const names = new Set(paths.filter((p) => !/[\\/]$/.test(p)).map((p) => comparable(p).split('/').pop()))
+  const prose = texts.map(slashed)
+  // shortcut: a path with a space is found only when it is one of `paths`; one that only a goal or repair text names is matched by its pieces.
+  const spaced = mine.flatMap((p) => [p, ...p.split('/').slice(0, -1).map((_, i, dirs) => `${dirs.slice(0, i + 1).join('/')}/`)]).filter((p) => p.includes(' '))
+
+  const named = (raw) => {
+    const word = comparable(raw)
+    if (!word || word.includes('*')) return false
+    const path = /[\\/]/.test(raw)
+    if (!path && (SHARED_NAME.test(word) || !(names.has(word) || /\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/.test(word)))) return false
+    const folder = path && (/[\\/]$/.test(raw) || !/[^/]\.[a-z0-9]+$/.test(word))
+    if (prose.some((text) => holds(text, word, path, folder))) return true
+    if (!path) return names.has(word)
+    return mine.some((p) => {
+      if (!p.includes('{') && !(folder && p.includes('*'))) return pathsOverlap(word, p)
+      // pathsOverlap reads no braces and no folder against a glob: the folders before the first `*` or `{` stand for it
+      const fixed = p.slice(0, Math.max(0, p.lastIndexOf('/', p.search(/[*{]/))))
+      return fixed !== '' && pathsOverlap(word, fixed)
+    })
   }
-  const relevant = new Set(mine.length ? (lessons ?? []).filter((l) => pathsIn(l.text, bare).some(named)) : [])
+  const relevant = new Set((lessons ?? []).filter((l) => spaced.some((p) => holds(slashed(l.text), p, true)) || l.text.split(/[\s"'`,;]+/).map(trimWord).some(named)))
   return [...(lessons ?? [])].sort((a, b) => relevant.has(b) - relevant.has(a) || (b.hits || 0) - (a.hits || 0) || (b.at || 0) - (a.at || 0))
 }
 

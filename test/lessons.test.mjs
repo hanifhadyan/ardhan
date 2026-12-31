@@ -12,7 +12,7 @@ import { Store, newRun } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { tasksOf } from '../src/team.js'
 import { implementerBrief, debuggerBrief, plannerBrief, lessonsBlock } from '../src/briefs.js'
-import { MAX_LESSONS, lessonsPath, normalizeLesson, loadLessons, addLessons, removeLesson, clearLessons, factsOf, rankLessons, pathsIn, SELF } from '../src/lessons.js'
+import { MAX_LESSONS, lessonsPath, normalizeLesson, loadLessons, addLessons, removeLesson, clearLessons, factsOf, rankLessons, SELF } from '../src/lessons.js'
 import { nextIssue } from '../src/self.js'
 import { main, statusText } from '../bin/ardhan.mjs'
 import { clearHostEnv, NO_HERMES } from './host-env.mjs'
@@ -195,15 +195,15 @@ test('store: at most 30 are kept, the least-hit and oldest are dropped first; a 
 })
 
 /** Which of the one-lesson texts are relevant to `paths`: a relevant one moves before the higher-hit filler. */
-const relevant = (paths, texts) => texts.filter((text) => rankLessons([{ text: 'filler', hits: 9 }, { text, hits: 1 }], paths)[0].text === text)
+const relevant = (paths, lessons, texts) => lessons.filter((text) => rankLessons([{ text: 'filler', hits: 9 }, { text, hits: 1 }], { paths, texts })[0].text === text)
 
 test('rankLessons: relevant lessons first, then most hits and newest; no paths keeps the old order and the input', () => {
   const list = [{ text: 'none, often', hits: 5, at: 1 }, { text: 'about src/a.js, old', hits: 1, at: 1 }, { text: 'about src/a.js, back', hits: 2, at: 1 }, { text: 'about src/a.js, new', hits: 1, at: 2 }, { text: 'none, new', hits: 1, at: 9 }]
   const before = list.map((l) => l.text)
-  assert.deepEqual(rankLessons(list, ['src/a.js']).map((l) => l.text), ['about src/a.js, back', 'about src/a.js, new', 'about src/a.js, old', 'none, often', 'none, new'])
-  for (const paths of [undefined, [], ['docs/x.md']]) assert.deepEqual(rankLessons(list, paths).map((l) => l.text), ['none, often', 'about src/a.js, back', 'none, new', 'about src/a.js, new', 'about src/a.js, old'])
+  assert.deepEqual(rankLessons(list, { paths: ['src/a.js'] }).map((l) => l.text), ['about src/a.js, back', 'about src/a.js, new', 'about src/a.js, old', 'none, often', 'none, new'])
+  for (const paths of [undefined, [], ['docs/x.md']]) assert.deepEqual(rankLessons(list, { paths }).map((l) => l.text), ['none, often', 'about src/a.js, back', 'none, new', 'about src/a.js, new', 'about src/a.js, old'])
   assert.deepEqual(list.map((l) => l.text), before)
-  assert.deepEqual(rankLessons(undefined, ['src/a.js']), [])
+  assert.deepEqual(rankLessons(undefined, { paths: ['src/a.js'] }), [])
 })
 
 test('rankLessons: a full path matches that path or a folder or glob holding it; a folder matches what is inside it', () => {
@@ -217,11 +217,12 @@ test('rankLessons: a full path matches that path or a folder or glob holding it;
   assert.deepEqual(relevant(['src/a.js'], ['Run the tests in src/*.js.']), []) // a lesson's text is never a pattern
 })
 
-test('rankLessons: a glob covers the folders it can hold a file in, and no other folder or file', () => {
+test('rankLessons: a glob covers the folders under its fixed part, and no other folder or file', () => {
   const texts = ['Keep src/auth/ isolated.', 'Keep src/auth isolated.', 'Keep src/a/b/ isolated.', 'Keep lib/auth/ isolated.', 'Fix src/auth/login.ts.']
   assert.deepEqual(relevant(['src/**/*.js'], texts), texts.slice(0, 3))
-  assert.deepEqual(relevant(['src/*/index.js'], texts), texts.slice(0, 2))
-  assert.deepEqual(relevant(['src/*.js', '*.js'], texts), [])
+  assert.deepEqual(relevant(['src/*/index.js'], texts), texts.slice(0, 3))
+  assert.deepEqual(relevant(['src/*.js'], texts), texts.slice(0, 3))
+  assert.deepEqual(relevant(['*.js'], texts), []) // no fixed folder: it stands for none
 })
 
 test('rankLessons: a file without an extension matches by its bare name, shared names and prose words do not', () => {
@@ -229,13 +230,15 @@ test('rankLessons: a file without an extension matches by its bare name, shared 
   assert.equal(relevant(['LICENSE'], ['Keep the year in the LICENSE.', 'Sign the license header.']).length, 2)
   assert.equal(relevant(['ci/Gemfile:3'], ['Pin rails in the Gemfile']).length, 1)
   assert.deepEqual(relevant(['docs/README', 'src/App'], ['Read the README.', 'The App starts slowly.']), [])
-  assert.deepEqual(relevant(['and/or', 'test/', 'src/auth'], ['Use it or lose it.', 'Add a test for auth.']), [])
+  assert.equal(relevant(['build/makefile', 'bin/tool'], ['Run the tool after the makefile.']).length, 1)
+  assert.deepEqual(relevant(['test/'], ['Add a test for auth.']), []) // a folder gives no file name
 })
 
 test('rankLessons: a quoted or backticked path with spaces is one path, a quoted command is not', () => {
   const texts = ['Keep `src/account settings/page.tsx` small.', 'Keep "src\\account settings\\page.tsx:4" small.', "Keep 'src/account settings/' small."]
   assert.deepEqual(relevant(['src/account settings/page.tsx'], texts), texts)
-  assert.deepEqual(relevant(['src/other settings/page.tsx', 'src/account/x.js', 'settings/page.tsx'], texts), [])
+  assert.deepEqual(relevant(['src/other settings/page.tsx'], texts), [])
+  assert.deepEqual(relevant(['docs/user guide.md'], ['Keep docs/user guide.md short.', 'Keep docs/user guide.mdx short.']), ['Keep docs/user guide.md short.'])
   const commands = ['Run `npm run test src/a.js` first.', 'Run `src/run.sh --all src/a.js` first.', "It's in 'src/b.js and src/a.js' too."]
   assert.deepEqual(relevant(['src/a.js'], commands), commands)
 })
@@ -245,10 +248,26 @@ test('rankLessons: a glob with many wildcards from a spec or goal does not stall
   assert.equal(relevant(['src/**/*.test.*'], ['Fix src/a/b.test.js.']).length, 1)
 })
 
-test('pathsIn: a huge run of `{` in check output is read in linear time', () => {
+test('rankLessons: a huge run of `{` in check output is searched in linear time', () => {
   const start = Date.now()
-  assert.deepEqual(pathsIn(`${'{'.repeat(200_000)} src/a.js`), ['src/a.js'])
-  assert.ok(Date.now() - start < 5000) // unbounded it took 16 s
+  assert.equal(relevant([], ['Fix src/a.js.'], [`${'{'.repeat(200_000)} src/a.js`]).length, 1)
+  assert.ok(Date.now() - start < 5000) // read as paths, unbounded, it took 16 s
+})
+
+test('rankLessons: a wildcard bomb in check output is no pattern', () => {
+  const start = Date.now()
+  assert.deepEqual(relevant(['src/x.js'], [`Keep src/${'a'.repeat(50)} small.`], [`src/${'*a'.repeat(25)}b`]), [])
+  assert.ok(Date.now() - start < 500)
+})
+
+test('rankLessons: a text names a path or file only as a whole, never as a piece of a longer one', () => {
+  const lessons = ['Fix lib/x.js.', 'Fix x.js.', 'Keep lib/sub/ small.']
+  for (const text of ['FAIL lib/x.js', './lib/x.js:12:3', '(lib\\X.js)', 'see lib/x.js.']) assert.deepEqual(relevant([], lessons, [text]), lessons.slice(0, 2), text)
+  for (const text of ['mylib/x.js', 'a/lib/x.js', '../lib/x.js', 'lib/x.json', 'lib/x.js.map', 'lib/x.js-old', 'lib/x.js/y']) assert.ok(!relevant([], lessons, [text]).includes('Fix lib/x.js.'), text)
+  assert.deepEqual(relevant([], lessons, ['pre-x.js x.js_ .x.js x.jsx']), [])
+  assert.deepEqual(relevant([], lessons, ['at lib/sub/deep.js']), ['Keep lib/sub/ small.'])
+  assert.deepEqual(relevant([], ['Say e.g. why.', 'Pin 1.2 here.'], ['e.g. 1.2']), [])
+  assert.deepEqual(relevant([], ['Run test/*.test.mjs first.'], ['node --test test/*.test.mjs']), [])
 })
 
 test('rankLessons: route folders with brackets or parentheses match literally', () => {
