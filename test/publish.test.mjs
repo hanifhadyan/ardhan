@@ -607,7 +607,7 @@ test('shipPreview: the body is the full body; its proof section is the mr-sectio
   const pre = await t.engine.shipPreview(t.id)
   assert.equal(pre.proof, PROOF_URL)
   assert.ok(pre.body.includes(PROOF_URL.trim()))
-  assert.deepEqual(pre.body.match(/^## .*$/gm), ['## Summary', '## What changed', '## Reviewer guide', '## Tests', '## Real test proof'])
+  assert.deepEqual(pre.body.match(/^## .*$/gm), ['## Summary', '## What changed', '## Reviewer guide', '## Tests', '## Security checks', '## Real test proof'])
   assert.equal(t.get().shipPreview.proof, PROOF_URL)
 })
 
