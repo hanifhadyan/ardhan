@@ -116,6 +116,8 @@ export function clearLessons(repo) {
 const SHARED_NAME = /^(index|page|layout|route|main|app|readme)\.[a-z0-9]+$/
 /** A word that names a file without a slash: an extension, or a file that has none. */
 const FILE_NAME = /\.[a-z0-9]+$|^(dockerfile|jenkinsfile)$/i
+/** tsc writes `file(line,col)`. A route group `(shop)` follows a slash, so it stays. */
+const LINE_COL = /(?<![\s/(])\(\d+(,\d+)?\)(?![\w/])/g
 
 /** `(x)` around the whole word, not `(a)/(b)`. */
 const wraps = (t, open, close) => t.startsWith(open) && t.endsWith(close) && [...t.slice(1, -1)].reduce((d, c) => (d < 0 ? d : d + (c === open) - (c === close)), 0) === 0
@@ -139,7 +141,7 @@ function trimPath(word) {
 /** The paths and file names written in prose (a lesson, a goal, a repair item), with `/` as the separator. Specs: ticket.js scopePaths. */
 // shortcut: a path with spaces is read as two words; quote handling when a repo has such folders.
 export function pathsIn(text) {
-  const words = String(text ?? '').replace(/\\/g, '/').match(/(?:[^\s"'`,;<>|={]|\{[^}\s]*\})+/g) ?? []
+  const words = String(text ?? '').replace(/\\/g, '/').replace(LINE_COL, '').match(/(?:[^\s"'`,;<>|={]|\{[^}\s]*\})+/g) ?? []
   // check output is untrusted and can hold huge words: none that long is a path, and trimPath is quadratic
   return words.filter((w) => w.length <= 300).map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t))
 }

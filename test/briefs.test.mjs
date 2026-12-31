@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { implementerBrief, reviewPrompt, plannerBrief, debuggerBrief, retroPrompt, imagesBlock, skillsBlock, lessonsBlock, fence, REVIEW_SCHEMA, testerPrompt, TESTER_SCHEMA } from '../src/briefs.js'
 import { commitRules } from '../src/style.js'
+import { checkItems } from '../src/runner.js'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -654,6 +655,17 @@ test('briefs: an item that names a file by its absolute path in the worktree cou
   const items = [{ file: 'D:\\Wt\\run\\lib\\i.js', text: 'at file:///D:/wt/run/lib/x.js:3:1' }]
   for (const brief of [implementerBrief({ worktree: 'D:\\wt\\run', round: 2, items, lessons }), debuggerBrief({ worktree: 'D:\\wt\\run', items, lessons })]) {
     assert.deepEqual(shown(brief).slice(0, 2), ['item lib/i.js', 'trace lib/x.js'])
+  }
+})
+
+/** The repair items of one failed check, built as the engine builds them. */
+const failed = (command, output) => checkItems([{ name: 'typecheck', status: 'FAIL', fp: 'x', command, output }]).items
+
+test('briefs: a tsc `file(line,col)` or `file(line)` item counts as that file, and a route group stays', () => {
+  const lessons = [...OFTEN, lesson('money lib/util/money.ts'), lesson('rate lib/rate.ts'), lesson('cart app/(shop)/cart.ts')]
+  const items = failed('tsc --noEmit', "lib/util/money.ts(12,3): error TS2322: no.\nlib/rate.ts(7): error TS1005: no.\napp/(shop)/cart.ts(1,1): error TS2304: no.")
+  for (const brief of [implementerBrief({ ...base, round: 2, items, lessons }), debuggerBrief({ worktree: '/w', items, lessons })]) {
+    assert.deepEqual(shown(brief).slice(0, 3), ['money lib/util/money.ts', 'rate lib/rate.ts', 'cart app/(shop)/cart.ts'])
   }
 })
 
