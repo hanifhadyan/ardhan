@@ -161,6 +161,65 @@ test('a process with no output for idleMs is stopped (stalled), its whole group 
   assert.deepEqual(lines, ['tick0', 'tick1', 'tick2', 'tick3'])
 })
 
+/** A real agent process: prints `lines`, then stays silent. With `quietMs` it prints `after` when that time is up and exits 0; else it never ends. */
+const speaking = (lines, quietMs, after = []) => [process.execPath, '-e', `const say = (ls) => ls.forEach((l) => console.log(l)); say(${JSON.stringify(lines.map((l) => (typeof l === 'string' ? l : JSON.stringify(l))))}); ${quietMs ? `setTimeout(() => { say(${JSON.stringify(after.map((l) => JSON.stringify(l)))}); process.exit(0) }, ${quietMs})` : 'setInterval(() => {}, 1000)'}`]
+
+const hermesUse = (id) => ({ type: 'tool_use', name: 'terminal', tool_call_id: id, input: { command: 'npm test' } })
+const hermesEnd = (id) => ({ type: 'tool_result', name: 'terminal', tool_call_id: id })
+const claudeUse = (id) => ({ type: 'assistant', message: { content: [{ type: 'tool_use', id, name: 'Bash', input: {} }] } })
+const claudeEnd = (id) => ({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: id }] } })
+const codexItem = (type, id, kind = 'command_execution') => ({ type, item: { id, type: kind } })
+
+test('AC1: a silent agent with an open tool call is not stalled and finishes (Hermes, Claude, Codex; one of two parallel calls ended)', async () => {
+  for (const [name, use, end] of [
+    ['hermes', [hermesUse('c1')], [hermesEnd('c1')]],
+    ['claude', [claudeUse('t1')], [claudeEnd('t1')]],
+    ['codex', [codexItem('item.started', 'i1')], [codexItem('item.completed', 'i1')]],
+    ['two calls, one ended', [hermesUse('a'), hermesUse('b'), hermesEnd('a')], [hermesEnd('b')]],
+  ]) {
+    const r = await streamRun(speaking(use, 3000, end), { idleMs: 1000, timeoutMs: 20_000 })
+    assert.equal(r.stalled, false, name)
+    assert.equal(r.code, 0, name)
+  }
+})
+
+test('AC1: once no tool call is open, a silent agent is stalled again (ended, repeated id, end without start, broken line, turn over)', async () => {
+  // the end line never gets a newline and grows past the line cap; the agent builds it itself, a command line cannot carry it
+  const endless = [process.execPath, '-e', `console.log(${JSON.stringify(JSON.stringify(hermesUse('c1')))}); process.stdout.write('{"type": "tool_result", "output": "' + 'x'.repeat(9 * 1024 * 1024)); setInterval(() => {}, 1000)`]
+  for (const [name, argv] of [
+    ['hermes ended', speaking([hermesUse('c1'), hermesEnd('c1')])],
+    ['claude ended', speaking([claudeUse('t1'), claudeEnd('t1')])],
+    ['codex ended', speaking([codexItem('item.started', 'i1'), codexItem('item.completed', 'i1')])],
+    ['repeated id', speaking([hermesUse('c1'), hermesUse('c1'), hermesEnd('c1')])],
+    ['end without start', speaking([hermesEnd('gone'), claudeEnd('gone'), codexItem('item.completed', 'gone')])],
+    ['call without id', speaking([{ type: 'tool_use', name: 'terminal' }])],
+    ['codex plan list', speaking([codexItem('item.started', 'p', 'todo_list')])],
+    ['cut-off end line', speaking([hermesUse('c1'), '{"type": "tool_result", "tool_call_id": "c'])],
+    ['end line behind other text', speaking([hermesUse('c1'), `warning ${JSON.stringify(hermesEnd('c1'))}`])],
+    ['end line over the line cap', endless],
+    ['hermes result', speaking([hermesUse('c1'), { type: 'result', exit_code: 0 }])],
+    ['codex turn over', speaking([codexItem('item.started', 'i1'), { type: 'turn.completed' }])],
+  ]) {
+    const r = await streamRun(argv, { idleMs: 1000, timeoutMs: 15_000 })
+    assert.equal(r.stalled, true, name)
+    assert.equal(r.timedOut, false, name)
+  }
+})
+
+test('AC1 E1: a tool call that never ends: the total time limit and a user stop still end the agent', async () => {
+  const r = await streamRun(speaking([hermesUse('c1')]), { idleMs: 700, timeoutMs: 4000 })
+  assert.equal(r.timedOut, true)
+  assert.equal(r.stalled, false)
+  assert.equal(r.code, 124)
+
+  const stop = new AbortController()
+  const done = streamRun(speaking([hermesUse('c1')]), { idleMs: 700, timeoutMs: 20_000, signal: stop.signal })
+  setTimeout(() => stop.abort(), 2500)
+  const s = await done
+  assert.equal(s.aborted, true)
+  assert.equal(s.stalled, false)
+})
+
 /** An agent that prints one line (its grandchild's pid), then goes silent while a grandchild runs `work`. */
 const agentWith = (work) => ['node', '-e', `const c = require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(work)}], { stdio: 'ignore' }); console.log(c.pid); setInterval(() => {}, 1000)`]
 const onLinux = { skip: process.platform !== 'linux' && 'reads /proc' }
