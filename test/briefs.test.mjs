@@ -657,6 +657,11 @@ test('briefs: an item that names a file by its absolute path in the worktree cou
   }
 })
 
+test('briefs: of more than 5 relevant lessons, most hits and then newest are shown', () => {
+  const lessons = [1, 2, 3, 4, 5, 6, 7].map((n) => lesson(`src/a.js ${n}`, n === 2 ? 3 : 1, n))
+  assert.deepEqual(shown(implementerBrief({ ...base, spec: SCOPE_SPEC, round: 1, lessons })), [2, 7, 6, 5, 4].map((n) => `src/a.js ${n}`))
+})
+
 test('plannerBrief: ordered by the paths the goal names and the scope of the previous spec', () => {
   const lessons = [...OFTEN, lesson('goal lib/g.js'), lesson('previous src/a.js'), lesson('neither lib/n.js')]
   assert.deepEqual(shown(plannerBrief({ goal: 'fix (lib/g.js).', repo: '/r', previous: SCOPE_SPEC, lessons })), first('goal lib/g.js', 'previous src/a.js'))
