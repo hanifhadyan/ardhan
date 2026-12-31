@@ -115,7 +115,7 @@ export async function laneCheckouts({ run, source, sha, lanes, worktree, install
       if (r.code !== 0) throw new Error(`git worktree add failed: ${firstLine(r)}`)
       trees.push(dir)
     }
-    // the installs take the time, so they run side by side; every one ends before a failed set is removed
+    // wait for every install, a failed one too: cleanup must not remove a checkout under an active installer
     const installed = await Promise.allSettled(trees.map((dir) => install(dir)))
     const failed = installed.find((s) => s.status === 'rejected')
     if (failed) throw failed.reason

@@ -351,7 +351,8 @@ A run whose spec has tasks is built by a team; a run without tasks works as befo
   to the task that owns its file. An unmet criterion belongs to a task through the findings that name it (`affects`) and the
   task whose `Done when` names it, which together must point at exactly one. Every path an item's text names must belong to
   that task too. Their commits are scope-checked, merged one at a time, and the integrated branch is checked and reviewed.
-  Anything shared or unsure (two or no owners for a criterion, or one inside a `Done when` range such as `AC1-AC3`),
+  Anything shared or unsure (two or no owners for a criterion, one inside a `Done when` range such as `AC1-AC3`, or a
+  `Done when` line that lists numbers such as `AC1/2` or is empty),
   `test:`, `check:`, `note:` and `agent:` items, the debugger and later rungs and the last round use one repairer. A criterion
   is read only as written on the `Done when:` line. A lane that cannot
   be merged keeps its commits (on `<task branch>-kept-r<round>`) and its findings go to one repairer; a lane whose agent

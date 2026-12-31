@@ -8,7 +8,10 @@ const FINDING = /^(review|cross|sec|ui|ux):/
 const PATHS = /[\w@.-]*[\w@-](?:\/[\w@.-]+)+|[\w@.-]*[\w@-]\.[A-Za-z]{1,5}/g
 /** Criteria written as a range: `AC1-AC3`, `AC1–3`, `AC1 to AC3`. */
 const RANGES = /\bACs?\s*(\d+)\s*(?:[–—-]|\.\.+|…|to\b|through\b|thru\b)\s*(?:ACs?\s*)?(\d+)/gi
-const inRange = (line, n) => [...line.replace(/[`*]/g, '').matchAll(RANGES)].some(([, from, to]) => +from <= n && n <= +to)
+/** More numbers behind one `AC`, which naming an id does not find: `AC1/2`, `AC1, 2`, `AC1 and 2`. */
+const NUMBERS = /\bACs?\s*\d+(?:\s*(?:[\/,&+]|and\b|or\b))+\s*\d/i
+const plain = (line) => line.replace(/[`*]/g, '')
+const inRange = (line, n) => [...plain(line).matchAll(RANGES)].some(([, from, to]) => +from <= n && n <= +to)
 
 /**
  * The items as two lanes `[{ id, title, files, done, items }]`, one repairer each, or null: one repairer takes them all.
@@ -22,9 +25,10 @@ const inRange = (line, n) => [...line.replace(/[`*]/g, '').matchAll(RANGES)].som
  */
 // shortcut: a `test:` or `check:` item names no file, so a round that holds one is repaired by one repairer;
 // split those too once the runner reports the files of each.
-// shortcut: a criterion is read only as written on the `Done when:` line (no sub-bullet, no `AC1/2`), and a range there
-// keeps one repairer for every criterion it covers; parse those, or split on a range, if a lane is ever given a criterion
-// that is another task's or too many rounds stay serial.
+// shortcut: a criterion is read only as written on the `Done when:` line. A range there keeps one repairer for every
+// criterion it covers; a number list (`AC1/2`) or a task with nothing on that line, for every criterion; a sub-bullet under
+// a filled line is not read. Parse those, or split on a range, if a lane is ever given a criterion that is another task's or
+// too many rounds stay serial.
 export function repairLanes(items, tasks, known = []) {
   const ownersOf = (path) => tasks.filter((t) => ownsPath(t.files, path))
   const meant = (name) => (name.includes('/') ? ownersOf(name) : tasks.filter((t) => ownsPath(t.files, name) || t.files.some((f) => f.endsWith(`/${name}`))))
@@ -62,7 +66,8 @@ export function repairLanes(items, tasks, known = []) {
   }
   for (const item of unmet) {
     const id = criterion(item.fp.slice(3))
-    if (!/^AC\d+$/.test(id) || tasks.some((t) => t.done.some((d) => inRange(d, +id.slice(2))))) return null
+    // a task whose line cannot be read in full may be a second owner
+    if (!/^AC\d+$/.test(id) || tasks.some((t) => !t.done.length || t.done.some((d) => inRange(d, +id.slice(2)) || NUMBERS.test(plain(d))))) return null
     const named = new RegExp(`\\b${id}\\b`, 'i')
     const own = new Set([...(claims.get(id) ?? []), ...tasks.filter((t) => t.done.some((d) => named.test(d)))])
     const [task] = own

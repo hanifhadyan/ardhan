@@ -298,7 +298,10 @@ function carryMinors(earlier, found, repaired, tree) {
 // ---------------------------------------------------------------- the tester's lane (the spec's `## Real test` cases)
 
 const UI_SURFACE = /\b(?:ui|browser|screen|page|mobile|android|emulator|ios|iphone|ipad|website|web ?app)\b/i
-/** A case on a surface that shows the change in a window; every surface the splitter gives its own tester is one. */
+/**
+ * A case on a surface that shows the change in a window: a UI word, or a plain web or Android surface (`platformOf`). Going
+ * to the web tester does not by itself make an HTTP, API or database case one.
+ */
 const windowed = (surface) => UI_SURFACE.test(surface) || platformOf(surface) !== null
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|specs?|e2e)\/|[._-](?:test|spec)\.[a-z0-9]+$|(?:^|\/)test_[^/]*$/i
 const IMAGE_MEDIA = /\.(?:png|jpe?g|gif|webp)$/i
