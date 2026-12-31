@@ -340,3 +340,42 @@ test('Real test after READY: one short video per UI case (one AC, at most 60 s) 
   assert.match(flat, /a GIF and an MP4 per case video/)
   assert.match(flat, /Film it with `filmCase` from [^\n]*it adds a visible pointer \(headless video has none\), wheel-scrolls to each target, moves the mouse there, clicks for real and holds about 1 second before and 2 seconds after each action[^\n]*act only through its `tap`, `scroll` and `reach`, never `el\.click\(\)`, `scrollIntoView` or a reload; run bulk checks \(every entry, every viewport\) in a context without a recording and film each distinct action once\./)
 })
+
+// ---------------------------------------------------------------- parallel work and retests: what the docs promise is what the code does
+const flatDoc = (p) => read(p).replace(/\s+/g, ' ')
+const bullet = (from) => reference.split(from)[1].split(/^(?:- |#)/m)[0].replace(/\s+/g, ' ')
+
+test('Reference time limits: an open tool call is no stall; the total limit still ends it', () => {
+  const row = reference.match(/^\| Time limits \|.*$/m)[0]
+  assert.match(row, /stopped after 10 min with no output while its stream shows no open tool call and nothing it started uses CPU/)
+  assert.match(row, /A tool that never ends is stopped by the 45 min limit/)
+})
+
+test('Reference tester: a finding ties a repair to criteria only with all items tied and no other code file changed', () => {
+  const tester = bullet(/^- <a id="tester"><\/a>/m)
+  assert.match(tester, /the criteria its finding names \(`affects`\)/)
+  assert.match(tester, /every code file the repair changed is one those findings name/)
+  assert.match(tester, /an unknown id/)
+  assert.match(tester, /a reviewer that leaves out an affected criterion can let a broken case keep an old pass/)
+})
+
+test('Reference and planner: one platform per flow', () => {
+  assert.match(flatDoc('docs/reference.md'), /The planner writes each `## Real test` flow for one platform .* a flow that needs both platforms stays one flow/)
+})
+
+test('Reference and plan, two testers: web also takes HTTP, API docs and database cases; installs run at once; the limits', () => {
+  for (const [name, text] of [['reference', bullet(/^- <a id="parallel-testers"><\/a>/m)], ['plan', flatDoc('docs/plans/parallel-speed.md')]]) {
+    assert.match(text, /web(, plain)? HTTP, API docs and database cases/, name)
+    assert.match(text, /install(s)? (their )?dependencies at the same time/, name)
+    assert.match(text, /more CPU, memory and tokens/, name)
+    assert.match(text, /is not seen/, name)
+  }
+})
+
+test('Reference and plan, two repairers: an unmet criterion splits only with one clear owner', () => {
+  for (const [name, text] of [['reference', bullet(/^- \*\*Two repairers\.\*\*/m)], ['plan', flatDoc('docs/plans/parallel-speed.md')]]) {
+    assert.match(text, /unmet criterion .*findings that name it .*`Done when`/, name)
+    assert.match(text, /`test:`, `check:`, `note:` and `agent:`/, name)
+    assert.doesNotMatch(text, /`ac:`, `test:` and `check:`/, name)
+  }
+})

@@ -7,16 +7,21 @@ runs serially. No new setting turns any of this on or off.
 
 ### 1. Real tests on two independent flows
 
-A web flow and an Android flow get a tester each, at the same time (never more than two). Each tester has its own detached
-checkout of the revision under test, port, data folder, database and evidence folder, and may write only its own evidence
-and data folders. A side that does not answer is asked once more in a new checkout on fresh resources; the other side keeps
-its proof. The answers merge into one manifest in spec order.
+Android flows and the rest get a tester each, at the same time (never more than two): one takes the web, plain HTTP, API
+docs and database cases, the other the Android cases. Viewport and theme words do not stop a split. The planner writes each
+flow for one platform, names the surface plainly and keeps a flow that needs both platforms as one flow. Each tester has its
+own detached checkout of the revision under test, port, data folder, database and evidence folder, and may write only its
+own evidence and data folders. The two checkouts install their dependencies at the same time; a failed or stopped install
+leaves neither behind, and one tester runs. A side that does not answer is asked once more in a new checkout on fresh
+resources; the other side keeps its proof. The answers merge into one manifest in spec order.
 
-One tester runs everything when: a case's surface is not plainly web or Android (a phone or a device name is not); a flow
-mixes the two; a case mentions shared or earlier state, another case or the other side; the worktree is not committed at the
-revision under test; it has submodules; or a clean checkout cannot be made.
+One tester runs everything when: the cases are all on one side; a flow or a case's surface mixes the two; a surface is not
+plainly one of them (a physical phone, a device name, bare "mobile", iOS, CLI); a case mentions shared or earlier state,
+another case or the other side (an Android case that mentions the web, HTTP, the API or the database counts); the worktree is not committed at the revision under test; it has submodules; or a clean
+checkout cannot be made.
 
-Limit: the tie between flows is found by words. A dependency the case text does not name is not seen.
+Limits: the tie between cases is found by words, so a dependency the case text does not name is not seen. Two testers use
+more CPU, memory and tokens at once.
 
 ### 2. The planner splits only independent work
 
@@ -27,13 +32,15 @@ task and puts a shared prerequisite first. Small or coupled goals stay one task.
 ### 3. Two repairers on separately owned findings
 
 Only in a team run's combined verification round, on the plain repair step, with `maxEngineers` above 1. Every open item
-must be a reviewer's finding whose file, and every path its text names, belong to one task; the owning tasks are at least
-two and none depends on another. Each of the two repairers takes one or more whole tasks and works in a task worktree,
-both from the same commit. Scope is checked at each lane's commit, and those commits are merged one at a time. The checks and
-the review then judge the integrated result.
+must belong to one task: a reviewer's finding by its file, an unmet criterion through the findings that name it and the
+task whose `Done when` names it, which together must point at exactly one. Every path an item's text names must belong to
+that task too; the owning tasks are at least two and none depends on another. Each of the two repairers takes one or more
+whole tasks and works in a task worktree, both from the same commit. Scope is checked at each lane's commit, and those
+commits are merged one at a time. The checks and the review then judge the integrated result.
 
-One repairer takes: `ac:`, `test:` and `check:` items (they name no file), shared or unsure ownership, the debugger or
-stronger-model rungs, the last round, and partial work of a stopped run. A lane that fails, changes nothing or a file it
+One repairer takes: `test:`, `check:`, `note:` and `agent:` items, shared or unsure ownership (a criterion with two or no
+owners, or inside a `Done when` range), the debugger or stronger-model rungs, the last round, and partial work of a stopped
+run. A lane that fails, changes nothing or a file it
 does not own, or conflicts keeps its commits (on `<task branch>-kept-r<round>`), and its findings go to one repairer. A
 stalled, timed-out or failed lane also counts as a failed attempt. A run worktree that changed meanwhile blocks the run
 (`repair_base_changed`), and so does work a lane cannot commit (`repair_unsaved`).
@@ -45,6 +52,11 @@ a clean review?
 
 Today the tester and the reviewers start together. A failed check, regression test or local security check already starts
 neither, and that revision is never counted as tested.
+
+After a repair, a passed case is also kept when every item worked on is tied to known criteria, none of them the case's,
+and, with a finding among them, the repair changed no code file but those the findings name. In every other case the
+changed-file rule alone decides. The tie is the reviewer's word: one that leaves out an affected criterion can let a broken
+case keep an old pass.
 
 ## The comparison
 
