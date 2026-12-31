@@ -516,7 +516,7 @@ async function withDeps(lane) {
     mkdirSync(join(o.cwd, 'node_modules'), { recursive: true })
     if (!o.cwd.includes('ardhan-tester-tree-')) return { code: 0, stdout: '', stderr: '' }
     installs.push({ cwd: o.cwd, argv })
-    return lane(o.cwd)
+    return lane(o.cwd, o)
   }
   return { ...t, installs }
 }
@@ -554,6 +554,51 @@ for (const [name, change] of [
     assert.deepEqual(await t.worktrees(), [])
   })
 }
+
+const OK = { code: 0, stdout: '', stderr: '' }
+
+test('the dependency installs of the two checkouts run at the same time', async () => {
+  const both = meet(2)
+  const t = await withDeps(async () => { await both(); return OK })
+  ready(await t.engine.execute(t.id, {}))
+  assert.equal(t.testers.length, 2)
+})
+
+test('one install fails while the other still runs: the other ends first, then both checkouts go and one tester runs', async () => {
+  const both = meet(2)
+  let intact
+  const t = await withDeps(async (dir) => {
+    await both()
+    if (basename(dir) === 'web') return { code: 1, stdout: '', stderr: 'npm error boom\n' }
+    await new Promise((r) => setTimeout(r, 500))
+    intact = existsSync(join(dir, 'app.js'))
+    return OK
+  })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  serial(t, out)
+  assert.equal(intact, true, 'a checkout was removed under a running install')
+  assert.ok(logged(out, /no separate checkouts \(dependency install failed: npm error boom\)/))
+  for (const i of t.installs) assert.equal(existsSync(i.cwd), false)
+  assert.deepEqual(await t.worktrees(), [])
+})
+
+test('a stop during the installs leaves no checkout and starts no tester in one', async () => {
+  const both = meet(2)
+  const t = await withDeps(async (dir, { signal }) => {
+    await both()
+    const gone = new Promise((r) => signal.addEventListener('abort', r, { once: true }))
+    if (basename(dir) === 'web') t.engine.cancel(t.id)
+    if (!signal.aborted) await gone
+    return { code: 130, stdout: '', stderr: 'aborted\n' }
+  })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'cancelled', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(t.installs.length, 2)
+  assert.equal(t.testers.length, 0)
+  for (const i of t.installs) assert.equal(existsSync(i.cwd), false)
+  assert.deepEqual(await t.worktrees(), [])
+})
 
 test('laneCheckouts: a stale revision or submodules make no checkout', async () => {
   const t = await setup()

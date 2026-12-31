@@ -110,11 +110,16 @@ export async function laneCheckouts({ run, source, sha, lanes, worktree, install
       const r = await worktree(['add', '--detach', dir, sha])
       if (r.code !== 0) throw new Error(`git worktree add failed: ${firstLine(r)}`)
       trees.push(dir)
-      await install(dir)
+    }
+    // the installs take the time, so they run side by side; every one ends before a failed set is removed
+    const installed = await Promise.allSettled(trees.map((dir) => install(dir)))
+    const failed = installed.find((s) => s.status === 'rejected')
+    if (failed) throw failed.reason
+    for (const [i, dir] of trees.entries()) {
       // a checkout hook or the install can change what is tested: the tester takes the tree as it finds it
       const now = await git(run, dir, ['status', '--porcelain'])
       if (now.code !== 0 || porcelainDirty(now.stdout) || (await head(run, dir)) !== sha) {
-        throw new Error(`preparing the ${lane} checkout changed it from the revision under test`)
+        throw new Error(`preparing the ${lanes[i]} checkout changed it from the revision under test`)
       }
     }
   } catch (e) {
