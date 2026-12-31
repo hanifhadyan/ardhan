@@ -471,6 +471,18 @@ test('a package with a local folder dependency is installed, never linked to the
     installed(repo, 'web')
     assert.equal(await linkFolderDeps(run, repo, await linkedWorktree(repo), 'web'), false, spec)
   }
+  // overrides nest, so a local folder may sit at any depth; nested version strings are no local folder
+  const local = { foo: { shared: 'file:../shared' } }
+  for (const [name, fields, linked] of [
+    ['overrides', { overrides: local }, false],
+    ['resolutions', { resolutions: local }, false],
+    ['pnpm.overrides', { pnpm: { overrides: local } }, false],
+    ['versions only', { overrides: { foo: { bar: '1.0.0' } } }, true],
+  ]) {
+    const repo = await makeRepo({ folders: ['web'], files: { 'web/package.json': JSON.stringify({ name: 'web', ...fields }), 'shared/package.json': PKG('shared') } })
+    installed(repo, 'web')
+    assert.equal(await linkFolderDeps(run, repo, await linkedWorktree(repo), 'web'), linked, name)
+  }
 })
 
 test('a link that cannot be removed: nothing is installed or removed through it', async (t) => {

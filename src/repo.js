@@ -287,10 +287,12 @@ export async function depFolders(run, dir, checks) {
 
 // a dependency on a folder of the repo: its link inside the main checkout's node_modules leads to the main checkout's code
 const LOCAL_DEP = /^(?:file|link|portal):|^\.{0,2}\//
+const strings = (v) => (typeof v === 'string' ? [v] : Object.values(v ?? {}).flatMap(strings))
 function hasLocalDep(dir) {
   try {
     const p = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
-    return [p.dependencies, p.devDependencies, p.optionalDependencies, p.peerDependencies, p.resolutions, p.overrides, p.pnpm?.overrides].some((d) => Object.values(d ?? {}).some((v) => LOCAL_DEP.test(v)))
+    const flat = [p.dependencies, p.devDependencies, p.optionalDependencies, p.peerDependencies].flatMap((d) => Object.values(d ?? {}))
+    return [...flat, ...strings([p.resolutions, p.overrides, p.pnpm?.overrides])].some((v) => LOCAL_DEP.test(v)) // overrides nest
   } catch { return true } // unreadable: install
 }
 
