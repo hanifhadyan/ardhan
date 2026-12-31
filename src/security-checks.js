@@ -377,18 +377,19 @@ async function lookupAll(names, lookup, note) {
 /**
  * SEC-DEP over the changed package.json files: a name new to the deps must exist on npm, be 30 days old and not sit one edit from
  * a popular name; deps that changed need the lockfile to change with them. `files`: see `securityHits`.
- * @returns {Promise<{hits: Hit[], notes: string[]}>}
+ * @returns {Promise<{hits: Hit[], notes: string[], read: {manifests: number, packages: number}}>} `read`: see `securityHits`.
  */
 export async function depRule({ run, cwd, base, added, lookup, files: only }) {
   const hits = []
   const notes = []
+  const read = { manifests: 0, packages: 0 }
   const note = (why) => { const n = `dependency check: not checked (${clean(why)})`; if (!notes.includes(n)) notes.push(n) }
   const known = base && (await git(run, cwd, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`])).code === 0
   // every changed path: `added` holds `+` lines only, so a manifest or lockfile edit that just deletes lines is not in it
   const changed = new Set(known ? (await gitText(run, cwd, 'diff', ['--name-only', '--no-renames', '-z', base])).split('\0').filter((f) => f && (!only || only.has(f))) : [])
   const files = [...new Set([...Object.keys(added), ...changed])].filter(isManifest)
-  if (!files.length) return { hits, notes }
-  if (!known) { note('no base commit to compare with'); return { hits, notes } }
+  if (!files.length) return { hits, notes, read }
+  if (!known) { note('no base commit to compare with'); return { hits, notes, read } }
   const own = await ownNames(run, cwd, Boolean(only))
   let there = (p) => existsSync(join(cwd, p))
   if (only) { // a lockfile on disk that git does not track was not written by the change
@@ -406,6 +407,7 @@ export async function depRule({ run, cwd, base, added, lookup, files: only }) {
     const at = await git(run, cwd, ['cat-file', '-e', `${base}:${file}`])
     const was = at.code === 0 ? parse((await git(run, cwd, ['show', `${base}:${file}`])).stdout) : {}
     if (!head || !was) { note(`${notePath(file)} is not readable JSON`); continue }
+    read.manifests++
     const lines = added[file] ?? []
     const first = lines[0]?.line ?? 1
     const lock = lockfileOf(file, changed, there)
@@ -427,6 +429,7 @@ export async function depRule({ run, cwd, base, added, lookup, files: only }) {
     }
   }
   const answers = await lookupAll([...new Set(asks.map((a) => a.real))], lookup, note)
+  read.packages = answers.size
   for (const { real, bad } of asks) {
     if (!answers.has(real)) continue
     const answer = answers.get(real)
@@ -434,7 +437,7 @@ export async function depRule({ run, cwd, base, added, lookup, files: only }) {
     else if (Number.isNaN(Date.parse(answer?.created))) note(`no creation date for ${real}`)
     else if (Date.now() - Date.parse(answer.created) < MIN_AGE_MS) bad(`dependency "${real}" is under 30 days old on npm`, 'pick an established package, or have a person vet this one')
   }
-  return { hits, notes }
+  return { hits, notes, read }
 }
 
 // ---------------------------------------------------------------- the push guard
@@ -487,13 +490,25 @@ export async function pushBlocker(run, cwd, exclude = [], repo) {
 
 // ---------------------------------------------------------------- the gate
 
+// The five rules in the order of the table. `reads`: the files a rule judges, for its count and for a file nobody could read.
+const CHECKS = [
+  { rule: 'SEC-SECRET', name: 'No secret in the code', reads: (f) => !TEST_FILE.test(f) && !AGENT_DIRS.test(f) },
+  { rule: 'SEC-CLIENT-SECRET', name: 'No secret in the client bundle', reads: readable },
+  { rule: 'SEC-RLS', name: 'No open database table', reads: (f) => /\.sql$/i.test(f) && readable(f) },
+  { rule: 'SEC-CI', name: 'Safe CI workflows', reads: (f) => CI_FILE.test(f) && !TEST_FILE.test(f) },
+  { rule: 'SEC-DEP', name: 'Safe dependencies', reads: isManifest },
+]
+const ruleReads = Object.fromEntries(CHECKS.map((c) => [c.rule, c.reads]))
+
 /**
- * Every rule on the lines added since `base`. → {hits, notes}: the hits, and notes for what could not be checked (a registry
- * that did not answer gives a note and no hit). A file the checks need and cannot read is an `unscanned` hit; a diff they cannot
- * read whole throws. `files`: the paths of the change (an MR's). Then nothing else in the worktree counts, so a file that was
- * written or rewritten there since (by the project's checks) neither hits nor passes for the change's lockfile.
+ * Every rule on the lines added since `base`. → {hits, notes, read}: the hits, notes for what could not be checked (a registry
+ * that did not answer gives a note and no hit), and what each rule read: files by rule id (SEC-DEP: package.json files), and
+ * `packages`, the new names npm answered for. A file the checks need and cannot read is an `unscanned` hit (`unread`: no rule saw
+ * any of it); a diff they cannot read whole throws. `files`: the paths of the change (an MR's). Then nothing else in the worktree
+ * counts, so a file that was written or rewritten there since (by the project's checks) neither hits nor passes for the change's
+ * lockfile.
  * @param {{run: Function, cwd: string, base?: string, added?: Record<string, Line[]>, files?: string[], lookup?: (name: string) => Promise<{created: string|number}|null>, seen?: Map<string, object|null>}} p
- * @returns {Promise<{hits: Hit[], notes: string[]}>}
+ * @returns {Promise<{hits: Hit[], notes: string[], read: Record<string, number>}>}
  */
 export async function securityHits({ run, cwd, base, added, files, lookup, seen }) {
   added ??= await addedLines(run, cwd, base)
@@ -505,14 +520,16 @@ export async function securityHits({ run, cwd, base, added, files, lookup, seen 
     for (const file of Object.keys(added)) if (!only.has(file)) missing.push(`security checks: not checked (${notePath(file)}: not in the MR's list of changed files)`)
     added = Object.fromEntries(Object.entries(added).filter(([file]) => only.has(file)))
   }
-  const hits = (added[UNREAD] ?? []).filter((u) => !TEST_FILE.test(u.file)).map((u) => unscanned('SEC-SECRET', u.file, u.why))
+  const hits = (added[UNREAD] ?? []).filter((u) => !TEST_FILE.test(u.file)).map((u) => ({ ...unscanned('SEC-SECRET', u.file, u.why), unread: true }))
+  const read = Object.fromEntries(CHECKS.map((c) => [c.rule, 0]))
   const sql = {}
   const full = {}
   const unjudged = new Set() // MR review: added lines alone would post a finding the rest of an unread file may answer
   for (const [file, lines] of Object.entries(added)) {
+    for (const c of CHECKS) if (c.reads(file)) read[c.rule]++
     hits.push(...secretRule(file, lines), ...clientSecretRule(file, lines))
-    const isSql = /\.sql$/i.test(file) && readable(file)
-    const isCi = CI_FILE.test(file) && !TEST_FILE.test(file)
+    const isSql = ruleReads['SEC-RLS'](file)
+    const isCi = ruleReads['SEC-CI'](file)
     if (!isSql && !isCi) continue
     const { text, why } = await readConfined(cwd, file)
     if (why && why !== 'gone') {
@@ -531,10 +548,77 @@ export async function securityHits({ run, cwd, base, added, files, lookup, seen 
     return { hits: [], notes: [`dependency check: not checked (${clean(e?.message ?? e)})`] }
   })
   hits.push(...dep.hits)
-  return { hits, notes: [...missing, ...dep.notes] }
+  read['SEC-DEP'] = dep.read?.manifests ?? 0
+  read.packages = dep.read?.packages ?? 0
+  return { hits, notes: [...missing, ...dep.notes], read }
 }
 
 export async function securityGate(p) {
-  const { hits, notes } = await securityHits(p)
-  return { items: hits.map(itemOf), notes }
+  const { hits, notes, read } = await securityHits(p)
+  return { items: hits.map(itemOf), notes, checks: securityRows(hits, notes, read) }
 }
+
+// ---------------------------------------------------------------- what ran, for the MR and the proof page
+
+const DEP_NOTE = /^dependency check: not checked \(([\s\S]*)\)$/
+
+/**
+ * One row per rule of a `securityHits` result: {rule, result: 'passed'|'found'|'none'|'not-checked', read, packages?, found?, why?}.
+ * It passes only when the rule read something and nothing was left unread. A row never holds the text of a hit.
+ */
+export function securityRows(hits, notes, read) {
+  return CHECKS.map(({ rule, reads }) => {
+    const found = hits.filter((h) => h.rule === rule && !h.unscanned).length
+    const why = [
+      ...hits.filter((h) => h.unscanned && (h.rule === rule || (h.unread && reads(h.file)))).map((h) => `${notePath(h.file)}: ${h.unscanned}`),
+      ...notes.flatMap((n) => { const dep = DEP_NOTE.exec(n); return !dep ? [n] : rule === 'SEC-DEP' ? [dep[1]] : [] }),
+    ].join('; ').slice(0, 300)
+    const count = read[rule] ?? 0
+    const result = found ? 'found' : why ? 'not-checked' : count ? 'passed' : 'none'
+    return { rule, result, read: count, ...(rule === 'SEC-DEP' && { packages: read.packages ?? 0 }), ...(found && { found }), ...(why && { why }) }
+  })
+}
+
+const RESULTS = { passed: 'passed', found: 'found something', none: 'nothing to check', 'not-checked': 'not checked' }
+const short = (sha) => String(sha).slice(0, 8)
+const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
+
+function checkProof(row, base, head) {
+  const span = `${base ? `since ${short(base)}, ` : ''}at ${short(head)}`
+  const dep = row.rule === 'SEC-DEP'
+  const read = dep ? `read ${count(row.read, 'package.json file')} and looked up ${count(row.packages, 'new package')} on npm` : `read the added lines of ${count(row.read, 'file')}`
+  if (row.result === 'found') return `${count(row.found, 'hit')}${row.why ? `, also not checked: ${row.why}` : ''}; ${read} ${span}`
+  if (row.result === 'not-checked') return `${row.why}; ${span}`
+  if (row.result === 'none') return `${dep ? 'no changed package.json' : 'no added line in a file it reads'} ${span}`
+  return `${read} ${span}`
+}
+
+function reviewerRow(reviewer, head) {
+  const row = (result, proof) => ({ check: 'Security reviewer', result, proof })
+  if (!head || reviewer?.head !== head) return row('not checked', reviewer?.head ? `last judged at ${short(reviewer.head)}, not at ${head ? short(head) : 'the shipped commit'}` : 'no record for this commit')
+  const { result, judged, open, minor } = reviewer
+  if (result === 'not-needed') return row('not needed', `the change touches no risky path or code, at ${short(head)}`)
+  if (result !== 'passed' && result !== 'found') return row('not checked', `needed, but no answer was recorded at ${short(head)}`)
+  const at = `judged ${short(judged)}${judged === head ? '' : `; still stands at ${short(head)}`}`
+  const minors = minor ? `; ${count(minor, 'minor finding')} open` : ''
+  return result === 'passed' ? row('passed', `${at}${minors}`) : row('open findings', `${count(open, 'open finding')}, ${at}${minors}`)
+}
+
+/**
+ * The table of the run record's `security` for the commit `head`: [{check, result, proof}], each on one line, or null when the run
+ * has no such record. A result read at another commit is not checked for this one; a missing row is never passed. A reviewer
+ * verdict that Ardhan's own rule keeps is recorded for the newer commit by the engine (`head`, with `judged` the commit it read).
+ */
+export function securityTable(security, head) {
+  if (!Array.isArray(security?.checks)) return null
+  const current = Boolean(head) && security.head === head
+  const rows = CHECKS.map(({ rule, name }) => {
+    const check = `${name} (${rule})`
+    const row = security.checks.find((r) => r?.rule === rule)
+    if (!current) return { check, result: 'not checked', proof: security.head ? `last read at ${short(security.head)}, not at ${head ? short(head) : 'the shipped commit'}` : 'no record for this commit' }
+    if (!row || !Object.hasOwn(RESULTS, row.result)) return { check, result: 'not checked', proof: 'no record for this commit' }
+    return { check, result: RESULTS[row.result], proof: checkProof(row, security.base, head) }
+  })
+  return [...rows, reviewerRow(security.reviewer, head)].map((r) => ({ ...r, proof: r.proof.replace(/[\s\p{Cc}]+/gu, ' ') }))
+}
+
