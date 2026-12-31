@@ -12,7 +12,7 @@ import { runChecks, checkItems, isConfigError } from './runner.js'
 import { removeTree } from './temp.js'
 import { testGroups, laneCheckouts, platformOf, porcelainDirty } from './parallel-test.js'
 import { changes, head, fingerprint, depsStamp, depFolders, linkFolderDeps, linkStands, unlinkLink, unlinkDepLinks, ownFolder, depState, linkLeft, installBlocker, LOCKS, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes, treeStatus } from './repo.js'
-import { securityGate, securityHits, pushBlocker } from './security-checks.js'
+import { securityGate, securityHits, securityTable, pushBlocker } from './security-checks.js'
 import { runAgent, isQuotaError } from './agents.js'
 import { READ_ONLY_ROLES, isUsageLimit } from './cli-agents.js'
 import { baseFailuresAt, regressionGate } from './loop.js'
@@ -30,7 +30,7 @@ import { forgeOf, repoForge, createDraft, updateBody, readBody, bodyHash, splice
 import { moveTicket, commentTicket, assignTicket, readTicket, parseRef } from './tracker.js'
 import { MR_REVIEW_SCHEMA, mrReviewPrompt, renderReview, ciRow, compareChecks, mergeCross, mergeFixed, mergeable, reconcilePrior, carryOutOfScope, countsOf, headline, saveReview, loadReview } from './review.js'
 import { resolvePrompt, leftoverMarkers } from './resolve.js'
-import { proofDir, proofReport, checkManifest, redact, IMAGES, RECORDINGS, stepAtOk } from './proof-report.js'
+import { proofDir, proofReport, writeSecurity, checkManifest, redact, IMAGES, RECORDINGS, stepAtOk } from './proof-report.js'
 import { takeLock, releaseLock } from './lock.js'
 import { auditPrompt, readReports, parseReport, auditHeadline, AUDIT_RESTART } from './audit.js'
 import { inside } from './orca.js'
@@ -2508,6 +2508,8 @@ export class Engine {
         for (const n of sec.notes) this.log({ id: runId }, n)
         if (sec.items.length) this.log({ id: runId }, `security checks: ${sec.items.map((i) => i.fp).join(', ')}`)
         items = sec.items.map((i) => ({ ...i, local: true })) // `local`: a fixed check's `sec:` item, not the security reviewer's
+        // the run's record of what ran, for the MR and the proof page: the whole branch only, never a task. The reviewer's line keeps its own commit
+        if (!task) this.d.store.update(runId, (x) => { x.security = { ...x.security, head: sha, base: diffBase, checks: sec.checks } })
       }
       if (!items.length) {
         stage('review')
@@ -2591,13 +2593,19 @@ export class Engine {
         // keeps its findings (their MINORs still reach the MR).
         const uiPaths = [...Object.keys(now), ...srcs].filter(isUiPath)
         const specs = []
+        // the security reviewer's line in the run's record, for this commit (a team task has no security reviewer, so no line)
+        const secured = (line) => this.d.store.update(runId, (x) => { if (x.security) x.security.reviewer = { head: sha, ...line } })
+        const minorsOf = (findings) => (findings ?? []).filter((f) => f.severity === 'MINOR').length
         for (const sp of task ? [] : [
           { kind: 'security', source: 'sec', role: 'security-reviewer', label: 'Security review', name: 'security reviewer', gated: skillRisky, touched: (s) => Boolean(s.repair.risky.length), skills: () => this.skillsFor(run, 'security-reviewer', { tree: wt.path }) },
           { kind: 'ui', source: 'ui', role: 'ui-reviewer', label: 'UI review', name: 'UI reviewer', gated: uiPaths.length > 0, touched: (s) => s.paths.some(isUiPath), skills: (paths) => this.skillsFor(run, 'ui-reviewer', { paths: paths.length ? paths : uiPaths, images: brief.images.length > 0, tree: wt.path }) },
           { kind: 'ux', source: 'ux', role: 'ux-reviewer', label: 'UX review', name: 'UX reviewer', gated: uiPaths.length > 0, touched: (s) => s.paths.some(isUiPath), skills: () => this.skillsFor(run, 'ux-reviewer', { tree: wt.path }) },
         ]) {
           const prev = last.specialists?.[sp.kind]
-          if (!prev && !sp.gated) continue
+          if (!prev && !sp.gated) {
+            if (sp.kind === 'security') secured({ result: 'not-needed' })
+            continue
+          }
           const { s, mode: byCommits } = await modeOf(prev?.head)
           // run or skip first, from its open items and what it has not reviewed; only a specialist that runs gets a mode (an unrelated
           // tracked edit, which makes the mode full, must not wake a passed specialist)
@@ -2605,8 +2613,10 @@ export class Engine {
           if (repaired && !prev.open?.length && !sp.touched(repaired)) {
             this.log({ id: runId }, `${sp.kind}: passed at ${prev.head.slice(0, 10)}, unchanged`)
             specFindings.push(...(prev.findings ?? []))
+            if (sp.kind === 'security') secured({ result: 'passed', judged: prev.head, minor: minorsOf(prev.findings) })
             continue
           }
+          if (sp.kind === 'security') secured({ result: 'not-checked' }) // until it answers
           // the repair diff starts at the commit, not at what it read: it can leave out a restored line, of a file it lists too
           const area = (p) => sp.touched({ paths: [p], repair: levelOf({ [p]: 0 }, { riskyPaths: cfg.riskyPaths || undefined, added: repaired.added }) })
           const hidden = repaired?.reread.find((p) => !s.paths.includes(p) || area(p))
@@ -2842,6 +2852,7 @@ export class Engine {
           // testers in their own checkouts outlive the reviewers' guard on this tree: a commit can land here before they end
           if ((await head(this.d.run, wt.path)) !== sha) return { moved: true }
           const header = { id: runId, mrUrl: this.d.store.get(runId)?.mr?.url, head: sha, date: new Date().toISOString().slice(0, 10) }
+          header.security = securityTable(this.d.store.get(runId).security, sha) // the security reviewer may not have answered yet: see securityOnProof
           // The report is the proof READY points at: it is written for this head or the run does not go on. The canonical manifest is replaced
           // last, after the manifest passed the check and both report files are written; a held lock is waited for, never skipped.
           let lock
@@ -2917,11 +2928,14 @@ export class Engine {
         }
         // a specialist's criteria never reach markCriteria or make an `ac:` item: the spec is context for it
         for (const sp of specs) {
-          items.push(...findingsToItems({ ...sp.res.structured, criteria: [] }, sp.source))
+          const blocking = findingsToItems({ ...sp.res.structured, criteria: [] }, sp.source)
+          items.push(...blocking)
           const fresh = (sp.res.structured.findings ?? []).map((f) => ({ severity: f.severity, title: f.title, file: f.file, text: findingText(f), affects: f.affects }))
           sp.findings = [...fresh, ...carryMinors(sp.earlier, fresh, sp.repaired, wt.path)]
           specFindings.push(...sp.findings)
+          if (sp.kind === 'security') secured({ result: blocking.length ? 'found' : 'passed', judged: sha, open: blocking.length, minor: minorsOf(sp.findings) })
         }
+        if (proof) await this.securityOnProof(runId, proof, sha)
         // the next round's follow-up review starts from here: this commit, what this review left open, and what it found met
         const reports = [review.structured, cross?.ok && cross.structured].filter(Boolean)
         const unmet = new Set([...reports.flatMap((r) => (r.criteria ?? []).filter((c) => !c.met).map((c) => c.id)), ...(lane?.fails ?? []).map((f) => f.id)]) // a failed real-test case is not a met criterion
@@ -3014,6 +3028,20 @@ export class Engine {
     res = await checks()
     live()
     return res
+  }
+
+  /**
+   * The tester writes the proof page before the security reviewer has answered: its table is put there again as the record has
+   * it now. A failure leaves the earlier table, which says not checked where the answer was still out.
+   */
+  async securityOnProof(runId, dir, head) {
+    let lock
+    try {
+      lock = await takeProofLock(`${runId}.proof`)
+      writeSecurity(dir, securityTable(this.d.store.get(runId).security, head))
+    } catch (e) {
+      this.log({ id: runId }, `the proof page keeps its earlier security table: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`)
+    } finally { if (lock) releaseLock(lock) }
   }
 
   /** One rung of the ladder: a debugger note before the 2nd attempt, the strongest model for the 3rd. */

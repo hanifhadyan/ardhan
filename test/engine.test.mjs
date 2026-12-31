@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join, basename, dirname } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
 import { Engine, rungFor, wantsCrossCheck, wantsFailurePass, reviewMode, sha256, freshAttempts } from '../src/engine.js'
-import { EDGE_CASES_QUESTION, Store, newRun, summary } from '../src/store.js'
+import { EDGE_CASES_QUESTION, Store, newRun, summary, parseCriteria, realTestCases } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { fence } from '../src/briefs.js'
 import { agentActivityWriter } from '../src/host.js'
@@ -15,6 +15,10 @@ import { loadReview } from '../src/review.js'
 import { homeProjectFile } from '../src/checks.js'
 import { board } from '../src/board.js'
 import { statusView } from '../src/status.js'
+import { securityTable } from '../src/security-checks.js'
+import { mrBody } from '../src/forge.js'
+import { proofDir } from '../src/proof-report.js'
+import { tasksOf } from '../src/team.js'
 
 const run = nodeRunner()
 const catalog = { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], codex: ['gpt-6.1-sol'] }
@@ -1424,6 +1428,143 @@ test('security gate: a resumed run keeps its hits when the registry does not ans
   })
   assert.equal(calls[0].role, 'repairer', JSON.stringify(out.notes))
   assert.match(calls[0].prompt, /SEC-DEP/)
+})
+
+// --- what ran: the run record's `security` and its table in the MR description and on the proof page ---
+
+const PROOF_SPEC = '# Pay\n## Goal\npay\n## Acceptance criteria\n- [ ] AC1: paid\n## Real test\n- AC1 · CLI · input: node app.js · expected: prints 3\n'
+
+/**
+ * A real-git run for the security table. The implementer writes `files`, the repairer `fixed`, the code reviewer and the security
+ * reviewer answer `review(n)` / `security(n)`; `npm` answers a registry lookup; `spec` with a Real test case adds a tester.
+ */
+async function tableRun({ files, fixed, review = () => clear, security = () => clear, npm, spec } = {}) {
+  const repo = await makeRepo()
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  const store = new Store()
+  const write = (req, fs) => { for (const [f, text] of Object.entries(fs)) { mkdirSync(join(req.cwd, f, '..'), { recursive: true }); writeFileSync(join(req.cwd, f), text) } }
+  const subagents = fakeSubagents(async (role, req, n) => {
+    if (role === 'implementer') write(req, files)
+    if (role === 'repairer' && fixed) write(req, fixed)
+    if (role === 'reviewer') return review(n)
+    if (role === 'security-reviewer') return security(n)
+    if (role === 'tester') {
+      const evidence = /Evidence folder: (\S+)/.exec(req.prompt[0].text)[1]
+      const [c] = realTestCases(spec)
+      writeFileSync(join(evidence, 'manifest.json'), JSON.stringify({ flows: [{ name: c.flow, cases: [{ criterion: c.key, surface: c.surface, input: c.input, expected: c.expected, actual: c.expected, status: 'pass' }] }] }))
+      return { structured: { summary: 'ran', manifest: join(evidence, 'manifest.json') } }
+    }
+    return { text: 'done' }
+  })
+  const answered = { code: 0, stdout: JSON.stringify({ 'time.created': '2020-01-02T00:00:00.000Z' }), stderr: '', ms: 0, timedOut: false }
+  const runner = (argv, opts) => (!argv.includes('npm') ? run(argv, opts) : argv.includes('view') ? (npm?.() ?? answered) : { ...answered, stdout: '' })
+  const engine = new Engine({ run: runner, store, subagents, roles: () => resolveRoles(catalog) })
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'pay' }), ...(spec && { spec: { title: 'Pay', text: spec, sha256: sha256(spec) }, criteria: parseCriteria(spec) }) })
+  const out = await engine.execute(r.id, {})
+  return { out, subagents, roles: subagents.calls.map((c) => c.role) }
+}
+const tableOf = (out) => securityTable(out.security, out.ready?.head ?? out.verified?.head)
+const resultsOf = (out) => tableOf(out).map((r) => r.result)
+const met = { structured: { ready: true, summary: 'ok', findings: [], criteria: [{ id: 'AC1', met: true, evidence: 'app.js:1', not_run: false }] } }
+const blocker = (file) => ({ structured: { ready: false, summary: 'no', findings: [{ severity: 'MAJOR', title: 'a hole', file, line: 1, detail: 'HOLE-DETAIL' }] } })
+
+test('security table of a run: source, SQL with row level security and a new package pass with their counts, CI has nothing to check', async () => {
+  const { out } = await tableRun({ files: {
+    'src/pay.js': 'export const k = process.env.PAY_KEY\n',
+    'db/migrations/1.sql': 'create table public.pay (id int);\nalter table public.pay enable row level security;\n',
+    'package.json': '{"name":"x","version":"1.0.0","dependencies":{"old-pkg":"1.0.0"}}\n',
+  } })
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(out.security.head, out.ready.head)
+  assert.deepEqual(out.security.checks.map((c) => [c.result, c.read]), [['passed', 3], ['passed', 3], ['passed', 1], ['none', 0], ['passed', 1]])
+  assert.equal(out.security.checks[4].packages, 1)
+  assert.deepEqual(resultsOf(out), ['passed', 'passed', 'passed', 'nothing to check', 'passed', 'passed']) // db/migrations is a risky path
+  assert.ok(tableOf(out)[5].proof.startsWith(`judged ${out.ready.head.slice(0, 8)}`))
+  assert.match(mrBody(out, { final: true }), /## Security checks\n\n\| Check \| Result \| Proof \|/)
+})
+
+test('security table of a run: a registry that does not answer leaves dependencies not checked, never passed', async () => {
+  const { out } = await tableRun({
+    files: { 'package.json': '{"name":"x","version":"1.0.0","dependencies":{"old-pkg":"1.0.0"}}\n' },
+    npm: () => ({ code: 1, stdout: '', stderr: 'npm error code ECONNREFUSED', ms: 0, timedOut: false }),
+  })
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  const dep = tableOf(out)[4]
+  assert.equal(dep.result, 'not checked')
+  assert.match(dep.proof, /ECONNREFUSED/)
+})
+
+test('security table of a run: a text-only change needs no security reviewer and says why', async () => {
+  const { out, roles } = await tableRun({ files: { 'notes.txt': 'hello\n' } })
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.ok(!roles.includes('security-reviewer'))
+  assert.deepEqual(resultsOf(out), ['passed', 'nothing to check', 'nothing to check', 'nothing to check', 'nothing to check', 'not needed'])
+  assert.match(tableOf(out)[5].proof, /no risky path or code/)
+})
+
+test('security table of a run: a fake key removed by the repair passes at the last commit and is in no record or MR text', async () => {
+  const { out } = await tableRun({ files: { 'src/pay.js': `export const k = '${SECRET}'\n` }, fixed: { 'src/pay.js': 'export const k = process.env.PAY_KEY\n' } })
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual([out.security.head, out.security.checks[0].result], [out.ready.head, 'passed'])
+  assert.ok(!JSON.stringify(out.security).includes(SECRET) && !mrBody(out, { final: true }).includes(SECRET))
+})
+
+test('security table of a run that stops on a fixed check: found something, and the reviewer is not checked', async () => {
+  const { out } = await tableRun({ files: { 'src/pay.js': `export const k = '${SECRET}'\n` } })
+  assert.equal(out.stage, 'blocked')
+  const table = securityTable(out.security, out.security.head)
+  assert.deepEqual([table[0].result, table[5].result], ['found something', 'not checked'])
+})
+
+test('security table of a run: a security reviewer that does not answer is not checked', async () => {
+  const { out } = await tableRun({ files: { 'auth/login.js': 'export const ok = 1\n' }, security: () => ({ text: 'no result' }) })
+  assert.equal(out.stage, 'blocked')
+  const line = securityTable(out.security, out.security.head)[5]
+  assert.deepEqual([line.result, line.proof.startsWith('needed, but no answer')], ['not checked', true])
+})
+
+test('security table of a run: open security findings are open findings without their text', async () => {
+  const { out } = await tableRun({ files: { 'auth/login.js': 'export const ok = 1\n' }, security: () => blocker('auth/login.js') })
+  assert.equal(out.stage, 'blocked', JSON.stringify(out.notes)) // the repairer changes nothing
+  const line = securityTable(out.security, out.security.head)[5]
+  assert.equal(line.result, 'open findings')
+  assert.ok(line.proof.startsWith('1 open finding, judged ') && !JSON.stringify(out.security).includes('HOLE'), line.proof)
+})
+
+test('security table of a run: a passed security verdict the repair left alone still stands, with the commit it judged', async () => {
+  const { out, roles } = await tableRun({ files: { 'auth/login.js': 'export const ok = 1\n' }, fixed: { 'app.js': 'export const a = 3\n' }, review: (n) => (n === 1 ? blocker('app.js') : clear) })
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(roles.filter((r) => r === 'security-reviewer').length, 1)
+  const { head, judged, result } = out.security.reviewer
+  assert.deepEqual([head, result, judged === head], [out.ready.head, 'passed', false])
+  assert.ok(tableOf(out)[5].proof.includes(`still stands at ${head.slice(0, 8)}`))
+})
+
+test('security table of a run with a tester: the proof page shows the reviewer\'s result, the same rows as the run record', async () => {
+  const { out } = await tableRun({ files: { 'auth/login.js': 'export const ok = 1\n' }, spec: PROOF_SPEC, review: () => met })
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  const page = readFileSync(join(proofDir(out.id), 'index.html'), 'utf8')
+  const results = [...page.matchAll(/<tr><th scope="row">[^<]*<\/th><td>([^<]*)<\/td>/g)].map((m) => m[1])
+  assert.deepEqual(results, resultsOf(out))
+  assert.equal(results[5], 'passed')
+})
+
+test('security table of a team run: one record for the whole branch, from the run\'s own check', async () => {
+  const repo = await makeRepo()
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  const store = new Store()
+  const text = '# Team plan\n## Goal\nBuild.\n## Acceptance criteria\n- [ ] AC1: built\n## Tasks\n### T1: One\n- Files: src/a.js\n- Done when: it exists\n### T2: Two\n- Files: src/b.js\n- Done when: it exists\n'
+  const subagents = fakeSubagents(async (role, req) => {
+    const task = /Your task: (T\d+)/.exec(req.prompt[0].text)?.[1]
+    if (role === 'implementer') { mkdirSync(join(req.cwd, 'src'), { recursive: true }); writeFileSync(join(req.cwd, 'src', task === 'T1' ? 'a.js' : 'b.js'), 'export const x = 1\n') }
+    return role === 'reviewer' ? met : { text: 'done' }
+  })
+  const engine = new Engine({ run, store, subagents, roles: () => resolveRoles(catalog) })
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'build' }), stage: 'approve', spec: { title: 'Team plan', text, sha256: 'x' }, criteria: parseCriteria(text), tasks: tasksOf(text) })
+  const out = await engine.execute(r.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual([out.security.head, out.security.checks[0].read], [out.ready.head, 2])
+  assert.ok(out.tasks.every((t) => !t.security))
 })
 
 test('install scripts off: a failing check whose output shows a skipped script names ~/.ardhan/projects/<repo>.json and installScripts in the item', async () => {
