@@ -163,7 +163,7 @@ function setRepoPref(repo, patch) {
 
 // Version of the check verdicts a run record stores (`baseFailures`, `regression`): older ones may come from installs that ran
 // scripts, so they are checked again once. Bump it when what a verdict means changes.
-const VERDICTS = 2
+const VERDICTS = 3
 
 /**
  * What to say about a failed check while install scripts are off: its whole output shows a skipped script, else the hint its

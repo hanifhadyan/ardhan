@@ -11,7 +11,7 @@ import { Engine, sha256 } from '../src/engine.js'
 import { Store, newRun, parseCriteria } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { depFolders, linkFolderDeps, unlinkDepLinks } from '../src/repo.js'
-import { baseFailuresAt } from '../src/loop.js'
+import { baseFailuresAt, regressionGate } from '../src/loop.js'
 
 const run = nodeRunner()
 const catalog = { claude: ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-2'], codex: ['gpt-6.1-sol'] }
@@ -609,6 +609,50 @@ test('AC7: a failed install is not repeated by task preparation then sync, nor a
   const out = await run2.engine.execute(run2.id, {})
   assert.equal(out.stage, 'blocked')
   assert.equal(r.installsIn(join(out.worktree.path, 'web')), 1)
+})
+
+test('AC5: a resumed run does not reuse a base verdict made before package folders had dependencies', async () => {
+  const repo = await makeRepo()
+  installed(repo, 'web'); installed(repo, 'api')
+  const t = setup(repo, {
+    runner: recordingRunner().rec,
+    script: async (role, req) => {
+      if (role === 'implementer') writeFileSync(join(req.cwd, 'app.js'), 'broken\n')
+      if (role === 'repairer') writeFileSync(join(req.cwd, 'app.js'), 'export const a = 3\n')
+      return role === 'reviewer' || role === 'security-reviewer' ? clear : {}
+    },
+  })
+  t.store.update(t.id, (x) => { x.baseFailures = { web: { fp: 'old', names: ['TestChange'] } }; x.baseFailuresV = 2 })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked))
+  assert.equal(t.subagents.of('repairer').length, 1)
+  assert.deepEqual(out.baseFailures, {})
+})
+
+test('AC5: the regression gate runs the base with the package folders, linked or installed, and drops older cached results', async () => {
+  for (const main of [['web'], []]) {
+    const repo = await makeRepo({ folders: ['web'], checks: { web: 'node check.mjs web' } })
+    for (const f of main) installed(repo, f)
+    process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+    const base = (await git(run, repo, ['rev-parse', 'HEAD'])).stdout.trim()
+    put(repo, 'app.js', 'export const a = 2\n')
+    put(repo, 'test/reg.mjs', "import assert from 'node:assert/strict'\nimport {readFileSync} from 'node:fs'\nreadFileSync('web/node_modules/.ok')\nassert.match(readFileSync('app.js', 'utf8'), /a = 2/)\n")
+    put(repo, 'test/deps.mjs', "import {readFileSync} from 'node:fs'\nreadFileSync('web/node_modules/.ok')\n")
+    await git(run, repo, ['add', '-A']); await git(run, repo, ['commit', '-q', '-m', 'fix'])
+    const head = await linkedWorktree(repo)
+    put(head, 'web/node_modules/.ok')
+    const cacheDir = mkdtempSync(join(tmpdir(), 'ardhan-cache-'))
+    const opts = { worktree: head, baseCommit: base, files: ['test/reg.mjs'], command: 'node test/reg.mjs', cacheDir }
+    // a result of the version before: the base "passed"
+    const blob = (await git(run, head, ['rev-parse', 'HEAD:test/reg.mjs'])).stdout.trim()
+    writeFileSync(join(cacheDir, `${sha256(`rg4\0${repo}\0${base}\0node test/reg.mjs\0test/reg.mjs\0${blob}`).slice(0, 24)}.json`), JSON.stringify({ code: 0, output: '' }))
+    const out = await regressionGate(recordingRunner().rec, repo, opts)
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.headCode, 0)
+    // only the dependencies are asked for: it passes on base, so they were there
+    const deps = await regressionGate(recordingRunner().rec, repo, { ...opts, files: ['test/deps.mjs'], command: 'node test/deps.mjs' })
+    assert.equal(deps.baseCode, 0, JSON.stringify(deps))
+  }
 })
 
 test('E3: a committed link to a package folder that a check names is logged once', { skip: !canLinkDirs() && 'no directory symlinks' }, async () => {

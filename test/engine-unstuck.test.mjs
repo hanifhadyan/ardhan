@@ -476,7 +476,7 @@ test('a no-op repair round on a check that also fails on the base commit stops w
 })
 
 test('base_failure also stops when the stored baseline is empty: the base is checked in the no-op round', async () => {
-  const { out, subagents } = await baseFailureRun({ baseFailures: {}, baseFailuresV: 2 })
+  const { out, subagents } = await baseFailureRun({ baseFailures: {}, baseFailuresV: 3 })
   assert.equal(out.blocked.reason, 'base_failure', JSON.stringify(out.blocked))
   assert.equal(out.history.filter((h) => h.noop).length, 1)
   assert.ok(!subagents.calls.some((c) => c.role === 'debugger'))
@@ -961,7 +961,7 @@ async function jestRun(passAlone, command = 'node jest.mjs') {
   let baseTestRuns = 0
   const baseTests = engine.baseTests.bind(engine)
   engine.baseTests = (...a) => { baseTestRuns++; return baseTests(...a) }
-  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'a=2' }), baseFailures: { unit: { fp: 'base-fp', names: [JEST_BASE] } }, baseFailuresV: 2 })
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'a=2' }), baseFailures: { unit: { fp: 'base-fp', names: [JEST_BASE] } }, baseFailuresV: 3 })
   const out = await engine.execute(r.id, {})
   return { out, subagents, baseTestRuns: () => baseTestRuns, roles: subagents.calls.map((c) => c.role) }
 }
@@ -1049,7 +1049,7 @@ test('check_config: a 600-char command is cut in the phone message, the fix and 
 })
 
 test('check_config: a check named like an Object.prototype key (constructor) is compared with the base as any other', async () => {
-  const t = await configRun({ constructor: 'node suite.mjs' }, { saved: { baseFailures: { constructor: { fp: 'x', names: ['TestOld'] } }, baseFailuresV: 2 } })
+  const t = await configRun({ constructor: 'node suite.mjs' }, { saved: { baseFailures: { constructor: { fp: 'x', names: ['TestOld'] } }, baseFailuresV: 3 } })
   assert.equal(t.out.stage, 'ready', JSON.stringify(t.out.blocked))
   assert.deepEqual(t.subagents.calls.map((c) => c.role), ['implementer', 'reviewer'])
 })
@@ -1076,7 +1076,7 @@ async function scriptRun({ base, head }) {
   const calls = []
   const spy = (argv, opts) => { if (argv[0] === 'npm') calls.push({ argv, cwd: opts?.cwd }); return run(argv, opts) }
   const engine = new Engine({ run: spy, store, subagents, roles: () => resolveRoles(catalog) })
-  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'a=2' }), baseFailures: { unit: { fp: 'base-fp', names: [JEST_BASE] } }, baseFailuresV: 2 })
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'a=2' }), baseFailures: { unit: { fp: 'base-fp', names: [JEST_BASE] } }, baseFailuresV: 3 })
   const out = await engine.execute(r.id, {})
   return { out, roles: subagents.calls.map((c) => c.role), filtered: calls.filter((c) => c.argv.includes('-t') && c.cwd !== out.worktree.path) }
 }

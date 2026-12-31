@@ -158,7 +158,7 @@ export async function regressionGate(run, repo, { worktree, baseCommit, files, c
   const refuse = (fp, reason, advice, output, extra = {}) => ({ head, ...extra, ok: false, reason, items: [{ fp, text: `Regression test \`${command}\`: ${reason}. ${advice}${output ? `\n\`\`\`\n${tail(output, 20)}\n\`\`\`` : ''}` }] })
   // `hint` is the engine's own text: it goes after the cut, so the remedy is never lost
   const unchecked = (reason, extra = {}, hint = '') => { reason = `${oneLine(reason)}${hint && `; ${hint}`}`; onNote(`regression test not checked on base: ${reason}`); return { head, ...extra, ok: null, reason, items: [] } }
-  const hash = createHash('sha256').update(`rg4\0${repo}\0${baseCommit}\0${command}${scriptsKey(repo)}`)
+  const hash = createHash('sha256').update(`rg5\0${repo}\0${baseCommit}\0${command}${scriptsKey(repo)}`)
   const parts = {}
   for (const f of files) {
     parts[f] = f.split(/[\\/]/)
