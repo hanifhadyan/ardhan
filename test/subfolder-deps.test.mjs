@@ -6,8 +6,8 @@ import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, lstatSync, existsSy
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
-import { Engine } from '../src/engine.js'
-import { Store, newRun } from '../src/store.js'
+import { Engine, sha256 } from '../src/engine.js'
+import { Store, newRun, parseCriteria } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { depFolders, linkFolderDeps, unlinkDepLinks } from '../src/repo.js'
 import { baseFailuresAt } from '../src/loop.js'
@@ -366,6 +366,31 @@ test('AC7: a changed package.json in a linked folder installs that folder before
   assert.deepEqual(installs, [join(wt, 'web')])
   assert.ok(!isLink(join(wt, 'web', 'node_modules')))
   assert.ok(isLink(join(wt, 'api', 'node_modules')))
+  assert.deepEqual(mainFiles(repo), before)
+})
+
+test('two testers at once: each of their checkouts installs the package folders, no link', async () => {
+  const text = '# Set a\n## Goal\nset a to 2\n## Acceptance criteria\n- [ ] AC1: a is 2\n## Scope\n- In: app.js\n## Real test\n### Web\n- AC1 · web browser · input: open the page · expected: 2\n### Android\n- AC1 · Android app · input: open the screen · expected: 2\n'
+  const repo = await makeRepo({ folders: ['web'], checks: { web: 'node check.mjs web' }, config: { crossCheck: 'off' } })
+  installed(repo, 'web')
+  const before = mainFiles(repo)
+  const { rec, installs } = recordingRunner()
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  const store = new Store()
+  const trees = []
+  const runAgent = async (a) => {
+    if (a.role === 'implementer') writeFileSync(join(a.cwd, 'app.js'), 'export const a = 2\n')
+    if (a.role === 'tester') { trees.push({ cwd: a.cwd, link: isLink(join(a.cwd, 'web', 'node_modules')) }); return { ok: false, error: 'not tested here' } }
+    const review = { ready: true, summary: 'ok', criteria: [{ id: 'AC1', met: true, evidence: 'app.js:1', not_run: false }], findings: [] }
+    return { ok: true, text: 'done', structured: a.role === 'implementer' ? undefined : review, model: a.route.model }
+  }
+  const engine = new Engine({ run: rec, store, runAgent, roles: () => resolveRoles(catalog) })
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'a=2' }), spec: { title: 'Set a', text, sha256: sha256(text) }, criteria: parseCriteria(text) })
+  await engine.execute(r.id, {})
+  const copies = [...new Set(trees.map((t) => t.cwd))].filter((d) => /ardhan-tester-tree-/.test(d))
+  assert.ok(copies.length >= 2, JSON.stringify(store.get(r.id).notes.map((n) => n.text)))
+  assert.ok(trees.every((t) => !t.link))
+  for (const d of copies) assert.ok(installs.includes(join(d, 'web')), d)
   assert.deepEqual(mainFiles(repo), before)
 })
 
