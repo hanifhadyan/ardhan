@@ -140,14 +140,23 @@ function trimPath(word) {
 // shortcut: a path with spaces is read as two words; quote handling when a repo has such folders.
 export function pathsIn(text) {
   const words = String(text ?? '').replace(/\\/g, '/').match(/(?:[^\s"'`,;<>|={]|\{[^}\s]*\})+/g) ?? []
-  return words.map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t))
+  // check output is untrusted and can hold huge words: none that long is a path, and trimPath is quadratic
+  return words.filter((w) => w.length <= 300).map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t))
 }
 
 const comparable = (p) => String(p).replace(/\\/g, '/').toLowerCase().replace(/(:\d+(-\d+)?)+$/, '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
+
 /** `a.{js,ts}` → `a.js`, `a.ts`: pathsOverlap reads `*` only. */
-const braces = (p) => {
-  const m = /\{([^{}]*,[^{}]*)\}/.exec(p)
-  return m ? m[1].split(',').flatMap((x) => braces(p.slice(0, m.index) + x + p.slice(m.index + m[0].length))) : [p]
+// shortcut: stops past 64 paths and compares the rest as written, so brace runs in check output cannot explode.
+function braces(path) {
+  const out = [path]
+  for (let i = 0; i < out.length && out.length <= 64;) {
+    const p = out[i]
+    const m = /\{([^{}]*,[^{}]*)\}/.exec(p)
+    if (m) out.splice(i, 1, ...m[1].split(',').map((x) => p.slice(0, m.index) + x + p.slice(m.index + m[0].length)))
+    else i++
+  }
+  return out
 }
 
 /**
@@ -157,7 +166,7 @@ const braces = (p) => {
  * many folders share it. A lesson's text is never read as a pattern. Pure.
  */
 export function rankLessons(lessons, paths = []) {
-  const mine = paths.flatMap((p) => braces(comparable(p))).filter(Boolean)
+  const mine = [...new Set(paths.flatMap((p) => braces(comparable(p))).filter(Boolean))]
   const names = new Set(mine.map((p) => p.slice(p.lastIndexOf('/') + 1)))
   const named = (word) => {
     const t = comparable(word)

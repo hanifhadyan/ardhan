@@ -232,6 +232,7 @@ test('rankLessons: a bare file name matches that name in any folder, except the 
     assert.equal(relevant([`web/x/${name}`], [`Check web/x/${name} again.`]).length, 1, name)
   }
   assert.deepEqual(relevant(['test/'], ['Add a test for it, e.g. one.']), []) // a prose word is no file name
+  assert.equal(relevant([`${'{a,b}'.repeat(60)}/x.js`, 'src/a.js'], ['Fix src/a.js.']).length, 1) // a brace run from check output does not explode
 })
 
 test('factsOf: recorded run shapes become short facts; a READY round-1 run has none', () => {
