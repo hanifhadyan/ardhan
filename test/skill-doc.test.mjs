@@ -353,7 +353,7 @@ test('Reference time limits: an open tool call is no stall; the total limit stil
 
 test('Reference tester: a finding ties a repair to criteria only with all items tied and no other code file changed', () => {
   const tester = bullet(/^- <a id="tester"><\/a>/m)
-  assert.match(tester, /the criteria its finding names \(`affects`\)/)
+  assert.match(tester, /the criteria its finding names \(`affects`, asked of the whole-run reviewers, who leave it out when unsure\)/)
   assert.match(tester, /every code file the repair changed is one those findings name/)
   assert.match(tester, /an unknown id/)
   assert.match(tester, /a reviewer that leaves out an affected criterion can let a broken case keep an old pass/)
