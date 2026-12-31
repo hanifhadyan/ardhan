@@ -675,6 +675,14 @@ test('briefs: a file without an extension counts, from task files and from an ab
   assert.deepEqual(shown(implementerBrief({ ...base, task: { ...task, files: ['build/Makefile'] }, round: 2, items, lessons })).slice(0, 2), ['Check the Makefile before changing targets.', 'Keep the LICENSE year.'])
 })
 
+test('briefs: a quoted path with spaces in a goal or a repair item counts as that file', () => {
+  const lessons = [...OFTEN, lesson('page `src/account settings/page.tsx`'), lesson('other `src/other settings/page.tsx`')]
+  const text = 'Fix "src/account settings/page.tsx" now'
+  for (const brief of [plannerBrief({ goal: text, repo: '/r', lessons }), implementerBrief({ ...base, round: 2, items: [{ text }], lessons }), debuggerBrief({ worktree: '/w', items: [{ text }], lessons })]) {
+    assert.deepEqual(shown(brief), first('page `src/account settings/page.tsx`'))
+  }
+})
+
 test('briefs: of more than 5 relevant lessons, most hits and then newest are shown', () => {
   const lessons = [1, 2, 3, 4, 5, 6, 7].map((n) => lesson(`src/a.js ${n}`, n === 2 ? 3 : 1, n))
   assert.deepEqual(shown(implementerBrief({ ...base, spec: SCOPE_SPEC, round: 1, lessons })), [2, 7, 6, 5, 4].map((n) => `src/a.js ${n}`))

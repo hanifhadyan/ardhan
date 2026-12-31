@@ -121,6 +121,8 @@ const FILE_NAME = /\.[a-z0-9]+$|^(dockerfile|jenkinsfile|makefile)$/i
 const BARE_NAME = /^[^.*]*[A-Z][^.*]*$/
 /** tsc writes `file(line,col)`. A route group `(shop)` follows a slash, so it stays. */
 const LINE_COL = /(?<![\s/(])\(\d+(,\d+)?\)(?![\w/])/g
+/** A quoted or backticked span on one line; the bounds keep it linear on huge check output. */
+const QUOTED = /(?<![\w/])(?:"([^"\n]{1,300})"|'([^'\n]{1,300})'|`([^`\n]{1,300})`)(?![\w/])/g
 
 /** `(x)` around the whole word, not `(a)/(b)`. */
 const wraps = (t, open, close) => t.startsWith(open) && t.endsWith(close) && [...t.slice(1, -1)].reduce((d, c) => (d < 0 ? d : d + (c === open) - (c === close)), 0) === 0
@@ -141,12 +143,27 @@ function trimPath(word) {
   return t
 }
 
+/** A quoted span that is one path with spaces in it (`src/account settings/page.tsx`), else null: not a command, a sentence or a list. */
+// shortcut: the first folder has no space and no flag marks a command; `node_modules/.bin/x src/a.js` reads as one path.
+function spacedPath(span) {
+  const t = trimPath(span.trim())
+  const words = t.split(/\s+/)
+  const one = words.length > 1 && words[0].includes('/') && /(\.[a-z0-9]+|\/)$/i.test(t) && !/[&;|<>$=*,]/.test(t)
+  return one && !words.slice(0, -1).some((w) => /(\.[a-z0-9]+|\/)$/i.test(w)) && !words.some((w) => w.startsWith('-')) ? t : null
+}
+
 /** The paths and file names written in prose (a lesson, a goal, a repair item), with `/` as the separator. `names`: more bare words that count, lower case. Specs: ticket.js scopePaths. */
-// shortcut: a path with spaces is read as two words; quote handling when a repo has such folders.
+// shortcut: a path with spaces is read as two words unless it is quoted.
 export function pathsIn(text, names) {
-  const words = String(text ?? '').replace(/\\/g, '/').replace(LINE_COL, '').match(/(?:[^\s"'`,;<>|={]|\{[^}\s]*\})+/g) ?? []
+  const spaced = []
+  const prose = String(text ?? '').replace(/\\/g, '/').replace(LINE_COL, '').replace(QUOTED, (quoted, a, b, c) => {
+    const path = spacedPath(a ?? b ?? c)
+    if (path) spaced.push(path)
+    return path ? ' ' : quoted
+  })
+  const words = prose.match(/(?:[^\s"'`,;<>|={]|\{[^}\s]*\})+/g) ?? []
   // check output is untrusted and can hold huge words: none that long is a path, and trimPath is quadratic
-  return words.filter((w) => w.length <= 300).map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t) || names?.has(t.toLowerCase()))
+  return [...spaced, ...words.filter((w) => w.length <= 300).map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t) || names?.has(t.toLowerCase()))]
 }
 
 const comparable = (p) => String(p).replace(/\\/g, '/').toLowerCase().replace(/(:\d+(-\d+)?)+$/, '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
