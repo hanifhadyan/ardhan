@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { renderMrSection } from '../src/proof-report.js'
+import { securityRows } from '../src/security-checks.js'
 import { BODY_MAX, tooLong, addAssignee, addReviewer, readBody, createDraft, createMr, currentUser, diffPosition, findPairedMrs, forgeOf, listMyOpenMrs, listOpenMrs, localMediaPaths, localOnlyWarning, markReady, mergeGuide, openMinors, recentReviewers, mrKey, mrBody, mrTitle, newLinesOf, parseMrRef, postReview, projectOf, readMrDiffs, reviewTooLong, NOTE_MAX, readCiStatus, readDiscussions, readMr, sameProject, updateBody } from '../src/forge.js'
 
 // a runner that records its calls and answers with `reply`
@@ -349,6 +350,36 @@ test('final body: Real test proof is the mr-section text, or "Real test: not run
   const none = mrBody(done(), { final: true })
   assert.match(none, /## Real test proof\n\nReal test: not run/)
   assert.match(mrBody(done(), { final: true, proof: '  \n' }), /Real test: not run/, 'a blank file is no report')
+})
+
+const SECURED = securityRows([], ['dependency check: not checked (a|`b\nc: no answer)'], { 'SEC-SECRET': 2 })
+const secured = (head, over = {}) => done({ security: { head, base: 'b'.repeat(40), checks: SECURED, reviewer: { head, result: 'not-needed' } }, ...over })
+const securityPart = (b) => b.split('## Security checks\n\n')[1]?.split('\n\n## ')[0]
+
+test('final body: the security table follows the tests, one whole line per row, with the line that it proves no security', () => {
+  const b = mrBody(secured('feedface99887766'), { final: true, proof: PROOF })
+  const headings = b.match(/^## .*$/gm)
+  assert.deepEqual(headings.slice(headings.indexOf('## Tests'), headings.indexOf('## Tests') + 3), ['## Tests', '## Security checks', '## Real test proof'])
+  const lines = securityPart(b).split('\n')
+  assert.deepEqual(lines.slice(0, 3), ['| Check | Result | Proof |', '| --- | --- | --- |', '| No secret in the code (SEC-SECRET) | passed | read the added lines of 2 files since bbbbbbbb, at feedface |'])
+  const table = lines.filter((l) => l.startsWith('|'))
+  assert.equal(table.length, 8)
+  for (const l of table) assert.equal(l.match(/(?<!\\)\|/g).length, 4, l)
+  assert.match(table[6], /^\| Safe dependencies \(SEC-DEP\) \| not checked \| a\\\|\\`b c: no answer; since bbbbbbbb, at feedface \|$/)
+  assert.equal(lines.at(-1), 'These checks cover known mistakes only and do not prove that the change is secure.')
+})
+
+test('final body: a security record of an older commit reads as not checked for the shipped one', () => {
+  const rows = securityPart(mrBody(secured('1111111122222222', { ready: { head: 'feedface99887766' } }), { final: true })).split('\n').slice(2, 8)
+  assert.equal(rows.length, 6)
+  for (const row of rows) assert.match(row, /\| not checked \| last (read|judged) at 11111111, not at feedface \|$/)
+})
+
+test('a run with no security record has the same body as before, and the draft never shows the table', () => {
+  const b = mrBody(done(), { final: true, proof: PROOF })
+  assert.ok(!b.includes('Security checks'))
+  assert.equal(mrBody(done({ security: { head: 'feedface99887766' } }), { final: true, proof: PROOF }), b)
+  assert.ok(!mrBody(secured('feedface99887766')).includes('Security checks'))
 })
 
 test('final body: Risk and rollback keeps only the Risks bullets about migration, config, env, deploy or rollback', () => {

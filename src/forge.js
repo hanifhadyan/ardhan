@@ -6,6 +6,8 @@ import { existsSync, readdirSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { git } from './proc.js'
 import { regressionText } from './store.js'
+import { securityTable } from './security-checks.js'
+import { securityMarkdown } from './proof-report.js'
 
 export const BODY_MAX = 60_000
 
@@ -865,6 +867,7 @@ function finalBody(run, stat, related, proof, files) {
   const review = reviewNotes(run, list)
   const changed = whatChanged(stat ?? run.shipPreview?.stat)
   const spec = run.spec?.text
+  const security = securityTable(run.security, head)
   return [
     summary(run, related),
     todo(run),
@@ -875,6 +878,7 @@ function finalBody(run, stat, related, proof, files) {
       ...(checks.length ? ['| Check | Result | Commit | vs base |', '|---|---|---|---|',
         ...checks.map(([n, c]) => `| ${n} | ${verdict[c.status] ?? 'not run'} | ${head ? `\`${short(head)}\`` : ''} | ${base[n] && c.status === 'FAIL' ? 'fails on base too' : ''} |`)] : []),
       ...(run.regression ? [`${checks.length ? '\n' : ''}Regression test: ${regressionText(run.regression, head)}`] : [])].join('\n') : '',
+    security ? securityMarkdown(security) : '',
     String(proof ?? '').trim() || '## Real test proof\n\nReal test: not run',
     risks(spec),
     outOfScope(spec, list),
@@ -929,7 +933,8 @@ export const proofWarning = (p, file) => {
 /**
  * The MR description from the run record. Draft form: `## Summary` (the goal, the first approach bullet, the ticket link and
  * Closes line) and `## To-do` (one item per task, else per criterion, with its changed files). `final` (ship): Summary, To-do,
- * Before merge, What changed, Reviewer guide, Tests, Real test proof (`proof`: the text of mr-section.md, else "Real test: not run"),
+ * Before merge, What changed, Reviewer guide, Tests, Security checks (`run.security`), Real test proof (`proof`: the text of
+ * mr-section.md, else "Real test: not run"),
  * Risk and rollback (the spec's matching Risks bullets), Out of scope (the spec's `- Out:` line); a section with no content is left out.
  * `stat`: `git diff --stat` text for the final form (default: the ship preview's). `files`: the final diff's file paths (default: the ship
  * preview's); they keep the Reviewer guide to files that are still in the diff and mark the Out of scope entries the MR changed anyway.

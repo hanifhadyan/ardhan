@@ -12,7 +12,9 @@ import { main } from '../bin/ardhan.mjs'
 import { Store, newRun } from '../src/store.js'
 import { nodeRunner } from '../src/proc.js'
 import { createHash } from 'node:crypto'
-import { proofReport, proofDir, checkManifest, redact, matchReport, canonicalManifest, SCRIPT_SHA256 } from '../src/proof-report.js'
+import { proofReport, proofDir, checkManifest, redact, matchReport, canonicalManifest, writeSecurity, SCRIPT_SHA256 } from '../src/proof-report.js'
+import { securityRows, securityTable } from '../src/security-checks.js'
+import { mrBody } from '../src/forge.js'
 import { clearHostEnv, NO_HERMES } from './host-env.mjs'
 
 const tmp = (p) => mkdtempSync(join(tmpdir(), p))
@@ -332,6 +334,44 @@ test('per-AC video: each case video gets its own MP4 and GIF, shown in its case 
 })
 
 // ---------------------------------------------------------------- repair round 2
+
+const SECURITY = { head: 'abcdef1234567890', base: 'b'.repeat(40), checks: securityRows([], ['dependency check: not checked (<img src=x> no answer)'], { 'SEC-SECRET': 2 }), reviewer: { head: 'abcdef1234567890', result: 'not-needed' } }
+const tableRows = (html) => [...(html.match(/<tbody>([^]*?)<\/tbody>/)?.[1] ?? '').matchAll(/<tr><th scope="row">([^]*?)<\/th><td>([^]*?)<\/td><td>([^]*?)<\/td><\/tr>/g)].map((m) => m.slice(1))
+
+test('the proof page written by hand shows the same security rows as the MR description, and the MR section repeats no table', async () => {
+  await withRun(async ({ id, dir, report }) => {
+    const store = new Store()
+    store.update(id, (x) => { x.security = SECURITY })
+    await report({ flows: [{ name: 'F', cases: [kase()] }] })
+    const rows = tableRows(readFileSync(join(dir, 'index.html'), 'utf8'))
+    assert.equal(rows.length, 6)
+    assert.deepEqual(rows[0], ['No secret in the code (SEC-SECRET)', 'passed', 'read the added lines of 2 files since bbbbbbbb, at abcdef12'])
+    assert.equal(rows[4][2], '&lt;img src=x&gt; no answer; since bbbbbbbb, at abcdef12')
+    const body = mrBody(store.get(id), { final: true })
+    for (const [check, result] of rows) assert.ok(body.includes(`| ${check.replace('[', '\\[')} | ${result} |`), check)
+    assert.ok(!readFileSync(join(dir, 'mr-section.md'), 'utf8').includes('SEC-SECRET'))
+  })
+})
+
+test('a run with no security record gets a proof page with no security table', async () => {
+  await withRun(async ({ dir, report }) => {
+    await report({ flows: [{ name: 'F', cases: [kase()] }] })
+    assert.ok(!/Security checks|<table/.test(readFileSync(join(dir, 'index.html'), 'utf8')))
+  })
+})
+
+test('writeSecurity replaces the table of a written page, once, and does nothing when there is no page', async () => {
+  const dir = tmp('ardhan-proof-sec-')
+  writeSecurity(dir, securityTable(SECURITY, SECURITY.head)) // no page: nothing to do
+  assert.ok(!existsSync(join(dir, 'index.html')))
+  const { index } = await proofReport({ manifest: { flows: [] }, dir, header: { ...header, security: securityTable({ ...SECURITY, reviewer: undefined }, SECURITY.head) } })
+  assert.equal(tableRows(readFileSync(index, 'utf8'))[5][1], 'not checked')
+  writeSecurity(dir, [{ check: 'Security reviewer', result: 'passed', proof: "judged $& $' x" }])
+  const html = readFileSync(index, 'utf8')
+  assert.deepEqual(tableRows(html), [['Security reviewer', 'passed', 'judged $&amp; $&#39; x']])
+  assert.equal(html.match(/Security checks<\/h2>/g).length, 1)
+  assert.match(html, /do not prove that the change is secure/)
+})
 
 /** A stub for ffmpeg: says yes to -version and writes its last argument (the output file) in cwd. */
 const fakeFfmpeg = () => { const seen = []; const run = async (argv, { cwd } = {}) => { seen.push(argv); if (!argv.includes('-version')) writeFileSync(join(cwd, argv.at(-1)), `out of ${argv.at(-1)}`); return { code: 0, stdout: '', stderr: '' } }; return { run, seen } }
