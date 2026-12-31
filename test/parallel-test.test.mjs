@@ -10,7 +10,7 @@ import { Engine, sha256 } from '../src/engine.js'
 import { Store, newRun, parseCriteria, realTestCases } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { proofDir } from '../src/proof-report.js'
-import { testGroups, laneCheckouts } from '../src/parallel-test.js'
+import { testGroups, laneCheckouts, platformOf } from '../src/parallel-test.js'
 import { appMapFile } from '../src/checks.js'
 
 const run = nodeRunner()
@@ -68,7 +68,8 @@ async function setup({ text = SPEC, tester = () => ({}), check = 'process.exit(0
     const info = given(a.prompt)
     const cases = info.keys.map((k) => realTestCases(text).find((c) => c.key === k))
     const sides = new Set(cases.map((c) => c.flow))
-    info.lane = sides.size > 1 ? 'mixed' : [...sides][0].toLowerCase()
+    const android = cases.filter((c) => /android/i.test(c.surface)).length
+    info.lane = sides.size === 1 ? [...sides][0].toLowerCase() : android === 0 ? 'web' : android === cases.length ? 'android' : 'mixed'
     info.cwd = a.cwd
     info.addDirs = a.addDirs
     info.signal = a.signal
@@ -159,6 +160,16 @@ test('a web flow and an Android flow run at once, each in its own checkout with 
   assert.deepEqual(out.steps.filter((s) => s.key === 'tester').map((s) => [s.state, s.open]), [['done', 0]])
   const map = readFileSync(appMapFile(t.repo), 'utf8')
   assert.match(map, /map of web[\s\S]*map of android/)
+})
+
+test('web, HTTP and database flows go to one tester and the Android flow to the other, at once', async () => {
+  const both = meet(2)
+  const http = '### Orders API\n- AC1 · HTTP · input: GET /a · expected: 200 and 2\n'
+  const db = '### Stored value\n- AC1 · database · input: select a · expected: the row holds 2\n'
+  const t = await setup({ text: spec(`${WEB}${http}${db}${ANDROID}`), tester: () => both() })
+  ready(await t.engine.execute(t.id, {}))
+  assert.deepEqual(t.testers.map((i) => i.keys.join()).sort(), ['AC1#1,AC1#2,AC1#3', 'AC1#4'])
+  assert.deepEqual(t.statuses(), [['Web', 'pass'], ['Orders API', 'pass'], ['Stored value', 'pass'], ['Android', 'pass']])
 })
 
 test('two app maps that both carry the earlier map are joined without repeats, so both sides\' notes are kept', async () => {
@@ -505,7 +516,7 @@ async function withDeps(lane) {
     mkdirSync(join(o.cwd, 'node_modules'), { recursive: true })
     if (!o.cwd.includes('ardhan-tester-tree-')) return { code: 0, stdout: '', stderr: '' }
     installs.push({ cwd: o.cwd, argv })
-    return lane(o.cwd)
+    return lane(o.cwd, o)
   }
   return { ...t, installs }
 }
@@ -544,6 +555,51 @@ for (const [name, change] of [
   })
 }
 
+const OK = { code: 0, stdout: '', stderr: '' }
+
+test('the dependency installs of the two checkouts run at the same time', async () => {
+  const both = meet(2)
+  const t = await withDeps(async () => { await both(); return OK })
+  ready(await t.engine.execute(t.id, {}))
+  assert.equal(t.testers.length, 2)
+})
+
+test('one install fails while the other still runs: the other ends first, then both checkouts go and one tester runs', async () => {
+  const both = meet(2)
+  let intact
+  const t = await withDeps(async (dir) => {
+    await both()
+    if (basename(dir) === 'web') return { code: 1, stdout: '', stderr: 'npm error boom\n' }
+    await new Promise((r) => setTimeout(r, 500))
+    intact = existsSync(join(dir, 'app.js'))
+    return OK
+  })
+  const out = await t.engine.execute(t.id, {})
+  ready(out)
+  serial(t, out)
+  assert.equal(intact, true, 'a checkout was removed under a running install')
+  assert.ok(logged(out, /no separate checkouts \(dependency install failed: npm error boom\)/))
+  for (const i of t.installs) assert.equal(existsSync(i.cwd), false)
+  assert.deepEqual(await t.worktrees(), [])
+})
+
+test('a stop during the installs leaves no checkout and starts no tester in one', async () => {
+  const both = meet(2)
+  const t = await withDeps(async (dir, { signal }) => {
+    await both()
+    const gone = new Promise((r) => signal.addEventListener('abort', r, { once: true }))
+    if (basename(dir) === 'web') t.engine.cancel(t.id)
+    if (!signal.aborted) await gone
+    return { code: 130, stdout: '', stderr: 'aborted\n' }
+  })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'cancelled', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(t.installs.length, 2)
+  assert.equal(t.testers.length, 0)
+  for (const i of t.installs) assert.equal(existsSync(i.cwd), false)
+  assert.deepEqual(await t.worktrees(), [])
+})
+
 test('laneCheckouts: a stale revision or submodules make no checkout', async () => {
   const t = await setup()
   const opts = { run, source: t.repo, lanes: ['web', 'android'], note: () => {}, install: async () => {}, worktree: () => assert.fail('a checkout was made') }
@@ -564,6 +620,55 @@ test('testGroups: web and Android flows are two groups, however many flows each 
 test('testGroups: an emulator, a viewport and an also-proves suffix keep the two sides independent', () => {
   assert.deepEqual(split(`${WEB}### Android\n- AC2 · Android emulator 1080x2400 · input: open · expected: shows b (also proves AC3)\n`), [['web', ['AC1#1']], ['android', ['AC2#1']]])
 })
+
+const HTTP = '### Orders API\n- AC1 · HTTP · input: GET /orders · expected: 200\n'
+
+test('testGroups: HTTP, API docs and database flows join the web side', () => {
+  assert.deepEqual(split(`${HTTP}### Docs\n- AC2 · Swagger UI in the browser · input: run it · expected: 200\n### Docs 2\n- AC3 · API docs · input: open · expected: listed\n### Rows\n- AC4 · database (Postgres) · input: select · expected: one row\n${ANDROID}`),
+    [['web', ['AC1#1', 'AC2#1', 'AC3#1', 'AC4#1']], ['android', ['AC1#2']]])
+})
+
+test('testGroups: an HTTP case that names the web app or a media type is still on the web side', () => {
+  assert.deepEqual(split(`### Orders API\n- AC1 · HTTP · input: GET /orders · expected: the order placed in the web application is listed as application/json\n${ANDROID}`), [['web', ['AC1#1']], ['android', ['AC1#2']]])
+})
+
+test('testGroups: an HTTP case that names the web app is still on the web side', () => {
+  assert.deepEqual(split(`### Orders API\n- AC1 · HTTP · input: GET /orders · expected: the order placed in the web app is listed\n${ANDROID}`), [['web', ['AC1#1']], ['android', ['AC1#2']]])
+})
+
+test('testGroups: ordinary viewport and theme words do not stop a split', () => {
+  assert.deepEqual(split(`### Web\n- AC1 · web browser, dark theme, mobile viewport 390px wide · input: open at phone width · expected: shows 2\n### Android\n- AC2 · Android app, light mode, portrait · input: open with the dark colour scheme · expected: shows b\n`),
+    [['web', ['AC1#1']], ['android', ['AC2#1']]])
+})
+
+test('platformOf: a surface with no window of its own is no platform, so its pass needs no screenshot', () => {
+  for (const s of ['HTTP', 'API', 'database']) assert.equal(platformOf(s), null, s)
+})
+
+for (const [name, realTest] of [
+  ['only HTTP cases', `${HTTP}### Users API\n- AC2 · HTTP · input: GET /users · expected: 200\n`],
+  ['only Android cases', `${ANDROID}### Android settings\n- AC2 · Android app · input: open · expected: shows b\n`],
+  ['only web and HTTP cases', `${WEB}${HTTP}`],
+  ['a flow that mixes HTTP and Android', `${WEB}### Sync\n- AC2 · HTTP · input: GET /a · expected: 200\n- AC2 · Android app · input: open · expected: shows\n`],
+  ['a surface that names an app and an API', `${HTTP}### Android\n- AC2 · Android app and API · input: x · expected: y\n`],
+  ['an HTTP case that names Android', `### Orders API\n- AC1 · HTTP · input: GET /orders · expected: the order made on Android is listed\n${ANDROID}`],
+  ['an Android case that names Swagger', `${HTTP}### Android\n- AC2 · Android app · input: open the order made in Swagger · expected: it shows\n`],
+  ['an Android case that needs what the API made', `${HTTP}### Android\n- AC2 · Android app · input: open the order made through the API · expected: it shows\n`],
+  ['a database case that needs what the app made', `### Rows\n- AC1 · database · input: select the order · expected: the order placed in the app is stored\n${ANDROID}`],
+  ['an HTTP case that needs what the app made', `### Orders API\n- AC1 · HTTP · input: GET /orders · expected: the order the app placed is listed\n${ANDROID}`],
+  ['an Android case that needs what was created by the API', `### Orders API\n- AC1 · HTTP · input: POST /orders · expected: 201\n### Android\n- AC2 · Android app · input: open the list · expected: the order created by the API is shown\n`],
+  ['an Android case that needs what the API created', `${HTTP}### Android\n- AC2 · Android app · input: open the list · expected: the order the API created is shown\n`],
+  // a word between the article and "API" once split these: any API or database word now ties an Android case
+  ...['the order created by the REST API', 'the order created by the Orders API', 'the order created by the backend API', 'the row in the database']
+    .map((what) => [`an Android case that expects ${what} to show`, `${HTTP}### Android\n- AC2 · Android app · input: open the list · expected: ${what} is shown\n`]),
+  ['a database case that needs what the application made', `### Rows\n- AC1 · database · input: select the order · expected: the order placed in the application is stored\n${ANDROID}`],
+  ['a shared database', `### Rows\n- AC1 · shared database · input: select · expected: one row\n${ANDROID}`],
+  ['a database case that needs carried state', `### Rows\n- AC1 · database · input: select the same order · expected: one row\n${ANDROID}`],
+  ['a phone width on a real phone', `### Web\n- AC1 · browser, real phone width · input: x · expected: y\n${ANDROID}`],
+  ['a mobile app of no named platform', `${HTTP}### App\n- AC2 · mobile app · input: x · expected: y\n`],
+]) {
+  test(`testGroups: ${name} stays with one tester`, () => assert.equal(split(realTest), null))
+}
 
 for (const [name, realTest] of [
   ['one group only', `${WEB}### More web\n- AC2 · browser · input: x · expected: y\n`],
