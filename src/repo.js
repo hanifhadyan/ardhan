@@ -65,6 +65,8 @@ function unquote(p) {
 
 /** `addedLines(...)[UNREAD]`: [{file, why}] that could not be read. Whoever judges the change must not call it clean. */
 export const UNREAD = Symbol('unread')
+/** `addedLines(...)[BINARY]`: the files left out for a NUL (binary, or text in UTF-16). Nothing that reads added lines has seen them. */
+export const BINARY = Symbol('binary')
 const DIFF_MAX = 128 * 1024 * 1024
 const FILE_MAX = 16 * 1024 * 1024
 const DEP_LINKS = /(^|\/)(node_modules|\.venv|venv)(\/|$)/ // dependency folders the engine links in: never part of a change
@@ -125,7 +127,10 @@ export function parseDiff(diff, { all = false } = {}) {
     else if (path && (m = /^@@ -\S+ \+(\d+)/.exec(l))) at = Number(m[1])
     else if (path && l.startsWith('+')) (out[path] ??= []).push({ line: at++, text: l.slice(1).replace(/\r$/, '') })
   }
-  if (!all) for (const [file, lines] of Object.entries(out)) if (lines.some((x) => x.text.includes('\0'))) delete out[file]
+  if (all) return out
+  const binary = Object.keys(out).filter((file) => out[file].some((x) => x.text.includes('\0')))
+  for (const file of binary) delete out[file]
+  if (binary.length) out[BINARY] = binary
   return out
 }
 
@@ -163,16 +168,18 @@ export async function addedLines(run, repo, base) {
   if (!ref || (await git(run, repo, ['cat-file', '-e', `${ref}^{commit}`])).code !== 0) ref = 'HEAD'
   const out = parseDiff(await gitText(run, repo, 'diff', [...DIFF_FLAGS, ref]))
   const unread = []
+  const binary = out[BINARY] ?? []
   for (const name of await untracked(run, repo)) {
     if (DEP_LINKS.test(name)) continue
     const { text, why } = await readConfined(repo, name)
     if (why) { if (why !== 'gone') unread.push({ file: name, why }); continue }
-    if (text.includes('\0')) continue // binary
+    if (text.includes('\0')) { binary.push(name); continue }
     const lines = text.split(/\r?\n/)
     if (lines.at(-1) === '') lines.pop()
     out[name] = lines.map((t, i) => ({ line: i + 1, text: t }))
   }
   if (unread.length) out[UNREAD] = unread
+  if (binary.length) out[BINARY] = binary
   return out
 }
 

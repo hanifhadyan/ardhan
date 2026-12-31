@@ -372,7 +372,20 @@ test('final body: the security table follows the tests, one whole line per row, 
 test('final body: a security record of an older commit reads as not checked for the shipped one', () => {
   const rows = securityPart(mrBody(secured('1111111122222222', { ready: { head: 'feedface99887766' } }), { final: true })).split('\n').slice(2, 8)
   assert.equal(rows.length, 6)
-  for (const row of rows) assert.match(row, /\| not checked \| last (read|judged) at 11111111, not at feedface \|$/)
+  for (const row of rows) assert.match(row, /\| not checked \| last (read|recorded) at 11111111, not at feedface \|$/)
+})
+
+test('a later phase of a continued MR replaces the security table and keeps the earlier phase\'s other text', () => {
+  const first = `${mrBody(secured('1111111122222222', { ready: { head: '1111111122222222' } }), { final: true, proof: PROOF })}\n\nA human note`
+  const next = mrBody(secured('feedface99887766'), { final: true })
+  for (const current of [first, first.replaceAll('\n', '\r\n')]) {
+    const body = spliceSection(current, next, 'A-2')
+    assert.equal(body.match(/## Security checks/g).length, 1)
+    assert.ok(!body.includes('at 11111111 |'), body)
+    assert.ok(body.includes('at feedface |') && body.includes('A human note') && body.includes('## Real test proof'))
+  }
+  // a block with no table (a draft checkpoint) takes nothing out
+  assert.equal(spliceSection(first, 'phase 2 draft', 'A-2').match(/## Security checks/g).length, 1)
 })
 
 test('a run with no security record has the same body as before, and the draft never shows the table', () => {

@@ -542,6 +542,71 @@ test('security table: a file name with a line break stays on one line', () => {
   for (const r of securityTable(record(rows), SHA)) assert.ok(!/[\r\n\u2028]/.test(r.proof), r.proof)
 })
 
+test('security rows: a UTF-16 SQL file is not read, so no check that would read it passes or has nothing to check', async () => {
+  const r = await repoWith({ 'a.js': 'x\n' })
+  try {
+    const sql = Buffer.from('\ufeffcreate table public.pay (id int);\n', 'utf16le')
+    r.put({ 'a.sql': sql, 'b.js': 'export const b = 1\n', 'logo.png': Buffer.from([137, 80, 0, 1]) })
+    const expected = [['SEC-SECRET', 'not-checked'], ['SEC-CLIENT-SECRET', 'not-checked'], ['SEC-RLS', 'not-checked'], ['SEC-CI', 'none'], ['SEC-DEP', 'none']]
+    const untracked = await rowsOf(r)
+    await git(run, r.dir, ['add', '-A'])
+    await git(run, r.dir, ['commit', '-q', '-m', 'utf16'])
+    const committed = await securityGate({ run, cwd: r.dir, base: r.base, lookup: stub({}) })
+    for (const rows of [untracked, committed.checks]) {
+      assert.deepEqual(rows.map((x) => [x.rule, x.result]), expected)
+      assert.equal(rows[2].why, 'a.sql: binary or UTF-16, not read') // the picture is no reason
+    }
+    assert.deepEqual(committed.items, [])
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security rows: an empty new file, tracked or not, is nothing a check read', async () => {
+  const r = await repoWith({ 'a.js': 'x\n' })
+  try {
+    r.put({ 'tracked.sql': '' })
+    await git(run, r.dir, ['add', '-A'])
+    r.put({ 'untracked.sql': '' })
+    assert.deepEqual(results(await rowsOf(r)).map(([, result, read]) => [result, read]), Array(5).fill(['none', 0]))
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security gate: a row that rests on a file differing from HEAD is not checked, a lockfile for dependencies too', async () => {
+  const r = await repoWith({ 'a.js': 'x\n' })
+  try {
+    r.put({ 'src/a.js': 'export const a = 1\n' })
+    const at = (uncommitted) => securityGate({ run, cwd: r.dir, base: r.base, lookup: stub({}), uncommitted })
+    const sql = await at(['db/1.sql', 'shot.png', '__pycache__/a.pyc'])
+    assert.deepEqual(sql.checks.map((x) => x.result), ['not-checked', 'not-checked', 'not-checked', 'none', 'none'])
+    assert.equal(sql.checks[2].why, 'db/1.sql: differs from the commit')
+    assert.deepEqual(sql.uncommitted, ['db/1.sql'])
+    assert.equal((await at(['package-lock.json'])).checks[4].result, 'not-checked')
+    assert.deepEqual((await at(['shot.png', 'test/a.test.js'])).uncommitted, [])
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security rows: a deleted package.json is not said to be unchanged', async () => {
+  const r = await repoWith({ 'package.json': pkg({}) })
+  try {
+    rmSync(join(r.dir, 'package.json'))
+    assert.match(securityTable(record(await rowsOf(r)), SHA)[4].proof, /^no changed package\.json left to read /)
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('npmLookup: a failed lookup says its error code only, never npm\'s own text or a local path', async () => {
+  const fail = (stderr) => npmLookup(async () => ({ code: 1, stdout: '', stderr, timedOut: false }))('some-pkg')
+  const leak = 'npm error request to https://bob:hunter2pass@proxy.local/some-pkg failed'
+  await assert.rejects(fail(`${leak}\nnpm error code ECONNRESET`), { message: 'npm view exited 1: npm error code ECONNRESET' })
+  await assert.rejects(fail(leak), { message: 'npm view exited 1' })
+  await assert.rejects(npmLookup(async () => { throw Object.assign(new Error('EBUSY: D:\\scratch\\bob\\x'), { code: 'EBUSY' }) })('some-pkg'), { message: 'npm view could not run (EBUSY)' })
+})
+
+test('security table: a stale reviewer record says it judged only when it did', () => {
+  const stale = (reviewer) => securityTable(record(DOCS_ONLY, { head: SHA, ...reviewer }), NEXT)[5].proof
+  assert.equal(stale({ result: 'passed', judged: BASE }), 'last judged at bbbbbbbb, not at cccccccc')
+  assert.equal(stale({ result: 'not-needed' }), 'last recorded at aaaaaaaa, not at cccccccc')
+  assert.equal(stale({ result: 'not-checked' }), 'last recorded at aaaaaaaa, not at cccccccc')
+})
+
 // ---------------------------------------------------------------- structured hits, for `ardhan review`
 
 test('securityHits: rule, file and line per hit; only the lockfile hit is major, an unreadable file is marked unscanned', async () => {
