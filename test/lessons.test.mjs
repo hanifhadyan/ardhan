@@ -260,6 +260,12 @@ test('rankLessons: a glob with more than 3 wildcards is judged by its fixed part
   assert.equal(relevant(['src/**/__tests__/**/*.test.*'], ['Fix src/a/__tests__/b.test.js']).length, 1)
 })
 
+test('rankLessons: a folder or glob with a space holds the files inside it', () => {
+  for (const path of ['src/account settings/', 'src/account settings/**']) {
+    assert.deepEqual(relevant([path], ['Keep src/account settings/page.tsx small.', 'Keep src/other settings/page.tsx small.']), ['Keep src/account settings/page.tsx small.'], path)
+  }
+})
+
 test('rankLessons: a huge run of `{` in check output is searched in linear time', () => {
   const start = Date.now()
   assert.equal(relevant([], ['Fix src/a.js.'], [`${'{'.repeat(200_000)} src/a.js`]).length, 1)

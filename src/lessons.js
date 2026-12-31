@@ -170,7 +170,8 @@ export function rankLessons(lessons, { paths = [], texts = [] } = {}) {
   const names = new Set(paths.filter((p) => !/[\\/]$/.test(p)).map((p) => comparable(p).split('/').pop()))
   const prose = texts.map(slashed)
   // shortcut: a path with a space is found only when it is one of `paths`; one that only a goal or repair text names is matched by its pieces.
-  const spaced = mine.flatMap((p) => [p, ...p.split('/').slice(0, -1).map((_, i, dirs) => `${dirs.slice(0, i + 1).join('/')}/`)]).filter((p) => p.includes(' '))
+  // the parent folders end with `/`: holds() takes them only as named, not for a file inside
+  const spaced = mine.map(fixedPart).flatMap((p) => [p, ...p.split('/').slice(0, -1).map((_, i, dirs) => `${dirs.slice(0, i + 1).join('/')}/`)]).filter((p) => p.includes(' '))
 
   const named = (raw) => {
     const word = comparable(raw)
@@ -190,7 +191,7 @@ export function rankLessons(lessons, { paths = [], texts = [] } = {}) {
       return fixed ? pathsOverlap(word, fixed) : !readable
     })
   }
-  const relevant = new Set((lessons ?? []).filter((l) => spaced.some((p) => holds(slashed(l.text), p, true)) || l.text.split(/[\s"'`,;]+/).map(trimWord).some(named)))
+  const relevant = new Set((lessons ?? []).filter((l) => spaced.some((p) => holds(slashed(l.text), p, true, !p.endsWith('/'))) || l.text.split(/[\s"'`,;]+/).map(trimWord).some(named)))
   return [...(lessons ?? [])].sort((a, b) => relevant.has(b) - relevant.has(a) || (b.hits || 0) - (a.hits || 0) || (b.at || 0) - (a.at || 0))
 }
 
