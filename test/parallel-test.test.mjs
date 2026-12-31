@@ -641,6 +641,21 @@ test('testGroups: ordinary viewport and theme words do not stop a split', () => 
     [['web', ['AC1#1']], ['android', ['AC2#1']]])
 })
 
+for (const [surface, lane] of [
+  ['Web UI, 1280px and 390px', 'web'],
+  ['Web UI, 390px and desktop', 'web'],
+  ['Web UI, 1280 and 390px', 'web'],
+  ['Web UI, 1280px and 390px, light and dark', 'web'],
+  ['Web UI, 1280px and 390px, reduced motion', 'web'],
+  ['Android emulator, system animations removed', 'android'],
+]) {
+  test(`testGroups: "${surface}" is plainly ${lane} and does not stop a split`, () => {
+    assert.equal(platformOf(surface), lane)
+    const [web, android] = lane === 'web' ? [surface, 'Android app'] : ['web browser', surface]
+    assert.deepEqual(split(`### Web\n- AC1 · ${web} · input: a · expected: b\n### Android\n- AC1 · ${android} · input: c · expected: d\n`), [['web', ['AC1#1']], ['android', ['AC1#2']]])
+  })
+}
+
 test('platformOf: a surface with no window of its own is no platform, so its pass needs no screenshot', () => {
   for (const s of ['HTTP', 'API', 'database']) assert.equal(platformOf(s), null, s)
 })
@@ -675,6 +690,8 @@ for (const [name, realTest] of [
   ['a CLI flow beside them', `${WEB}${ANDROID}### CLI\n- AC2 · CLI (node app.js) · input: run · expected: 2\n`],
   ['a surface that names no one platform', `${WEB}### Phone\n- AC1 · mobile UI · input: x · expected: y\n`],
   ['a surface that names both', `${WEB}### Phone\n- AC1 · Android browser · input: x · expected: y\n`],
+  ['a surface "Web and Android UI"', `${WEB}${ANDROID}### Both\n- AC1 · Web and Android UI · input: x · expected: y\n`],
+  ['a surface "web and mobile UI"', `${WEB}${ANDROID}### Both\n- AC1 · web and mobile UI · input: x · expected: y\n`],
   ['a web case on a device', `### Web\n- AC1 · web browser on a device · input: x · expected: y\n${ANDROID}`],
   ['a case that names the other side', `${WEB}### Android\n- AC1 · Android app · input: open the item made in the web app · expected: it shows\n`],
   ['a case that needs carried state', `${WEB}### Android\n- AC1 · Android app · input: sign in with the same account · expected: it shows\n`],

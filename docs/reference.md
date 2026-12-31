@@ -107,11 +107,18 @@ flowchart LR
   no item. A tester that gives no usable answer after one retry has every case recorded `not-run` with the reason, and the run waits on the main chat (below). The UI and UX reviewers start after the tester answers. A team task, or a spec with no cases, starts no tester.
   A case that names several criteria (`AC5, AC7`, `AC5–AC7`) is written under the first one, with `(also proves AC7)` in its expected text. Any other
   bullet in the section that is not a full case is refused at plan time, for a planner's spec and a `--spec-file` alike, so no case is skipped unseen.
-  Later rounds re-run failed cases; a passed UI-surface case (surface names ui, browser, screen, page or mobile) re-runs when the repair
-  changed any code file, any other passed case when it changed a non-UI code file. When every item the repair worked on is
-  `ac:<AC>` or `test:<AC>:<n>` for an AC of the spec, such a case re-runs only if its AC is also among those items. Any other item,
-  a verify-only round, commits by a human or others, or a resumed run whose interrupted repair changed the tree before the tester
-  answered fall back to the changed-file rule alone. The rest log
+  The planner is asked to write each `## Real test` flow for one platform (web or a mobile OS) and to name it in every surface;
+  a case with no UI names what it uses, and a flow that needs both platforms stays one flow. Nothing checks that it did.
+  Later rounds re-run failed cases; a passed UI-surface case (surface names ui, browser, website, web app, screen, page,
+  mobile, android, emulator, ios, iphone or ipad, or is plainly web or Android) re-runs when the repair
+  changed any code file, any other passed case when it changed a non-UI code file. Such a case is still kept when every item the
+  repair worked on is tied to ACs of the spec and none of them is a criterion of the case. An `ac:<AC>` or `test:<AC>:<n>` item is
+  tied by its id; any other item by the criteria its finding names (`affects`, asked of the whole-run reviewers, who leave it out
+  when unsure). With a finding among the items, the tie also needs that every code file the repair changed is one those findings
+  name. An item with no criterion or an unknown id, one more code file, a verify-only round, commits by a human or others, or a
+  resumed run whose interrupted repair changed the tree before the tester answered fall back to the changed-file rule alone.
+  Limits: a reviewer that leaves out an affected criterion can let a broken case keep an old pass, and an open MINOR the repairer
+  also fixes in a named file is tied to no criterion. The rest log
   `test <AC>#<n>: passed at <sha10>, unchanged` and keep their evidence. A docs- or test-only repair re-runs none, and the tester never
   re-runs `not-run` cases. The engine matches the tester's cases to the spec's inside each AC id: first by the case number the tester wrote
   (a criterion `AC1#2` pairs with the asked case `AC1#2`), then by equal `input` text, then by order. A matched case keeps its status; an asked case it did not report is `not-run` ("the tester did not report this case"), an
@@ -133,13 +140,20 @@ flowchart LR
   `<proof>/manifest.json`, which the next round reads; it is refused while an executor or a resume holds the run. A branch with commits after the proof stays waiting
   (`ardhan resume <RUN> --note "…"` checks them), and a later report that reopens a case of a READY run takes READY and its ship preview back.
   A review or resolve run, a run with no tester and a run whose cases all passed end in READY as before.
-- <a id="parallel-testers"></a>**Two testers.** When the cases to run form one web side and one Android side that share nothing, each
-  side gets its own tester at the same time, in its own detached checkout of the revision under test, with its own port, data
-  folder, database and evidence folder; it may write only its own evidence and data folders. A side that does not answer is
-  asked once more in a new checkout on fresh resources; the other keeps its proof. One proof comes out, in spec order. One
-  tester runs everything when a flow mixes surfaces, a surface is not plainly web or Android (a phone or a device name is
-  not), a case's text names shared or earlier state, another case or the other side, files are uncommitted, there are
-  submodules, or a clean checkout cannot be made. A branch that moves while the testers work is checked and reviewed again.
+- <a id="parallel-testers"></a>**Two testers.** When the cases to run can be told apart as Android and the rest, and share
+  nothing, two testers work at the same time: one takes the web, plain HTTP, API docs and database cases, the other the
+  Android cases. Viewport, size, theme and motion words, also joined by `and` or commas (`mobile viewport`,
+  `1280px and 390px`, `light and dark`, `reduced motion`, `system animations removed`), do not stop a split. Each tester
+  has its own detached checkout of the revision under test, port, data folder, database and evidence folder, and may write
+  only its own evidence and data folders. The two checkouts install their dependencies at the same time; a failed or
+  stopped install leaves neither behind. A side that does not answer is asked once more in a new checkout on fresh
+  resources; the other keeps its proof. One proof comes out, in spec order. One tester runs everything when the cases are all
+  on one side; a flow or a case's surface mixes the two; a surface is not plainly one of them (a physical phone, a device
+  name, bare "mobile", iOS, CLI); a case's text names shared or earlier state, another case or the other side (an Android
+  case that mentions the web, HTTP, the API or the database; an HTTP or database case that mentions an "app" that is not the
+  web app); files are uncommitted; there are submodules; or a clean checkout
+  cannot be made. A branch that moves while the testers work is checked and reviewed again. Limits: the tie between cases is
+  found by words, so a dependency the text does not name is not seen; two testers use more CPU, memory and tokens at once.
 - The reviewers and the tester start together also when the review may block the revision. Why, and how to measure it:
   [parallel speed](plans/parallel-speed.md).
 - **Later rounds** re-run only the reviewers that failed or whose area the repair touched: a specialist with open items, UI and UX
@@ -332,10 +346,14 @@ A run whose spec has tasks is built by a team; a run without tasks works as befo
 - **Final review.** Once every task is merged the whole branch gets one verification round on the run's worktree:
   whole-suite checks, the reviewers of the whole branch (the senior `reviewer` against the full spec, plus the security, UI and UX reviewers their gates select), and the GPT cross-check when the rules ask for it.
   Findings are repaired there. READY means that round passed.
-- **Two repairers.** In that round, when every open item is a reviewer's finding owned by one task and the owners are at least
-  two tasks that do not depend on each other, two repairers work at once, each in a task worktree from the same commit. Their
-  commits are scope-checked, merged one at a time, and the integrated branch is checked and reviewed. Anything shared or unsure
-  (also `ac:`, `test:` and `check:` items), the debugger and later rungs and the last round use one repairer. A lane that cannot
+- **Two repairers.** In that round, when every open item belongs to one task and the owners are at least two tasks that do not
+  depend on each other, two repairers work at once, each in a task worktree from the same commit. A reviewer's finding belongs
+  to the task that owns its file. An unmet criterion belongs to a task through the findings that name it (`affects`) and the
+  task whose `Done when` names it, which together must point at exactly one. Every path an item's text names must belong to
+  that task too. Their commits are scope-checked, merged one at a time, and the integrated branch is checked and reviewed.
+  Anything shared or unsure (two or no owners for a criterion, or one inside a `Done when` range such as `AC1-AC3`),
+  `test:`, `check:`, `note:` and `agent:` items, the debugger and later rungs and the last round use one repairer. A criterion
+  is read only as written on the `Done when:` line. A lane that cannot
   be merged keeps its commits (on `<task branch>-kept-r<round>`) and its findings go to one repairer; a lane whose agent
   stalls, times out or fails also counts as a failed attempt. A stopped or interrupted round moves lane commits to the same
   kept branches (at once, or on resume after a crash), so the task branches stay usable. Work a lane cannot commit blocks the
@@ -636,7 +654,7 @@ ticket text into `ardhan run`.
 | Per-test baseline | The checks run on a separate checkout of the base commit *while* the implementer works. A test that already failed there never blocks; only NEW failures go to the repair. |
 | No-op repair | A repair round that changes nothing does not rerun the checks: it climbs the ladder at once (debugger, strongest model, stop) and the agent's own explanation reaches you. |
 | Related tests first | A check with `"related": "npx vitest related --run {files}"` runs only the affected tests each round; its whole suite runs once, on the final candidate (Vitest and Jest are detected). |
-| Time limits | Every agent: 45 min, and stopped after 10 min with no output (`agentTimeoutMinutes`, `stallMinutes`). Every run: 180 min (`maxRunMinutes`). A stalled agent is a failed attempt, not a hang. |
+| Time limits | Every agent: 45 min, and stopped after 10 min with no output while its stream shows no open tool call and nothing it started uses CPU (`agentTimeoutMinutes`, `stallMinutes`). A tool that never ends is stopped by the 45 min limit. A broken stream line forgets the open calls, so the CPU check (Linux and Windows only) decides again. Every run: 180 min (`maxRunMinutes`). A stalled agent is a failed attempt, not a hang. |
 | Usage limits | A Claude or ChatGPT usage limit PAUSES the run (with the reset time when known); `ardhan resume` goes on. A role that ran on another provider or model than requested is refused, never counted. |
 | Gateway restarts | When the Hermes gateway goes away under an agent (`Gateway disconnected`, `draining`, `starting`, a failed connection, or an interrupt with no error text), the same agent starts again in the same round, on the worktree as it was left: after 30 s, then after 120 s. If the third try of an implementer or repairer is lost too, the run is blocked as `agent_failed` with the gateway's error; a reviewer is instead asked once more (with the same retries), and then the run is blocked as `unverified`. A stop during a wait starts no further agent. The tester keeps its own single retry. |
 | Read-only roles | A reviewer, debugger or planner that edits the worktree has its edits stashed and the run is not READY. |
