@@ -12,7 +12,7 @@ import { Store, newRun } from '../src/store.js'
 import { resolveRoles } from '../src/models.js'
 import { tasksOf } from '../src/team.js'
 import { implementerBrief, debuggerBrief, plannerBrief, lessonsBlock } from '../src/briefs.js'
-import { MAX_LESSONS, lessonsPath, normalizeLesson, loadLessons, addLessons, removeLesson, clearLessons, factsOf, SELF } from '../src/lessons.js'
+import { MAX_LESSONS, lessonsPath, normalizeLesson, loadLessons, addLessons, removeLesson, clearLessons, factsOf, rankLessons, SELF } from '../src/lessons.js'
 import { nextIssue } from '../src/self.js'
 import { main, statusText } from '../bin/ardhan.mjs'
 import { clearHostEnv, NO_HERMES } from './host-env.mjs'
@@ -192,6 +192,46 @@ test('store: at most 30 are kept, the least-hit and oldest are dropped first; a 
   writeFileSync(lessonsPath(repo), '{ not json')
   assert.deepEqual(loadLessons(repo), [])
   assert.deepEqual(addLessons(repo, [{ text: 'fresh start' }]), { added: 1, bumped: 0 }) // the next write replaces it
+})
+
+/** Which of the one-lesson texts are relevant to `paths`: a relevant one moves before the higher-hit filler. */
+const relevant = (paths, texts) => texts.filter((text) => rankLessons([{ text: 'filler', hits: 9 }, { text, hits: 1 }], paths)[0].text === text)
+
+test('rankLessons: relevant lessons first, then most hits and newest; no paths keeps the old order and the input', () => {
+  const list = [{ text: 'none, often', hits: 5, at: 1 }, { text: 'about src/a.js, old', hits: 1, at: 1 }, { text: 'about src/a.js, back', hits: 2, at: 1 }, { text: 'about src/a.js, new', hits: 1, at: 2 }, { text: 'none, new', hits: 1, at: 9 }]
+  const before = list.map((l) => l.text)
+  assert.deepEqual(rankLessons(list, ['src/a.js']).map((l) => l.text), ['about src/a.js, back', 'about src/a.js, new', 'about src/a.js, old', 'none, often', 'none, new'])
+  for (const paths of [undefined, [], ['docs/x.md']]) assert.deepEqual(rankLessons(list, paths).map((l) => l.text), ['none, often', 'about src/a.js, back', 'none, new', 'about src/a.js, new', 'about src/a.js, old'])
+  assert.deepEqual(list.map((l) => l.text), before)
+  assert.deepEqual(rankLessons(undefined, ['src/a.js']), [])
+})
+
+test('rankLessons: a full path matches that path or a folder or glob holding it; a folder matches what is inside it', () => {
+  const texts = ['Fix src/auth/login.js first.', 'Look at (src/auth/login.js:12).', 'Read `SRC\\Auth\\Login.js`.', 'Keep src/auth/ small.', 'Never touch lib/auth/login.js.', 'Fix src/auth/logout.js.']
+  const hit = ['Fix src/auth/login.js first.', 'Look at (src/auth/login.js:12).', 'Read `SRC\\Auth\\Login.js`.', 'Keep src/auth/ small.']
+  assert.deepEqual(relevant(['src/auth/login.js'], texts), hit)
+  assert.deepEqual(relevant(['.\\Src\\auth\\LOGIN.js:40'], texts), hit)
+  for (const holds of ['src/auth', 'src/auth/', 'src/**/*.js', 'src/auth/{login,x}.js']) assert.ok(relevant([holds], ['Fix src/auth/login.js first.']).length, holds)
+  assert.deepEqual(relevant(['login.js'], ['Fix src/auth/login.js first.']), []) // a full path never matches by its name alone
+  assert.deepEqual(relevant(['src/authz/a.js'], ['Keep src/auth/ small.']), [])
+  assert.deepEqual(relevant(['src/a.js'], ['Run the tests in src/*.js.']), []) // a lesson's text is never a pattern
+})
+
+test('rankLessons: route folders with brackets or parentheses match literally', () => {
+  const texts = ['Keep (in app/(shop)/[id]) server only.', 'See app/(shop)/[id]/page.tsx.', 'The [locale]/(auth) group needs a guard.']
+  assert.deepEqual(relevant(['app/(shop)/[id]/page.tsx'], texts), texts.slice(0, 2))
+  assert.deepEqual(relevant(['app/shop/i/page.tsx'], texts), [])
+  assert.deepEqual(relevant(['[locale]/(auth)/page.tsx'], texts), texts.slice(2))
+})
+
+test('rankLessons: a bare file name matches that name in any folder, except the names many folders share', () => {
+  assert.equal(relevant(['src/lessons.js'], ['Test lessons.js.', 'Test Lessons.JS, then stop', 'Test briefs.js.']).length, 2)
+  assert.equal(relevant(['ci/Dockerfile'], ['Pin the base image in the Dockerfile.']).length, 1)
+  for (const name of ['index.ts', 'page.tsx', 'layout.tsx', 'route.ts', 'main.go', 'app.js', 'README.md']) {
+    assert.deepEqual(relevant([`web/x/${name}`, name], [`Check ${name} again.`]), [], name)
+    assert.equal(relevant([`web/x/${name}`], [`Check web/x/${name} again.`]).length, 1, name)
+  }
+  assert.deepEqual(relevant(['test/'], ['Add a test for it, e.g. one.']), []) // a prose word is no file name
 })
 
 test('factsOf: recorded run shapes become short facts; a READY round-1 run has none', () => {

@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { ardhanHome, atomicWrite, pauseText } from './store.js'
+import { pathsOverlap } from './team.js'
 
 export const MAX_LESSONS = 30
 export const LESSON_KINDS = ['checks', 'build', 'scope', 'process', 'tests']
@@ -109,6 +110,62 @@ export function clearLessons(repo) {
   const n = loadLessons(repo).length
   rmSync(lessonsPath(repo), { force: true })
   return n
+}
+
+/** File names many folders share: one of them alone in a lesson does not say which file is meant. */
+const SHARED_NAME = /^(index|page|layout|route|main|app|readme)\.[a-z0-9]+$/
+/** A word that names a file without a slash: an extension, or a file that has none. */
+const FILE_NAME = /\.[a-z0-9]+$|^(dockerfile|jenkinsfile)$/i
+
+/** `(x)` around the whole word, not `(a)/(b)`. */
+const wraps = (t, open, close) => t.startsWith(open) && t.endsWith(close) && [...t.slice(1, -1)].reduce((d, c) => (d < 0 ? d : d + (c === open) - (c === close)), 0) === 0
+
+/** A word without the punctuation of the sentence around it; the brackets of a route folder stay. */
+function trimPath(word) {
+  let t = word
+  for (let before = ''; before !== t;) {
+    before = t
+    t = t.replace(/[.:!?]+$/, '').replace(/(:\d+(-\d+)?)+$/, '')
+    for (const [open, close] of ['()', '[]', '{}']) {
+      const extra = t.split(open).length - t.split(close).length // opened and not closed; < 0: the reverse
+      if (wraps(t, open, close)) t = t.slice(1, -1)
+      else if (extra > 0 && t.startsWith(open)) t = t.slice(1)
+      else if (extra < 0 && t.endsWith(close)) t = t.slice(0, -1)
+    }
+  }
+  return t
+}
+
+/** The paths and file names written in prose (a lesson, a goal, a repair item), with `/` as the separator. Specs: ticket.js scopePaths. */
+// shortcut: a path with spaces is read as two words; quote handling when a repo has such folders.
+export function pathsIn(text) {
+  const words = String(text ?? '').replace(/\\/g, '/').match(/(?:[^\s"'`,;<>|={]|\{[^}\s]*\})+/g) ?? []
+  return words.map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t))
+}
+
+const comparable = (p) => String(p).replace(/\\/g, '/').toLowerCase().replace(/(:\d+(-\d+)?)+$/, '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
+/** `a.{js,ts}` → `a.js`, `a.ts`: pathsOverlap reads `*` only. */
+const braces = (p) => {
+  const m = /\{([^{}]*,[^{}]*)\}/.exec(p)
+  return m ? m[1].split(',').flatMap((x) => braces(p.slice(0, m.index) + x + p.slice(m.index + m[0].length))) : [p]
+}
+
+/**
+ * The lessons in the order a brief takes them: first the ones that name a file or folder of `paths` (the files, folders
+ * and globs an agent works on), then, inside both groups, most hits and then newest. A lesson's path with a folder matches
+ * that path or what holds it (and a named folder, what is inside); a bare file name matches that name anywhere, unless
+ * many folders share it. A lesson's text is never read as a pattern. Pure.
+ */
+export function rankLessons(lessons, paths = []) {
+  const mine = paths.flatMap((p) => braces(comparable(p))).filter(Boolean)
+  const names = new Set(mine.map((p) => p.slice(p.lastIndexOf('/') + 1)))
+  const named = (word) => {
+    const t = comparable(word)
+    if (!t || t.includes('*')) return false
+    return word.includes('/') ? mine.some((p) => pathsOverlap(t, p)) : !SHARED_NAME.test(t) && names.has(t)
+  }
+  const relevant = new Set(mine.length ? (lessons ?? []).filter((l) => pathsIn(l.text).some(named)) : [])
+  return [...(lessons ?? [])].sort((a, b) => relevant.has(b) - relevant.has(a) || (b.hits || 0) - (a.hits || 0) || (b.at || 0) - (a.at || 0))
 }
 
 const one = (s, n = 200) => String(s ?? '').split('\n')[0].replace(/\s+/g, ' ').trim().slice(0, n)
