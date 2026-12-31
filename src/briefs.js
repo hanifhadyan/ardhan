@@ -4,7 +4,7 @@ import { dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ponytailRules, rtkRules, cavemanReply, commitRules } from './style.js'
 import { hasEdgeCases, regressionTest, regressionText } from './store.js'
-import { rankLessons, MAX_LESSONS } from './lessons.js'
+import { rankLessons, slashed, MAX_LESSONS } from './lessons.js'
 import { scopePaths } from './ticket.js'
 
 const extras = (...parts) => parts.filter(Boolean).map((p) => `\n${p}\n`).join('')
@@ -36,9 +36,9 @@ export function lessonsBlock(lessons, work) {
 /** What an engineer works on (rankLessons): its task's files, else the spec's scope paths, plus the files and texts of its repair items. */
 function workOn(worktree, task, spec, items = []) {
   // a stack trace or a reviewer may give the absolute path, and a lesson names a file from the repo root.
-  const root = worktree ? `${String(worktree).replace(/\\/g, '/').toLowerCase()}/` : ''
+  const root = worktree ? `${slashed(worktree)}/` : ''
   const inTree = (s) => {
-    const t = String(s ?? '').replace(/\\/g, '/').toLowerCase()
+    const t = slashed(s)
     return root ? t.split(root).join(' ').trim() : t
   }
   return { paths: [...(task?.files ?? scopePaths(spec)), ...items.map((i) => i.file).filter(Boolean).map(inTree)], texts: items.map((i) => inTree(i.text)) }

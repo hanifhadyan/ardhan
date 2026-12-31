@@ -119,7 +119,7 @@ const WILDCARD = /\*\*\/|\*\*|\*/g
 /** A character that makes what is beside it part of a longer name. */
 const JOINED = /[\p{L}\p{N}_-]/u
 
-const slashed = (s) => String(s ?? '').replace(/\\/g, '/').toLowerCase()
+export const slashed = (s) => String(s ?? '').replace(/\\/g, '/').toLowerCase()
 /** The folders of a glob before its first `*` or `{`, '' when it starts at the repo root; a path that is no glob, as it is. */
 const fixedPart = (p) => {
   const at = p.search(/[*{]/)
