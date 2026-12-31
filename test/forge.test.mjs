@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { renderMrSection } from '../src/proof-report.js'
 import { securityRows } from '../src/security-checks.js'
-import { BODY_MAX, tooLong, addAssignee, addReviewer, readBody, createDraft, createMr, currentUser, diffPosition, findPairedMrs, forgeOf, listMyOpenMrs, listOpenMrs, localMediaPaths, localOnlyWarning, markReady, mergeGuide, openMinors, recentReviewers, mrKey, mrBody, mrTitle, newLinesOf, parseMrRef, postReview, projectOf, readMrDiffs, reviewTooLong, NOTE_MAX, readCiStatus, readDiscussions, readMr, sameProject, updateBody } from '../src/forge.js'
+import { BODY_MAX, tooLong, addAssignee, addReviewer, readBody, createDraft, createMr, currentUser, diffPosition, findPairedMrs, forgeOf, listMyOpenMrs, listOpenMrs, localMediaPaths, localOnlyWarning, markReady, mergeGuide, openMinors, recentReviewers, mrKey, mrBody, mrTitle, newLinesOf, parseMrRef, postReview, projectOf, readMrDiffs, reviewTooLong, spliceSection, NOTE_MAX, readCiStatus, readDiscussions, readMr, sameProject, updateBody } from '../src/forge.js'
 
 // a runner that records its calls and answers with `reply`
 const fake = (reply = { code: 0, stdout: '', stderr: '' }) => {
@@ -354,7 +354,7 @@ test('final body: Real test proof is the mr-section text, or "Real test: not run
 
 const SECURED = securityRows([], ['dependency check: not checked (a|`b\nc: no answer)'], { 'SEC-SECRET': 2 })
 const secured = (head, over = {}) => done({ security: { head, base: 'b'.repeat(40), checks: SECURED, reviewer: { head, result: 'not-needed' } }, ...over })
-const securityPart = (b) => b.split('## Security checks\n\n')[1]?.split('\n\n## ')[0]
+const securityPart = (b) => b.split('## Security checks\n\n')[1]?.split('\n<!-- /ardhan-security -->')[0]
 
 test('final body: the security table follows the tests, one whole line per row, with the line that it proves no security', () => {
   const b = mrBody(secured('feedface99887766'), { final: true, proof: PROOF })

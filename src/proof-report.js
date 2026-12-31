@@ -399,8 +399,12 @@ ${[...c.media.filter((m) => m.kind === 'video'), ...c.media.filter((m) => m.kind
 // A row of ticks must not read as "secure".
 const SECURITY_LIMIT = 'These checks cover known mistakes only and do not prove that the change is secure.'
 
-/** The MR description's part for the rows of security-checks.js `securityTable`. */
-export const securityMarkdown = (rows) => ['## Security checks', '', '| Check | Result | Proof |', '| --- | --- | --- |', ...rows.map((r) => `| ${md(r.check)} | ${md(r.result)} | ${md(r.proof)} |`), '', SECURITY_LIMIT].join('\n')
+// The MR description's table sits between these, so a later phase of a continued MR can take it out (forge.js spliceSection).
+const SECURITY_MARK = '<!-- ardhan-security -->'
+const SECURITY_END = '<!-- /ardhan-security -->'
+export const SECURITY_SECTION = new RegExp(`(?:\\r?\\n)*${SECURITY_MARK}\\r?\\n## Security checks\\r?\\n(?:(?!<!-- ardhan)[^])*?${SECURITY_END}`, 'g')
+
+export const securityMarkdown = (rows) => [SECURITY_MARK, '## Security checks', '', '| Check | Result | Proof |', '| --- | --- | --- |', ...rows.map((r) => `| ${md(r.check)} | ${md(r.result)} | ${md(r.proof)} |`), '', SECURITY_LIMIT, SECURITY_END].join('\n')
 
 // The marks stand also around no table, so `writeSecurity` can fill a page later. Manifest text is escaped, so it holds neither.
 const SECURITY_BLOCK = /<!--security-->[^]*?<!--\/security-->/
@@ -416,7 +420,6 @@ ${rows.map((r) => `<tr><th scope="row">${esc(r.check)}</th><td>${esc(r.result)}<
 <p class="note">${SECURITY_LIMIT}</p>
 </section>` : ''}<!--/security-->`
 
-/** Puts `rows` into the report page already written in `dir`; with no page there is nothing to do. */
 export function writeSecurity(dir, rows) {
   const index = join(dir, 'index.html')
   let page

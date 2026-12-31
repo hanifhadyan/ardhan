@@ -7,7 +7,7 @@ import { dirname, join, resolve } from 'node:path'
 import { git } from './proc.js'
 import { regressionText } from './store.js'
 import { securityTable } from './security-checks.js'
-import { securityMarkdown } from './proof-report.js'
+import { securityMarkdown, SECURITY_SECTION } from './proof-report.js'
 
 export const BODY_MAX = 60_000
 
@@ -132,12 +132,14 @@ const ARDHAN_END = '<!-- ardhan:end -->'
  * are not a clean pair (one without the other, or reversed): then the text is not safe to splice and must be kept.
  * Marker text inside `section` (a spec that talks about them) is broken up so it can never be taken for ours.
  * `key`: a continued run's id. Its block has its own markers (`<!-- ardhan:begin KEY -->`), so a later phase adds a block
- * beside the earlier ones and never replaces them.
+ * beside the earlier ones and never replaces them. The security table is the one exception: an MR has one, so a section that
+ * brings a table takes the earlier one out of `current`.
  */
 export function spliceSection(current, section, key) {
   const begin = key === undefined ? ARDHAN_BEGIN : `<!-- ardhan:begin ${key} -->`
   const end = key === undefined ? ARDHAN_END : `<!-- ardhan:end ${key} -->`
-  const text = String(current ?? '')
+  let text = String(current ?? '')
+  if (String(section).match(SECURITY_SECTION)) text = text.replace(SECURITY_SECTION, '')
   const block = `${begin}\n${String(section).replaceAll('<!-- ardhan:', '<!-- ardhan :')}\n${end}`
   const b = text.indexOf(begin)
   const e = text.indexOf(end)
