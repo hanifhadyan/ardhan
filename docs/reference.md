@@ -171,6 +171,18 @@ flowchart LR
   repo's own `.git/ardhan-wt/` when the session is confined to its workspace (workspace-write), so the helpers may write there.
 - Dependencies: the worktree links your checkout's `node_modules` when the lockfile is the same (instant). A build that
   refuses a linked folder (Next.js/Turbopack) gets a real install once, and Ardhan remembers that repo.
+- <a id="package-folders"></a>Package folders: with no `package.json` at the root, a tracked folder with a `package.json` and a lockfile of its
+  own gets dependencies when a configured check names its path (`cd web`, `--prefix api`, `apps/web/tsconfig.json`), in the run,
+  task, tester and review worktrees and in the base checkout (a review's worktrees and a tester's always install). The other package
+  folders are logged once and left alone, as is a package a check names through a tracked link. A folder is linked only when its `package.json` and the lockfile your installed
+  `node_modules` came from are the same in both (`.package-lock.json`, `.yarn-integrity` or `.modules.yaml` inside it says which; with
+  none of them there is no link). A package that depends on a local folder (`file:`, `link:`, `portal:`, a relative path, also nested in `overrides` or `resolutions`) is never
+  linked, and neither is a folder whose link git would not ignore (`node_modules/` with a trailing slash does not ignore a link on
+  Linux and macOS). Else it is installed. A link is checked against your checkout again before each sync. A changed manifest or
+  lockfile updates the folder before the next check, and a failed install is not repeated for the same files. A check that fails
+  because a linked folder lacks a module or a tool gets a real install once. Ardhan's own commits never take these `node_modules`,
+  and every link is removed before a checkout is; a checkout where one may be left is kept, and the log names the path.
+  With no ignore rule an installed `node_modules` does not count as uncommitted work; a tracked file below it still does.
 - Commit identity: every commit of a run (merges, leftovers, resolve merges, the read-only stash, `ardhan self revert`) and
   every agent's commits use the repo's own `git config user.name` and `user.email` (local config beats global), read
   once per run. To change it, run `git config user.name` / `user.email` in the repo. Ardhan has no author setting and
