@@ -211,7 +211,8 @@ separate yes.
   removed) refuses this and every later push, with `<commit>:<file>:<line>` in the log. Rotate the value and remove it
   from the branch history yourself. A hit that is no secret you clear with that id in `pushAllow` (see per-project
   settings); a key with a provider prefix cannot be cleared. See [security rules](security-rules.md).
-- **Ship:** `/ardhan ship` shows the full description (summary, to-do, what changed, reviewer guide, tests, the real-test
+- **Ship:** `/ardhan ship` shows the full description (summary, to-do, what changed, reviewer guide, tests, the
+  [security checks](security-rules.md) table, the real-test
   proof from `mr-section.md` or "Real test: not run", risk and rollback, out of scope), the reviewer and its source, the
   commits and the MR link. It warns about every local path left in the proof. `/ardhan ship yes` (`ardhan ship RUN --head SHA --preview ID
   [--reviewer LOGIN | --no-reviewer]`; the yes is bound to the preview it followed) refuses while there is no reviewer or a local path is left in
