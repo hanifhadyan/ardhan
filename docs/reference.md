@@ -328,7 +328,7 @@ ardhan resolve-push A-... --head <first 12 of the merge commit>   # push it; the
 
 ## Proof report, clean-up and usage
 
-- `ardhan proof-report <RUN> [--manifest FILE]`: Real-test evidence (a JSON manifest) → one offline HTML report per run, a GIF and an MP4 per case video, each at most 60 s (needs ffmpeg) and an `mr-section.md` for the MR description, under `<ARDHAN_HOME>/proof/<RUN>/`. No network. Without `--manifest` it prints the proof folder.
+- `ardhan proof-report <RUN> [--manifest FILE]`: Real-test evidence (a JSON manifest) → one offline HTML report per run, a GIF and an MP4 per case video, each at most 60 s (needs ffmpeg) and an `mr-section.md` for the MR description, under `<ARDHAN_HOME>/proof/<RUN>/`. The report page also shows the run's security checks table. No network. Without `--manifest` it prints the proof folder.
 - `/ardhan clean`: Delete the worktrees of finished runs, and temporary files idle for over 24 hours (see `tempDir` under Hosts). The branch of a run whose own MR was merged is deleted on origin and locally; every other branch stays (adopted MR branches, someone else's, forks, open or closed MRs, a branch pushed to after the merge). Restore a deleted one from the MR's head sha (GitHub "Restore branch", or `git push origin <sha>:refs/heads/<branch>`). Shipping removes only the task worktrees: a shipped run keeps its own worktree until its MR is merged or closed (an open or unreadable MR prints "kept … MR still open").
 - `ardhan usage [--days N] [--json]`: Tokens summed from every agent of every run: total, by project, by role, by model, and the share spent on repair rounds. Read-only.
 
