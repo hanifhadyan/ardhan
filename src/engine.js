@@ -298,21 +298,44 @@ function testerRerun(entry, s, linked) {
   if (!entry) return true
   if (entry.status === 'not-run') return false
   if (entry.status === 'fail' || !s?.ancestor) return true
-  // `levelOf` calls every .mdx documentation; one under app/, pages/, components/ or screens/ is a page the browser renders
-  const pages = (s.paths ?? []).filter((p) => /\.mdx$/i.test(p) && isUiPath(p))
-  const code = [...(s.repair?.code ?? []), ...pages].filter((p) => !TEST_PATH.test(p))
+  const code = shownCode(s)
   return linked && (windowed(entry.surface ?? '') ? code.length > 0 : code.some((p) => !isUiPath(p)))
 }
 
+/** The code files of the change `s` (`since` of reviewMode) that a real-test case can show: no docs, no tests. */
+function shownCode(s) {
+  // `levelOf` calls every .mdx documentation; one under app/, pages/, components/ or screens/ is a page the browser renders
+  const pages = (s.paths ?? []).filter((p) => /\.mdx$/i.test(p) && isUiPath(p))
+  return [...(s.repair?.code ?? []), ...pages].filter((p) => !TEST_PATH.test(p))
+}
+
 /**
- * The AC ids a repair worked on, when every item is `ac:<AC>` or `test:<AC>:<n>` for an AC of the spec; else null: a fix for any
- * other item is not tied to one AC, so only the changed files decide what the tester runs again. The item's id is compared as
- * written: a case key (`AC2#1`) is not a criterion.
+ * What a repair is tied to, `{ ids, files }`, when every item is tied to ACs of the spec: an `ac:<AC>` or `test:<AC>:<n>` item by
+ * its fingerprint, any other by the criteria its finding named (`affects`). Else null, and only the changed files decide what the
+ * tester runs again. An id is compared as written: a case key (`AC2#1`) is not a criterion.
+ * `files`: the files the findings name, outside which their tie does not hold; null without a finding.
  */
+// shortcut: the open MINORs a repairer also fixes are not items, so one fixed in a named file is tied to no criterion; give minors
+// their `affects` too if a kept case ever turns out broken that way.
 function linkedAcs(items, spec) {
   const known = new Set(parseCriteria(spec).map((c) => c.id))
-  const ids = items.map((i) => { const m = /^(?:ac:(.+)|test:(.+):\d+)$/.exec(i.fp); return (m?.[1] ?? m?.[2] ?? '').trim().toUpperCase() })
-  return ids.length && ids.every((id) => known.has(id)) ? new Set(ids) : null
+  const ids = new Set()
+  const files = new Set()
+  let findings = false
+  for (const i of items) {
+    const m = /^(?:ac:(.+)|test:(.+):\d+)$/.exec(i.fp)
+    const named = m ? [m[1] ?? m[2]] : i.affects
+    if (!Array.isArray(named) || !named.length) return null
+    for (const value of named) {
+      const id = typeof value === 'string' ? value.trim().toUpperCase() : ''
+      if (!known.has(id)) return null
+      ids.add(id)
+    }
+    if (m) continue
+    findings = true
+    if (i.file) files.add(i.file.replace(/:\d.*$/, '').replace(/^\.\//, ''))
+  }
+  return ids.size ? { ids, files: findings ? files : null } : null
 }
 
 /**
@@ -743,7 +766,7 @@ function findingsToItems(report, source) {
   const items = []
   for (const f of report?.findings || []) {
     if (f.severity !== 'CRITICAL' && f.severity !== 'MAJOR') continue
-    items.push({ fp: `${source}:${f.file}:${String(f.title).toLowerCase().replace(/\W+/g, ' ').trim().slice(0, 80)}`, text: findingText(f), ...(f.file && { file: String(f.file) }) })
+    items.push({ fp: `${source}:${f.file}:${String(f.title).toLowerCase().replace(/\W+/g, ' ').trim().slice(0, 80)}`, text: findingText(f), ...(f.file && { file: String(f.file) }), ...(f.affects && { affects: f.affects }) })
   }
   for (const c of report?.criteria || []) {
     if (!c.met) items.push({ fp: `ac:${c.id}`, text: `${c.id} is not met. Reviewer: ${String(c.evidence).slice(0, 500)}` })
@@ -2604,7 +2627,12 @@ export class Engine {
           let earlier = null // the merged manifest of the earlier round: its cases and its flows' recordings
           let earlierEntries = new Map()
           try { earlier = JSON.parse(readFileSync(mergedFile, 'utf8')); earlierEntries = keyedCases(earlier, cases) } catch { /* none yet, or unreadable: its cases run again */ }
-          const acs = linkedAcs(workedOn, unit.spec)
+          let acs = linkedAcs(workedOn, unit.spec)
+          // a finding's tie holds for the files the items name: a code change anywhere else can show in any case
+          if (acs?.files) {
+            const repair = await since(judged)
+            if (!repair.ancestor || !shownCode(repair).every((p) => acs.files.has(p))) acs = null
+          }
           const toRun = []
           const entries = new Map() // case key → its manifest case: the kept ones, then the fresh ones
           let fresh = new Map() // flow name → the recording and steps the tester wrote this time
@@ -2612,7 +2640,7 @@ export class Engine {
             const e = prev?.cases?.[c.key]
             const had = earlierEntries.get(c.key)
             // a kept entry must still be one the proof report accepts (its media is there); else the case runs again
-            if (testerRerun(e, e?.head ? await since(e.head) : null, !acs || [c.id, ...(c.also ?? [])].some((id) => acs.has(idOf(id)))) || (e.status !== 'not-run' && !(had && entryUsable(had, proof)))) { toRun.push(c); continue }
+            if (testerRerun(e, e?.head ? await since(e.head) : null, !acs || [c.id, ...(c.also ?? [])].some((id) => acs.ids.has(idOf(id)))) || (e.status !== 'not-run' && !(had && entryUsable(had, proof)))) { toRun.push(c); continue }
             entries.set(c.key, had ?? notRunCase(c, 'its earlier evidence is gone, needs the main chat'))
             this.log({ id: runId }, e.status === 'pass' ? `test ${c.key}: passed at ${String(e.head).slice(0, 10)}, unchanged` : `test ${c.key}: not run, left to the main chat`)
           }

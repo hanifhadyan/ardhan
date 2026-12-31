@@ -962,6 +962,77 @@ for (const [name, unmet, extra, config] of [
   })
 }
 
+/** A reviewer finding in app.js that names the criteria it affects; `over` replaces what it says. */
+const tied = (affects, over) => ({ ...major('wrong b'), affects, ...over })
+/** Round 1 raises `findings`, `repair` answers them: the cases the second tester run got, and the run's result. */
+async function retest(findings, { repair = bump, unmet = [], extra = {}, spec = SPEC2, config } = {}) {
+  const t = await later(repair, { spec, answer: two(unmet, { reviewer: findings, ...extra }), config })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  return { t, out, ran: keysOf(t, 1), kept: unchanged(out) }
+}
+
+test('later rounds: a finding tied to one criterion keeps the passed cases of the others, with their media', async () => {
+  const { t, ran, kept } = await retest([tied(['AC2'])])
+  assert.deepEqual(ran, ['AC2#1', 'AC2#2'])
+  assert.deepEqual(kept, ['AC1#1', 'AC1#2'])
+  assert.deepEqual(casesOf(t).map((c) => c.media[0].path.split('/')[1].slice(0, 2)), ['r1', 'r1', 'r2', 'r2'])
+})
+
+for (const [name, findings, options] of [
+  ['a finding that names no criterion', [major('wrong b')]],
+  ['an empty criterion list', [tied([])]],
+  ['a criterion that is not in the spec', [tied(['AC9'])]],
+  ['a known criterion beside an unknown one', [tied(['AC2', 'AC9'])]],
+  ['a criterion list that is no list', [tied('AC2')]],
+  ['a list entry that is no string', [tied([['AC2']])]],
+  ['a second finding that names none', [tied(['AC2']), major('other')]],
+  ['a finding that names no file', [tied(['AC2'], { file: '' })]],
+  ['a changed code file no item names', [tied(['AC2'])], { repair: (a) => { bump(a); put(a.cwd, { 'extra.js': 'export const x = 1\n' }) } }],
+  ['a repair that only changes a file no item names', [tied(['AC2'], { file: 'other.js' })]],
+  ['an ac: item beside it and a file neither names', [tied(['AC2'])], { unmet: ['AC2'], repair: (a) => { bump(a); put(a.cwd, { 'extra.js': 'export const x = 1\n' }) } }],
+]) {
+  test(`later rounds: ${name} re-runs every passed case the changed files can show`, async () => {
+    const { ran, kept } = await retest(findings, options)
+    assert.deepEqual(ran, ALL)
+    assert.deepEqual(kept, [])
+  })
+}
+
+test('later rounds: a finding that names both criteria keeps none', async () => {
+  assert.deepEqual((await retest([tied(['AC1', 'AC2'])])).ran, ALL)
+})
+
+test('later rounds: a tied finding with an ac: item and a tied cross-check finding keeps what none of them names', async () => {
+  const { ran, kept } = await retest([tied(['ac2 '], { file: './app.js:1' })], {
+    unmet: ['AC2'], extra: { 'cross-check': [tied(['AC2'], { title: 'cross bug' })] }, config: { crossCheck: 'always' },
+  })
+  assert.deepEqual(ran, ['AC2#1', 'AC2#2'])
+  assert.deepEqual(kept, ['AC1#1', 'AC1#2'])
+})
+
+test('later rounds: changed tests and docs beside the named file do not stop the keeping', async () => {
+  const repair = (a) => { bump(a); put(a.cwd, { 'test/app.test.js': 'export const t = 1\n', 'docs/a.md': 'changed\n' }) }
+  assert.deepEqual((await retest([tied(['AC2'])], { repair })).ran, ['AC2#1', 'AC2#2'])
+})
+
+test('later rounds: a case that also proves a criterion a finding affects runs again', async () => {
+  const { ran, kept } = await retest([tied(['AC2'])], { spec: SPEC2.replace('expected: prints 2', 'expected: prints 2 (also proves AC2)') })
+  assert.deepEqual(ran, ['AC1#1', 'AC2#1', 'AC2#2'])
+  assert.deepEqual(kept, ['AC1#2'])
+})
+
+test('later rounds: a repair that rewrote the tested commit keeps nothing by its link', async () => {
+  const t = await later(async (a, n) => {
+    bump(a)
+    if (n === 2) await git(run, a.cwd, ['commit', '-q', '--amend', '-am', 'rewritten'])
+  }, { spec: SPEC2, answer: (role, n) => ({ ...two([])(role, 2), findings: role === 'reviewer' && n < 3 ? [tied(['AC2'], { title: `wrong b ${n}` })] : [] }) })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual(keysOf(t, 1), ['AC2#1', 'AC2#2'])
+  assert.deepEqual(keysOf(t, 2), ALL)
+})
+
 test('later rounds: commits by others re-run by the changed files, also in a repair round after an interrupted verify round', async () => {
   let cwd
   const t = await later((a, n) => {
