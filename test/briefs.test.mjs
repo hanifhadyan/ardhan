@@ -413,7 +413,25 @@ test('reviewPrompt: review and cross_check text is byte-identical to before the 
     styled: [{ style: { ponytail: true, caveman: 'full' } }, '694551827b4ad480'], noSpec: [{ spec: undefined }, 'd39bce2dc11305f1'],
     context: [{ context: 'ctx', proofs: [{ path: 'p', sha256: 's', head: 'h', note: 'n' }] }, '5b6063f08b8fde38'],
   }
-  for (const [name, [over, want]] of Object.entries(cases)) assert.equal(sha(reviewPrompt({ ...rv, ...over })), want, name)
+  // the affects ask (tested on its own below) is cut, so the pins still show that nothing else moved
+  for (const [name, [over, want]] of Object.entries(cases)) assert.equal(sha(reviewPrompt({ ...rv, ...over }).replace(/\nIn each finding's "affects" list[^\n]*/, '')), want, name)
+})
+
+test('REVIEW_SCHEMA: a finding may name the criteria it affects', () => {
+  const finding = REVIEW_SCHEMA.properties.findings.items
+  assert.deepEqual(finding.properties.affects, { type: 'array', items: { type: 'string' } })
+  assert.ok(!finding.required.includes('affects'))
+})
+
+test('reviewPrompt: every reviewer of a run is asked which criteria a finding affects and to leave it out when unsure; a task reviewer and a review with no spec are not', () => {
+  const rv = { goal: 'g', spec: '# s\n- [ ] AC1: x', base: 'abc', files: ['a.vue'] }
+  const ask = /In each finding's "affects" list, name every acceptance criterion id \(AC1, …\) whose behaviour the finding or its fix can affect[^\n]*Leave "affects" out when you are unsure/
+  for (const kind of ['review', 'cross_check', 'security', 'ui', 'ux']) {
+    assert.match(reviewPrompt({ ...rv, kind }), ask, kind)
+    assert.match(reviewPrompt({ ...rv, kind, followUp: { since: 'abc1234567', open: [], met: [] } }), ask, `${kind} follow-up`)
+  }
+  assert.doesNotMatch(reviewPrompt({ ...rv, task }), /affects" list/)
+  assert.doesNotMatch(reviewPrompt({ ...rv, spec: undefined }), /affects" list/)
 })
 
 test('reviewPrompt: security, ui and ux kinds name their area, keep the spec as context and never ask for criteria', () => {
