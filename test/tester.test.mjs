@@ -1805,6 +1805,7 @@ test('cut off: a tester stopped by its time limit keeps its finished cases; the 
     tester: (i, n) => {
       if (n > 1) return {}
       writeFileSync(join(i.evidence, 'manifest.tmp.json'), '{"flows": [') // cut in the middle of a replace
+      writeFileSync(join(i.evidence, 'AC1-3-response.json'), '{"password": "hunter3abc') // cut in the middle of the unfinished case
       return { 'AC1#1': { status: 'pass', actual: 'password: hunter2abc' }, 'AC1#3': null, cut: (a) => new Promise((r) => {
         const alive = setInterval(() => {}, 100) // the engine's time limit timer does not keep the process alive by itself
         const stop = () => { clearInterval(alive); r({ ok: false, error: 'aborted', stopReason: 'cancelled' }) }
@@ -1831,6 +1832,8 @@ test('cut off: a tester stopped by its time limit keeps its finished cases; the 
   assert.equal(casesOf(t)[0].actual, 'password: <REDACTED>')
   assert.deepEqual(leaksIn(t, /hunter2abc/), [])
   assert.equal(existsSync(join(t.proof(), 'tester', evidenceOf(t, 0), 'manifest.tmp.json')), false)
+  assert.equal(existsSync(join(t.proof(), 'tester', evidenceOf(t, 0), 'AC1-3-response.json')), false, 'broken JSON cannot be redacted')
+  assert.deepEqual(leaksIn(t, /hunter3abc/), [])
   assert.ok(logged(out, /test AC1#1: finished before the tester was cut off, kept/))
 })
 
@@ -1852,6 +1855,7 @@ test('cut off: no second try when the cut try finished every case', async () => 
   assert.equal(t.of('tester').length, 1)
   assert.deepEqual(statusesOf(t), ['pass', 'pass', 'pass'])
   assert.equal(logged(out, /asking it once more|stay not-run/), false)
+  assert.equal(out.steps.find((s) => s.key === 'tester').state, 'done')
 })
 
 test('cut off: a case reported not-run, or passed without the screenshot its surface needs, is asked again', async () => {
@@ -1874,6 +1878,7 @@ for (const [name, first] of [
   ['it changed a tracked file', (i, a) => { put(a.cwd, { 'app.js': 'export const a = 99\n' }); return { cut: STALL } }],
   ['it ran on another model', () => ({ cut: { ...STALL, model: 'claude-haiku-5-5' } })],
   ['it ran on another provider', () => ({ cut: { ...STALL, provider: 'codex' } })],
+  ['its real route is unknown', () => ({ cut: { ...STALL, routeUnknown: true } })],
 ]) {
   test(`cut off: nothing of the try is kept when ${name}; every case is asked again`, async () => {
     const t = await setup({
@@ -1889,6 +1894,56 @@ for (const [name, first] of [
     assert.equal(logged(out, /finished before the tester was cut off/), false)
   })
 }
+
+test('cut off: Hermes naming the provider of the role is the same route', async () => {
+  const t = await setup({ spec: SPEC3, tester: cutOnce({ ...STALL, provider: 'anthropic' }) })
+  ready(await t.engine.execute(t.id, {}))
+  assert.deepEqual(keysOf(t, 1), ['AC1#3'])
+})
+
+test('cut off: a quota hit of a non-Claude tester pauses with its cases; no Claude tester takes over its evidence folder', async () => {
+  const t = await setup({ spec: SPEC3, tester: cutOnce({ ok: false, error: 'usage limit reached' }) })
+  t.engine.d.roles = () => ({ ...resolveRoles(catalog), tester: { provider: 'codex', model: 'gpt-x' } })
+  const paused = await t.engine.execute(t.id, {})
+  assert.equal(paused.stage, 'paused', JSON.stringify(paused.blocked ?? paused.notes))
+  assert.equal(t.of('tester').length, 1)
+  ready(await t.engine.execute(t.id, {}))
+  assert.deepEqual(keysOf(t, 1), ['AC1#3'])
+})
+
+for (const [which, of] of [['the kept case', 0], ['the other case', 1]]) {
+  test(`cut off: an unnumbered report with the input of a kept case fills no place, even with the expected text of ${which}`, async () => {
+    const asked = []
+    const t = await setup({
+      spec: SPEC.replace(/- AC1 · browser[^\n]*/, '- AC1 · CLI (node app.js) · input: run it · expected: exits 0'),
+      tester: (i, n) => (n === 1 ? { 'AC1#2': null, cut: STALL } : {}),
+      manifest: (i, flows) => {
+        const [flow, cases] = Object.entries(flows)[0]
+        asked.push(cases[0])
+        if (asked.length === 1) return { flows: [{ name: flow, cases }] }
+        const { surface, input, expected } = asked[of]
+        return { flows: [{ name: flow, cases: [{ ...cases[0], criterion: 'AC1', surface, input, expected }] }] }
+      },
+    })
+    waits(await t.engine.execute(t.id, {}))
+    assert.deepEqual(statusesOf(t), ['pass', 'not-run'])
+  })
+}
+
+test('later rounds: an unnumbered repeat of a case kept from the earlier round does not prove the one asked again', async () => {
+  const spec = SPEC.replace('open the page', 'run it')
+  const t = await later((a) => put(a.cwd, { 'ui/Button.tsx': 'export const B = 2\n' }), {
+    spec,
+    manifest: (i, flows) => {
+      const [flow, cases] = Object.entries(flows)[0]
+      if (cases.length === 2) return { flows: [{ name: flow, cases }] }
+      return { flows: [{ name: flow, cases: [{ ...cases[0], criterion: 'AC1', surface: 'CLI (node app.js)', expected: 'prints 2' }] }] }
+    },
+  })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.deepEqual(statusesOf(t), ['pass', 'not-run'])
+})
 
 test('cut off: a tester the backend refused for its model keeps nothing and is not asked again', async () => {
   const t = await setup({ spec: SPEC3, tester: () => ({ cut: { ok: false, mismatch: true, error: 'tester ran on model x, not y' } }) })

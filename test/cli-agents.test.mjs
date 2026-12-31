@@ -5,7 +5,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { alive, cpuSince, descendantCpu } from '../src/proc.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { buildCommand, parseResult, extractJson, isUsageLimit, sameModel, streamRun, cliAgentBackend, defaultHarness, noPushEnv, noForgeEnv, testerEnv, READ_ONLY_ROLES } from '../src/cli-agents.js'
+import { buildCommand, parseResult, extractJson, isUsageLimit, sameModel, streamRun, cliAgentBackend, defaultHarness, noPushEnv, noForgeEnv, testerEnv, READ_ONLY_ROLES, routeMismatch } from '../src/cli-agents.js'
 import { REVIEW_SCHEMA } from '../src/briefs.js'
 import { runAgent as nativeAgent } from '../src/agents.js'
 
@@ -483,6 +483,57 @@ test('backend: a Hermes run with the requested provider and model succeeds; a si
   const wrong = await backend({ role: 'reviewer', route: sonnet, prompt: 'x', cwd: dir })
   delete process.env.FAKE_MODEL
   assert.equal(wrong.mismatch, true)
+})
+
+/** A tester on a fake Hermes that is killed before its usage file; `rows`: [session, model, provider, task] of a throwaway state.db. */
+async function killedHermes({ rows, line = 'Session: s-1' }) {
+  const dir = mkdtempSync(join(tmpdir(), 'ardhan-fake-'))
+  if (rows) {
+    const { DatabaseSync } = await import('node:sqlite')
+    const db = new DatabaseSync(join(dir, 'state.db'))
+    db.exec("CREATE TABLE session_model_usage (session_id TEXT, model TEXT, billing_provider TEXT, task TEXT NOT NULL DEFAULT '')")
+    for (const row of rows) db.prepare('INSERT INTO session_model_usage VALUES (?, ?, ?, ?)').run(...row)
+    db.close()
+  }
+  const hermes = fakeProgram(dir, 'hermes', `
+    console.error(${JSON.stringify(line)})
+    console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: '', model: argv[argv.indexOf('-m') + 1] }))
+    setInterval(() => {}, 1000)`)
+  const res = await cliAgentBackend({ host: 'hermes', exe: { hermes }, env: { HERMES_HOME: dir }, idleMs: 1000 })({ role: 'tester', route: sonnet, prompt: 'x', cwd: dir })
+  assert.equal(res.stopReason, 'stalled', res.error)
+  return res
+}
+
+test('backend: a killed Hermes tester has a known route only when every call Hermes recorded for it ran on the requested one', async () => {
+  const own = ['s-1', sonnet.model, 'anthropic', '']
+  const cases = {
+    'one matching route': [{ rows: [own] }, true],
+    'a helper on another model': [{ rows: [own, ['s-1', 'claude-haiku-5-5', 'anthropic', 'cache_warm']] }, true],
+    'another session on another model': [{ rows: [own, ['s-2', 'claude-haiku-5-5', 'anthropic', '']] }, true],
+    'a fallback to another model': [{ rows: [own, ['s-1', 'claude-haiku-5-5', 'anthropic', '']] }, false],
+    'a fallback to another provider': [{ rows: [own, ['s-1', sonnet.model, 'openrouter', '']] }, false],
+    'only a helper row': [{ rows: [['s-1', sonnet.model, 'anthropic', 'cache_warm']] }, false],
+    'no row': [{ rows: [] }, false],
+    'no database': [{}, false],
+    'no session id': [{ rows: [own], line: 'starting' }, false],
+  }
+  await Promise.all(Object.entries(cases).map(async ([name, [input, known]]) => {
+    const res = await killedHermes(input)
+    assert.equal(!res.routeUnknown && !routeMismatch(sonnet, res), known, name)
+  }))
+})
+
+test('a cut Claude turn is judged by the last real model of the parent, not by its limit message', () => {
+  const said = (model, parent) => ({ type: 'assistant', ...(parent ? { parent_tool_use_id: parent } : {}), message: { model, content: [] } })
+  const cut = (...events) => parseResult('claude', { code: 124, stdout: [{ type: 'system', subtype: 'init', model: sonnet.model }, ...events].map((e) => JSON.stringify(e)).join('\n'), stderr: '', route: sonnet })
+  const wrong = cut(said('claude-haiku-5-5'), said('<synthetic>'))
+  assert.equal(wrong.model, 'claude-haiku-5-5')
+  assert.equal(routeMismatch(sonnet, wrong), 'model')
+  const right = cut(said('claude-haiku-5-5', 'toolu_1'), said('<synthetic>')) // a subagent's model is not the parent's
+  assert.equal(right.model, sonnet.model)
+  assert.equal(routeMismatch(sonnet, right), null)
+  assert.equal(routeMismatch(sonnet, { provider: 'anthropic', model: sonnet.model }), null) // Hermes' name for claude
+  assert.equal(routeMismatch(sonnet, { provider: 'openai-codex', model: sonnet.model }), 'provider')
 })
 
 test('backend: a stalled agent is stopped and says so', async () => {

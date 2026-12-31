@@ -111,7 +111,12 @@ flowchart LR
   have left), and there is no retry when no case is left. A retry that is cut keeps its finished cases the same way; only a case with no
   kept result is recorded `not-run` with the reason, and the run waits on the main chat (below). Kept cases are saved with the run, so a
   resume after a pause or a stop asks only for the rest, for the same commit, spec and user decisions. Nothing is kept from a try that
-  changed the worktree, ran on another model or provider, or whose manifest is unreadable or refused. A cut try's recording of a whole
+  changed the worktree, ran on another model or provider, or whose manifest is unreadable or refused. On a Hermes host a killed try
+  (a stall, the time limit) writes no usage file, so its route is read from the model calls Hermes recorded for its session (`state.db`
+  in the Hermes home): its cases are kept only when every call of its own ran on the requested model and provider, and nothing is kept
+  when that cannot be read (a Node without `node:sqlite` too). A fallback in the very last call before the cut may not be recorded yet.
+  A tester that hits a quota pauses the run; no other model takes its place. A broken `.json` file in a cut try's evidence is removed.
+  A cut try's recording of a whole
   flow is dropped (it can be incomplete); the media of each kept case stay. A remaining case that relied on state a kept case left must
   set it up again; nothing checks that. The UI and UX reviewers start after the tester answers. A team task, or a spec with no cases, starts no tester.
   A case that names several criteria (`AC5, AC7`, `AC5–AC7`) is written under the first one, with `(also proves AC7)` in its expected text. Any other
