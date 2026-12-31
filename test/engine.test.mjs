@@ -1615,7 +1615,7 @@ test('security table of a run: after the branch moves, the verdict on the old co
 })
 
 test('security table of a run with a tester: a proof page that cannot take the last table keeps the run from READY', async () => {
-  const { out } = await tableRun({
+  const { out, again, subagents } = await tableRun({
     files: { 'auth/login.js': 'export const ok = 1\n' }, spec: PROOF_SPEC, review: () => met,
     security: async (n, req, id) => {
       const page = join(proofDir(id), 'index.html')
@@ -1628,6 +1628,13 @@ test('security table of a run with a tester: a proof page that cannot take the l
   assert.equal(out.stage, 'blocked', JSON.stringify(out.notes))
   assert.equal(out.blocked.reason, 'proof_unavailable')
   assert.match(out.blocked.detail, /security table of the proof report was not updated/)
+  // a plain resume finishes it: nothing is open, so the round only checks and reviews
+  rmSync(join(proofDir(out.id), 'index.html'), { recursive: true })
+  const before = subagents.calls.length
+  const resumed = await again()
+  assert.equal(resumed.stage, 'ready', JSON.stringify(resumed.blocked ?? resumed.notes))
+  assert.deepEqual(subagents.calls.slice(before).map((c) => c.role).filter((r) => r === 'repairer' || r === 'implementer'), [])
+  assert.match(readFileSync(join(proofDir(out.id), 'index.html'), 'utf8'), /<th scope="row">Security reviewer<\/th><td>passed<\/td>/)
 })
 
 test('security table of a team run: one record for the whole branch, from the run\'s own check', async () => {

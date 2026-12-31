@@ -2141,7 +2141,9 @@ export class Engine {
     // Resumed with hits of the local security checks open: the installed checks may have been corrected since, so a saved hit they no
     // longer give is dropped. Read from the first phase's base, where a continued run's hit may come from. A run that could not check
     // everything (a registry that did not answer) drops nothing.
-    let cleared = false // no item is left: nothing to repair, the first round only checks and reviews
+    // no item is left: nothing to repair, the first round only checks and reviews. Also a unit stopped after a round that left
+    // none (the proof page could not be written, a usage limit at the last push): a repairer would have nothing to fix.
+    let cleared = firstVisit && !items.length && firstRound > 1
     if (firstVisit && items.some((i) => i.local)) {
       const base = this.d.store.get(runId).worktree?.firstBase ?? wt.baseCommit
       const sec = await this.securityChecks(runId, { task, cwd: wt.path, base, seen: (ctx.npmSeen ??= new Map()), signal })
