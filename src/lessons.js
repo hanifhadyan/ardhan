@@ -113,9 +113,12 @@ export function clearLessons(repo) {
 }
 
 /** File names many folders share: one of them alone in a lesson does not say which file is meant. */
-const SHARED_NAME = /^(index|page|layout|route|main|app|readme)\.[a-z0-9]+$/
+const SHARED_NAME = /^(index|page|layout|route|main|app|readme)(\.[a-z0-9]+)?$/
 /** A word that names a file without a slash: an extension, or a file that has none. */
-const FILE_NAME = /\.[a-z0-9]+$|^(dockerfile|jenkinsfile)$/i
+const FILE_NAME = /\.[a-z0-9]+$|^(dockerfile|jenkinsfile|makefile)$/i
+/** The base name of another file without an extension (LICENSE, Gemfile), known only from the paths worked on. */
+// shortcut: a capital marks it, so the "or" of an `and/or` path is no file, and a lower-case `bin/tool` needs its folder in the lesson.
+const BARE_NAME = /^[^.*]*[A-Z][^.*]*$/
 /** tsc writes `file(line,col)`. A route group `(shop)` follows a slash, so it stays. */
 const LINE_COL = /(?<![\s/(])\(\d+(,\d+)?\)(?![\w/])/g
 
@@ -138,12 +141,12 @@ function trimPath(word) {
   return t
 }
 
-/** The paths and file names written in prose (a lesson, a goal, a repair item), with `/` as the separator. Specs: ticket.js scopePaths. */
+/** The paths and file names written in prose (a lesson, a goal, a repair item), with `/` as the separator. `names`: more bare words that count, lower case. Specs: ticket.js scopePaths. */
 // shortcut: a path with spaces is read as two words; quote handling when a repo has such folders.
-export function pathsIn(text) {
+export function pathsIn(text, names) {
   const words = String(text ?? '').replace(/\\/g, '/').replace(LINE_COL, '').match(/(?:[^\s"'`,;<>|={]|\{[^}\s]*\})+/g) ?? []
   // check output is untrusted and can hold huge words: none that long is a path, and trimPath is quadratic
-  return words.filter((w) => w.length <= 300).map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t))
+  return words.filter((w) => w.length <= 300).map(trimPath).filter((t) => t.includes('/') || FILE_NAME.test(t) || names?.has(t.toLowerCase()))
 }
 
 const comparable = (p) => String(p).replace(/\\/g, '/').toLowerCase().replace(/(:\d+(-\d+)?)+$/, '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
@@ -179,6 +182,7 @@ function reaches(glob, folder) {
 export function rankLessons(lessons, paths = []) {
   const mine = [...new Set(paths.flatMap((p) => braces(comparable(p))).filter(Boolean))]
   const names = new Set(mine.map((p) => p.slice(p.lastIndexOf('/') + 1)))
+  const bare = new Set(paths.map((p) => String(p).replace(/\\/g, '/').replace(/(:\d+(-\d+)?)+$/, '').split('/').pop()).filter((n) => BARE_NAME.test(n)).map((n) => n.toLowerCase()))
   const named = (word) => {
     const t = comparable(word)
     if (!t || t.includes('*')) return false
@@ -186,7 +190,7 @@ export function rankLessons(lessons, paths = []) {
     const folder = word.endsWith('/') || !/[^/]\.[a-z0-9]+$/.test(t)
     return mine.some((p) => pathsOverlap(t, p) || (folder && p.includes('*') && reaches(p, t)))
   }
-  const relevant = new Set(mine.length ? (lessons ?? []).filter((l) => pathsIn(l.text).some(named)) : [])
+  const relevant = new Set(mine.length ? (lessons ?? []).filter((l) => pathsIn(l.text, bare).some(named)) : [])
   return [...(lessons ?? [])].sort((a, b) => relevant.has(b) - relevant.has(a) || (b.hits || 0) - (a.hits || 0) || (b.at || 0) - (a.at || 0))
 }
 

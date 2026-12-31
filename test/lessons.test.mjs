@@ -224,6 +224,14 @@ test('rankLessons: a glob covers the folders it can hold a file in, and no other
   assert.deepEqual(relevant(['src/*.js', '*.js'], texts), [])
 })
 
+test('rankLessons: a file without an extension matches by its bare name, shared names and prose words do not', () => {
+  assert.equal(relevant(['build/Makefile'], ['Check the Makefile before changing targets.']).length, 1)
+  assert.equal(relevant(['LICENSE'], ['Keep the year in the LICENSE.', 'Sign the license header.']).length, 2)
+  assert.equal(relevant(['ci/Gemfile:3'], ['Pin rails in the Gemfile']).length, 1)
+  assert.deepEqual(relevant(['docs/README', 'src/App'], ['Read the README.', 'The App starts slowly.']), [])
+  assert.deepEqual(relevant(['and/or', 'test/', 'src/auth'], ['Use it or lose it.', 'Add a test for auth.']), [])
+})
+
 test('rankLessons: route folders with brackets or parentheses match literally', () => {
   const texts = ['Keep (in app/(shop)/[id]) server only.', 'See app/(shop)/[id]/page.tsx.', 'The [locale]/(auth) group needs a guard.']
   assert.deepEqual(relevant(['app/(shop)/[id]/page.tsx'], texts), texts.slice(0, 2))

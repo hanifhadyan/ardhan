@@ -36,9 +36,15 @@ export function lessonsBlock(lessons, paths) {
 
 /** What an engineer works on: its task's files, else the spec's scope paths, and the files its repair items name. */
 function workPaths(worktree, task, spec, items) {
-  const slashed = (p) => String(p).replace(/\\/g, '/').toLowerCase()
-  // a stack trace or a reviewer may give the absolute path, and a lesson names a file from the repo root
-  const inTree = (p) => (worktree ? slashed(p).split(`${slashed(worktree)}/`).pop() : p)
+  const slashed = (p) => String(p).replace(/\\/g, '/')
+  // a stack trace or a reviewer may give the absolute path, and a lesson names a file from the repo root.
+  // The case stays: a capital marks a file without an extension (lessons.js).
+  const root = worktree ? `${slashed(worktree).toLowerCase()}/` : ''
+  const inTree = (p) => {
+    const path = slashed(p)
+    const at = root ? path.toLowerCase().lastIndexOf(root) : -1
+    return at < 0 ? path : path.slice(at + root.length)
+  }
   return [...(task?.files ?? scopePaths(spec)), ...(items ?? []).flatMap((i) => [i.file, ...pathsIn(i.text)]).filter(Boolean).map(inTree)]
 }
 

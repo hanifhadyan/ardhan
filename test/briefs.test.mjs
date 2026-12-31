@@ -669,6 +669,12 @@ test('briefs: a tsc `file(line,col)` or `file(line)` item counts as that file, a
   }
 })
 
+test('briefs: a file without an extension counts, from task files and from an absolute item path', () => {
+  const lessons = [...OFTEN, lesson('Check the Makefile before changing targets.'), lesson('Keep the LICENSE year.')]
+  const items = [{ file: '/W/LICENSE', text: 'stale' }]
+  assert.deepEqual(shown(implementerBrief({ ...base, task: { ...task, files: ['build/Makefile'] }, round: 2, items, lessons })).slice(0, 2), ['Check the Makefile before changing targets.', 'Keep the LICENSE year.'])
+})
+
 test('briefs: of more than 5 relevant lessons, most hits and then newest are shown', () => {
   const lessons = [1, 2, 3, 4, 5, 6, 7].map((n) => lesson(`src/a.js ${n}`, n === 2 ? 3 : 1, n))
   assert.deepEqual(shown(implementerBrief({ ...base, spec: SCOPE_SPEC, round: 1, lessons })), [2, 7, 6, 5, 4].map((n) => `src/a.js ${n}`))
