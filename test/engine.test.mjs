@@ -1436,18 +1436,25 @@ const PROOF_SPEC = '# Pay\n## Goal\npay\n## Acceptance criteria\n- [ ] AC1: paid
 
 /**
  * A real-git run for the security table. The implementer writes `files`, the repairer `fixed`, the code reviewer and the security
- * reviewer answer `review(n)` / `security(n)`; `npm` answers a registry lookup; `spec` with a Real test case adds a tester.
+ * reviewer answer `review(n)` / `security(n)`; `npm` answers a registry lookup (else: every name is old); `spec` with a Real test
+ * case adds a tester. `base`: files committed before the run; `again` resumes it.
  */
-async function tableRun({ files, fixed, review = () => clear, security = () => clear, npm, spec } = {}) {
+async function tableRun({ base, files, fixed, review = () => clear, security = () => clear, npm, spec } = {}) {
   const repo = await makeRepo()
+  if (base) {
+    for (const [f, text] of Object.entries(base)) writeFileSync(join(repo, f), text)
+    await git(run, repo, ['add', '-A'])
+    await git(run, repo, ['commit', '-q', '-m', 'base'])
+  }
   process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
   const store = new Store()
   const write = (req, fs) => { for (const [f, text] of Object.entries(fs)) { mkdirSync(join(req.cwd, f, '..'), { recursive: true }); writeFileSync(join(req.cwd, f), text) } }
+  let r
   const subagents = fakeSubagents(async (role, req, n) => {
     if (role === 'implementer') write(req, files)
     if (role === 'repairer' && fixed) write(req, fixed)
-    if (role === 'reviewer') return review(n)
-    if (role === 'security-reviewer') return security(n)
+    if (role === 'reviewer') return review(n, req, r.id)
+    if (role === 'security-reviewer') return security(n, req, r.id)
     if (role === 'tester') {
       const evidence = /Evidence folder: (\S+)/.exec(req.prompt[0].text)[1]
       const [c] = realTestCases(spec)
@@ -1459,9 +1466,10 @@ async function tableRun({ files, fixed, review = () => clear, security = () => c
   const answered = { code: 0, stdout: JSON.stringify({ 'time.created': '2020-01-02T00:00:00.000Z' }), stderr: '', ms: 0, timedOut: false }
   const runner = (argv, opts) => (!argv.includes('npm') ? run(argv, opts) : argv.includes('view') ? (npm?.() ?? answered) : { ...answered, stdout: '' })
   const engine = new Engine({ run: runner, store, subagents, roles: () => resolveRoles(catalog) })
-  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'pay' }), ...(spec && { spec: { title: 'Pay', text: spec, sha256: sha256(spec) }, criteria: parseCriteria(spec) }) })
+  r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'pay' }), ...(spec && { spec: { title: 'Pay', text: spec, sha256: sha256(spec) }, criteria: parseCriteria(spec) }) })
   const out = await engine.execute(r.id, {})
-  return { out, subagents, roles: subagents.calls.map((c) => c.role) }
+  const again = () => { store.update(r.id, freshAttempts); return engine.execute(r.id, {}) }
+  return { out, again, subagents, roles: subagents.calls.map((c) => c.role) }
 }
 const tableOf = (out) => securityTable(out.security, out.ready?.head ?? out.verified?.head)
 const resultsOf = (out) => tableOf(out).map((r) => r.result)
@@ -1547,6 +1555,79 @@ test('security table of a run with a tester: the proof page shows the reviewer\'
   const results = [...page.matchAll(/<tr><th scope="row">[^<]*<\/th><td>([^<]*)<\/td>/g)].map((m) => m[1])
   assert.deepEqual(results, resultsOf(out))
   assert.equal(results[5], 'passed')
+})
+
+test('security table of a run: a tracked file a passing check rewrites is not checked, for its rules and the reviewer', async () => {
+  const { out } = await tableRun({
+    base: { 'check.mjs': "import { writeFileSync } from 'node:fs'\nwriteFileSync('app.js', 'export const a = 9\\n')\n" },
+    files: { 'auth/login.js': 'export const ok = 1\\n' },
+  })
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  const table = tableOf(out)
+  assert.deepEqual([table[0].result, table[2].result, table[5].result], ['not checked', 'nothing to check', 'not checked'])
+  assert.match(table[0].proof, /app\.js: differs from the commit/)
+  assert.match(table[5].proof, /the worktree held uncommitted changes/)
+})
+
+test('security table of a resumed run: the fixed checks it runs again replace the earlier dependency result', async () => {
+  let down = false
+  const { out, again } = await tableRun({
+    files: { 'src/pay.js': `export const k = '${SECRET}'\n`, 'package.json': '{"name":"x","version":"1.0.0","dependencies":{"old-pkg":"1.0.0"}}\n' },
+    npm: () => (down ? { code: 1, stdout: '', stderr: 'npm error code ECONNRESET', ms: 0, timedOut: false } : undefined),
+  })
+  assert.equal(out.stage, 'blocked')
+  assert.equal(out.security.checks[4].result, 'passed')
+  down = true
+  const resumed = await again()
+  assert.equal(resumed.stage, 'blocked')
+  assert.deepEqual([resumed.security.checks[4].result, resumed.security.checks[4].why], ['not-checked', 'npm view exited 1: npm error code ECONNRESET'])
+})
+
+test('security table of a run: a passed security verdict is kept when the code reviewer gives no answer or pauses the run', async () => {
+  for (const [review, stage] of [[() => ({ text: 'no result' }), 'blocked'], [() => { throw new Error('usage limit reached') }, 'paused']]) {
+    const { out } = await tableRun({ files: { 'auth/login.js': 'export const ok = 1\n' }, review })
+    assert.equal(out.stage, stage, JSON.stringify(out.blocked ?? out.notes))
+    assert.deepEqual([out.security.reviewer.result, out.security.reviewer.judged], ['passed', out.security.head])
+  }
+})
+
+test('security table of a run: a security reviewer stopped by a usage limit is not checked', async () => {
+  const { out } = await tableRun({ files: { 'auth/login.js': 'export const ok = 1\n' }, security: () => { throw new Error('usage limit reached') } })
+  assert.equal(out.stage, 'paused', JSON.stringify(out.blocked ?? out.notes))
+  const line = securityTable(out.security, out.security.head)[5]
+  assert.deepEqual([line.result, line.proof.startsWith('needed, but no answer')], ['not checked', true])
+})
+
+test('security table of a run: after the branch moves, the verdict on the old commit is not checked for the new one', async () => {
+  // a full-stage check runs after the review: its commit moves the branch off the reviewed commit, and the next round's checks fail
+  const { out } = await tableRun({
+    base: {
+      '.ardhan/project.json': JSON.stringify({ checks: { unit: 'node check.mjs', full: { command: 'node full.mjs', stage: 'full' } }, maxRounds: 4, lessons: false }),
+      'full.mjs': "import { writeFileSync } from 'node:fs'\nimport { execFileSync } from 'node:child_process'\nwriteFileSync('app.js', 'export const a = BUG\\n')\nexecFileSync('git', ['commit', '-qam', 'moved'])\n",
+    },
+    files: { 'auth/login.js': 'export const ok = 1\n' },
+  })
+  assert.equal(out.stage, 'blocked', JSON.stringify(out.notes))
+  assert.ok(out.notes.some((n) => /the branch moved after/.test(n.text)), JSON.stringify(out.notes))
+  const table = securityTable(out.security, (await git(run, out.worktree.path, ['rev-parse', 'HEAD'])).stdout.trim())
+  assert.deepEqual([...new Set(table.map((r) => r.result))], ['not checked'])
+  assert.match(table[5].proof, /^last judged at /)
+})
+
+test('security table of a run with a tester: a proof page that cannot take the last table keeps the run from READY', async () => {
+  const { out } = await tableRun({
+    files: { 'auth/login.js': 'export const ok = 1\n' }, spec: PROOF_SPEC, review: () => met,
+    security: async (n, req, id) => {
+      const page = join(proofDir(id), 'index.html')
+      for (let i = 0; i < 600 && !existsSync(page); i++) await new Promise((r) => setTimeout(r, 100))
+      rmSync(page)
+      mkdirSync(page) // the tester's page is there; the refresh after the review cannot read it
+      return clear
+    },
+  })
+  assert.equal(out.stage, 'blocked', JSON.stringify(out.notes))
+  assert.equal(out.blocked.reason, 'proof_unavailable')
+  assert.match(out.blocked.detail, /security table of the proof report was not updated/)
 })
 
 test('security table of a team run: one record for the whole branch, from the run\'s own check', async () => {
