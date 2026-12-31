@@ -73,6 +73,7 @@
   .sum { display: flex; gap: 12px; flex-wrap: wrap; margin: 4px 0 10px; font-size: 13px; color: var(--mute); } .sum b { color: var(--tx); }
   aside > * { animation: in .18s var(--ease); } .list > * { margin-bottom: 7px; }
   .card .top { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; } .card b { font-size: 15px; } .card small { display: block; } .since { font: 12px var(--mono); color: var(--mute); align-self: start; }
+  .project { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 18px 0 7px; } .project:first-child { margin-top: 0; }
   .portrait { width: 44px; height: 49px; image-rendering: pixelated; flex: none; }
   .card .now, .now { display: flex; gap: 7px; align-items: baseline; margin-top: 5px; min-width: 0; } .now code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--violet); align-self: center; } .dot.still { background: #7b6b74; }
@@ -294,13 +295,25 @@
     if (st.who === null) return fillCrew(all)
     fillOne(all.filter((j) => j.who === st.who))
   }
-  const crewFrame = () => [el('h2', null, 'Live crew'), el('div', { class: 'sum', id: 'sum' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }), el('div', { class: 'list', id: 'asks' }), el('div', { id: 'plans' })]
-  const syncCards = (list) => sync($('cards'), list, keyOf, (j) => el('button', { class: 'card', click: () => pickWho(j.who) }), fillCard)
+  const crewFrame = () => [el('h2', null, 'Live crew'), el('div', { class: 'sum', id: 'sum' }), el('div', { class: 'list', id: 'cards' }), el('p', { id: 'none' }), el('div', { id: 'plans' })]
+  const makeCard = (j) => el('button', { class: 'card', click: () => pickWho(j.who) })
+  const syncCards = (list) => sync($('cards'), list, keyOf, makeCard, fillCard)
+  const makeAsk = (r) => el('button', { class: 'card need', click: () => pickRun(r.id) })
+  const fillAsk = (r) => [el('b', { class: 'warn' }, `${r.name} needs you`), el('small', null, r.wait.ask)]
+  const fillProject = ({ name, jobs, asks }) => [el('span', null, name || 'No project'), el('small', null, jobs.length > 0 && `${jobs.length} working`, jobs.length > 0 && asks.length > 0 && ' · ', asks.length > 0 && el('span', { class: 'warn' }, `${asks.length} ${asks.length === 1 ? 'needs' : 'need'} you`))]
+  /** One flat keyed list, by project in the order of the project filter: its header, who works there, then what waits for the user. */
+  const byProject = (list, asks) => [...new Set([...list.map((j) => j.run.project), ...asks.map((r) => r.project)])].sort().flatMap((name) => {
+    const mine = list.filter((j) => j.run.project === name), waits = asks.filter((r) => r.project === name)
+    return [
+      { key: `project ${name}`, x: { name, jobs: mine, asks: waits }, make: () => el('h3', { class: 'project' }), fill: fillProject },
+      ...mine.map((x) => ({ key: keyOf(x), x, make: makeCard, fill: fillCard })),
+      ...waits.map((x) => ({ key: x.id, x, make: makeAsk, fill: fillAsk })),
+    ]
+  })
   function fillCrew(all) {
     const list = all.filter((j) => shown(j.run)), asks = needy().filter(shown)
     sync($('sum'), [[all.length, 'working'], [needy().length, 'need you'], [new Set(open().map((r) => r.project)).size, 'projects']], (x) => x[1], () => el('span'), ([n, word]) => [el('b', null, n), ` ${n === 1 ? word.replace(/^need /, 'needs ').replace(/s$/, '') : word}`])
-    sync($('asks'), asks, (r) => r.id, (r) => el('button', { class: 'card need', click: () => pickRun(r.id) }), (r) => [el('b', { class: 'warn' }, `${r.name} needs you`), el('small', null, r.wait.ask)])
-    syncCards(list)
+    sync($('cards'), byProject(list, asks), (c) => c.key, (c) => c.make(c.x), (c) => c.fill(c.x))
     sync($('plans'), st.plans, (p) => p.provider, () => el('div', { class: 'plan' }), fillPlan)
     $('none').textContent = !st.loaded ? 'Loading…' : list.length || asks.length ? '' : open().length ? 'Nobody is working on this right now.' : 'The office is quiet: no open run. Start one in chat with /ardhan run <goal>.'
   }

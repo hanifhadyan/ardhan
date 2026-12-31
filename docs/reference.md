@@ -825,7 +825,8 @@ proof. Otherwise it offers "show me the preview" first, which the hook never rea
 
 What it shows:
 
-- **Crew cards.** One per running worker: run, step, model, effort, new tokens per minute, the current action with its file, and the
+- **Crew cards.** Grouped under a header per project, which counts who works there and which runs need you; those runs are listed in the same group.
+  One card per running worker: run, step, model, effort, new tokens per minute, the current action with its file, and the
   criterion, Done-when line or real-test case it works on. Only a coworker with recorded work is at its desk and types; the others read "idle"
   and spend the time elsewhere in the room (a coffee, a book, a nap on the sofa) until work calls them back.
   Ardhan's own steps, such as installing dependencies and running the checks, are Echo's and use no model.
