@@ -104,7 +104,16 @@ flowchart LR
   `<ARDHAN_HOME>/proof/<RUN>/tester/r<round>-<id>/` (kept cases keep their folder). Its shell starts with a clean environment: your `DATABASE_URL` and cloud credentials are not in it. A case that needs credentials, a paid service or a device is `not-run`, reason
   "needs the main chat". The engine merges its manifest into `<proof>/manifest.json` and runs the proof report, so `mr-section.md`
   exists with no manual step. A `fail` case becomes a `test:<AC>:<n>` repair item and marks that criterion failed; `not-run` makes
-  no item. A tester that gives no usable answer after one retry has every case recorded `not-run` with the reason, and the run waits on the main chat (below). The UI and UX reviewers start after the tester answers. A team task, or a spec with no cases, starts no tester.
+  no item. The tester adds each case to its manifest as soon as that case is finished, and replaces the file as a whole.
+  When a try ends without a usable answer (a stall, its time limit, a crash, a usage limit, a stop), the cases its manifest reports as
+  `pass` or `fail` are kept if they pass the same redaction and manifest checks as a finished tester's; a kept `fail` makes its repair item.
+  The one retry is asked only for the other cases, its brief says that other cases are already proven (it sets up any state they would
+  have left), and there is no retry when no case is left. A retry that is cut keeps its finished cases the same way; only a case with no
+  kept result is recorded `not-run` with the reason, and the run waits on the main chat (below). Kept cases are saved with the run, so a
+  resume after a pause or a stop asks only for the rest, for the same commit, spec and user decisions. Nothing is kept from a try that
+  changed the worktree, ran on another model or provider, or whose manifest is unreadable or refused. A cut try's recording of a whole
+  flow is dropped (it can be incomplete); the media of each kept case stay. A remaining case that relied on state a kept case left must
+  set it up again; nothing checks that. The UI and UX reviewers start after the tester answers. A team task, or a spec with no cases, starts no tester.
   A case that names several criteria (`AC5, AC7`, `AC5–AC7`) is written under the first one, with `(also proves AC7)` in its expected text. Any other
   bullet in the section that is not a full case is refused at plan time, for a planner's spec and a `--spec-file` alike, so no case is skipped unseen.
   The planner is asked to write each `## Real test` flow for one platform (web or a mobile OS) and to name it in every surface;
@@ -146,8 +155,8 @@ flowchart LR
   `1280px and 390px`, `light and dark`, `reduced motion`, `system animations removed`), do not stop a split. Each tester
   has its own detached checkout of the revision under test, port, data folder, database and evidence folder, and may write
   only its own evidence and data folders. The two checkouts install their dependencies at the same time; a failed or
-  stopped install leaves neither behind. A side that does not answer is asked once more in a new checkout on fresh
-  resources; the other keeps its proof. One proof comes out, in spec order. One tester runs everything when the cases are all
+  stopped install leaves neither behind. A side that does not answer is asked once more, for the cases it had not finished, in a new
+  checkout on fresh resources; each side keeps its own finished cases, and the other keeps its proof. One proof comes out, in spec order. One tester runs everything when the cases are all
   on one side; a flow or a case's surface mixes the two; a surface is not plainly one of them (a physical phone, a device
   name, bare "mobile", iOS, CLI); a case's text names shared or earlier state, another case or the other side (an Android
   case that mentions the web, HTTP, the API or the database, or writes an HTTP method and path such as `POST /login`; an HTTP or database case that mentions an "app" that is not the
