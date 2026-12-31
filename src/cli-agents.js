@@ -298,6 +298,9 @@ const NO_SKILL_HINTS = { SKILL_AUTOROUTE_DISABLE: '1' }
 const CODEX_CALLS = new Set(['command_execution', 'mcp_tool_call', 'web_search'])
 const MAX_LINE = 8 * 1024 * 1024
 
+/** A call id as text; '' when the value is no usable id (an object would never match itself again). */
+const callId = (v) => (typeof v === 'string' || Number.isFinite(v) ? String(v) : '')
+
 /** Add to and remove from `open` (call ids) what one stream line says started or ended: Claude, Codex and Hermes. */
 function followCalls(line, open) {
   let e
@@ -306,15 +309,17 @@ function followCalls(line, open) {
     if (/^\s*\{|"tool_result"|"item\.completed"/.test(line)) open.clear()
     return
   }
-  if (e?.type === 'tool_use' && e.tool_call_id) open.add(e.tool_call_id) // Hermes
-  else if (e?.type === 'tool_result') open.delete(e.tool_call_id)
+  const start = (v) => { if (callId(v)) open.add(callId(v)) }
+  const end = (v) => { if (callId(v)) open.delete(callId(v)); else open.clear() } // an end with no usable id may be any call's
+  if (e?.type === 'tool_use') start(e.tool_call_id) // Hermes
+  else if (e?.type === 'tool_result') end(e.tool_call_id)
   else if (e?.type === 'assistant' || e?.type === 'user') { // Claude
     for (const b of Array.isArray(e.message?.content) ? e.message.content : []) {
-      if (b?.type === 'tool_use' && b.id) open.add(b.id)
-      else if (b?.type === 'tool_result') open.delete(b.tool_use_id)
+      if (b?.type === 'tool_use') start(b.id)
+      else if (b?.type === 'tool_result') end(b.tool_use_id)
     }
-  } else if (e?.type === 'item.started' && CODEX_CALLS.has(e.item?.type) && e.item.id) open.add(e.item.id)
-  else if (e?.type === 'item.completed') open.delete(e.item?.id)
+  } else if (e?.type === 'item.started' && CODEX_CALLS.has(e.item?.type)) start(e.item.id)
+  else if (e?.type === 'item.completed') end(e.item?.id)
   else if (e?.type === 'result' || e?.type === 'turn.completed' || e?.type === 'turn.failed') open.clear() // the turn is over
 }
 
