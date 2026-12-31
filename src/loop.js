@@ -1,9 +1,9 @@
 // The automatic loop: when an agent turn is about to end, decide whether its change needs checks, run them, and
 // either let the turn close or steer the failures back so the same agent repairs them. Pure decisions live in
 // decide(); the plugin (index.js) does the I/O.
-import { levelOf, detectChecks, projectConfig, hasTests, jsWorkspace, installCommand, installEnv, homeInstallScripts, skippedScriptHint, tail } from './checks.js'
+import { levelOf, detectChecks, projectConfig, hasTests, jsWorkspace, installCommand, installEnv, homeInstallScripts, skippedScriptHint, namesFolder, tail } from './checks.js'
 import { runChecks, checkItems, baseRecord, isHarnessFailure, ranNoTest } from './runner.js'
-import { changedSince, fingerprint, baseline as takeBaseline, linkedPart, depFolders, linkFolderDeps, unlinkDepLinks } from './repo.js'
+import { changedSince, fingerprint, baseline as takeBaseline, linkedPart, depFolders, linkFolderDeps, unlinkDepLinks, installBlocker, ownFolder } from './repo.js'
 import { git, commandArgv } from './proc.js'
 import { mkdirSync, mkdtempSync, existsSync, readFileSync, copyFileSync, symlinkSync, lstatSync, realpathSync } from 'node:fs'
 import { join, dirname, isAbsolute, sep } from 'node:path'
@@ -26,18 +26,20 @@ const sameDeps = (a, b) => DEP_INPUTS.every((f) => {
  * install there (its packages need their own node_modules); any other repo links its node_modules/.venv. With `exactDeps` a link is made
  * only when the dependency inputs (package.json, lockfiles, …) are the same as in `repo`: a JS base whose differ is installed from its
  * own lockfile, a Python one cannot be, so it is an error. Without a root package.json, the package folders the configured checks name
- * are linked or installed by the run worktree's rule (repo.js). `work` answers `{ value }` or `{ error }`. Returns that, or `{ error }` (and
+ * are linked or installed by the run worktree's rule (repo.js); `work(dir, failed)` gets those that got nothing ([{folder, error,
+ * reason, hint}]) and answers `{ value }` or `{ error }`. Returns that, or `{ error }` (and
  * `reason`: the same in words that hold no command output, safe to store and publish) when the checkout could not be made or was
  * disturbed while `work` ran (another process or a cleanup may have removed or moved the folder: then the result is not about `commit`).
  * The checkout is in a folder of its own in the temp folder, always removed; what a killed process leaves there is pruned (temp.js).
  */
-async function withCheckout(run, repo, commit, { key, timeoutMs, signal, exactDeps = false }, work) {
+async function withCheckout(run, repo, commit, { key, timeoutMs, signal, exactDeps = false, onNote = () => {} }, work) {
   let box
   try { box = mkdtempSync(join(tmpdir(), 'ardhan-base-')) } catch (e) {
     const reason = `no folder for the base checkout (${e.code ?? 'error'})`
     return { error: reason, reason }
   }
   const wt = join(box, `wt-${key}-${process.pid}-${randomBytes(4).toString('hex')}`)
+  let linked = false
   try {
     const add = await git(run, repo, ['worktree', 'add', '--detach', '--force', wt, commit])
     if (add.code !== 0) return { error: `git worktree add failed: ${tail(add.stderr, 5)}`, reason: 'git worktree add failed' }
@@ -63,27 +65,36 @@ async function withCheckout(run, repo, commit, { key, timeoutMs, signal, exactDe
         try { symlinkSync(join(repo, dep), join(wt, dep), 'junction') } catch { /* no link: the work may error */ }
       }
     }
-    // the root is done above; a base without a root package.json has its dependencies in package folders
+    // not part of the root's install and links above: here a failed folder costs only the checks that name it
+    const failed = []
     if (!existsSync(join(wt, 'package.json'))) {
       const { folders, error } = await depFolders(run, wt, detectChecks(wt, projectConfig(repo)).checks)
       if (error) return { error, reason: 'the package folders of the base could not be listed' }
       for (const folder of folders) {
         const dir = join(wt, folder)
-        if (existsSync(join(dir, 'node_modules')) || linkFolderDeps(repo, folder, dir)) continue
-        const failed = await installIn(dir, folder)
-        if (failed) return failed
+        if (ownFolder(wt, folder)) { // asked again: an earlier folder's install may have replaced this one
+          if (existsSync(join(dir, 'node_modules'))) continue
+          linked = true
+          if (await linkFolderDeps(run, repo, wt, folder)) continue
+        }
+        const why = installBlocker(wt, folder)
+        const bad = why ? { error: `${folder}: not installed, ${why}`, reason: `${folder}: not installed, ${why}` } : await installIn(dir, folder)
+        if (bad) failed.push({ folder, ...bad })
       }
     }
-    const out = await work(wt)
+    const out = await work(wt, failed)
     if (out.error) return out
     if (!existsSync(wt) || (await git(run, wt, ['rev-parse', 'HEAD'])).stdout.trim() !== commit) return { error: 'the baseline tree was disturbed while the checks ran' }
     return out
   } finally {
-    // git follows a junction on Windows: the links go first, and git removes nothing while one is left (removeTree never follows one).
+    // git follows a junction on Windows: the links go first, and nothing is removed while one may be left.
     // A removal that rejects must neither keep the folder nor replace the error of the work
-    if (unlinkDepLinks(wt)) await git(run, repo, ['worktree', 'remove', '--force', wt]).catch(() => {})
-    // a dependency junction that git left is unlinked, never followed; a folder that stays does not change the result
-    await removeTree(box).catch(() => {})
+    const left = []
+    if (unlinkDepLinks(wt, { repo, ...(linked && { all: true }), onFail: (path, why) => left.push(`${path} (${why})`) })) {
+      await git(run, repo, ['worktree', 'remove', '--force', wt]).catch(() => {})
+      // a dependency junction that git left is unlinked, never followed; a folder that stays does not change the result
+      await removeTree(box).catch(() => {})
+    } else onNote(`the base checkout is kept: ${left[0]}`)
   }
 }
 
@@ -102,12 +113,19 @@ export async function baseFailuresAt(run, repo, commit, checks, { cacheDir, time
   const dir = cacheDir || join(tmpdir(), 'ardhan-baseline')
   const file = join(dir, `${key}.json`)
   if (existsSync(file)) { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { /* recompute */ } }
-  const out = await withCheckout(run, repo, commit, { key, timeoutMs, signal }, async (wt) => {
-    const { results } = await runChecks(run, wt, list, { timeoutMs, signal })
+  let partial = false
+  const out = await withCheckout(run, repo, commit, { key, timeoutMs, signal, onNote }, async (wt, failed) => {
+    // a check that names a folder with no dependencies is not compared (its failures count); the others are
+    const able = list.filter((c) => !failed.some((f) => namesFolder(c.command, f.folder)))
+    partial = failed.length > 0
+    if (partial && !able.length) return { error: failed[0].error }
+    for (const f of failed) onNote(`baseline without ${f.folder}: ${f.error}`)
+    const { results } = await runChecks(run, wt, able, { timeoutMs, signal })
     const broken = results.find((r) => r.status === 'ERROR')
     return broken ? { error: `check \`${broken.name}\` returned ERROR` } : { value: baseRecord(results) } // the base could not be checked: do not trust it
   })
   if (out.error) { onNote(`baseline could not run: ${out.error}`); return {} }
+  if (partial) return out.value // not cached: the install may succeed next time
   mkdirSync(dir, { recursive: true })
   atomicWrite(file, JSON.stringify(out.value))
   return out.value
@@ -173,7 +191,8 @@ export async function regressionGate(run, repo, { worktree, baseCommit, files, c
   let base
   if (existsSync(file)) { try { base = JSON.parse(readFileSync(file, 'utf8')) } catch { /* recompute */ } }
   if (!base) {
-    const out = await withCheckout(run, repo, baseCommit, { key, timeoutMs, signal, exactDeps: true }, async (wt) => {
+    const out = await withCheckout(run, repo, baseCommit, { key, timeoutMs, signal, exactDeps: true, onNote }, async (wt, failed) => {
+      if (failed.length) return failed[0]
       const state = async () => (await git(run, wt, ['status', '--porcelain', '--untracked-files=no'])).stdout
       if (await state()) return { error: 'setting up the base changed tracked files: it is no longer the base commit' }
       for (const f of files) {

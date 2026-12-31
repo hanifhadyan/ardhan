@@ -10,7 +10,7 @@ import { alive, git, gitIdentity, NO_GIT_SELECTORS } from './proc.js'
 import { AGENT_DIRS, DEFAULT_RISKY, detectChecks, homeProjectFile, appMapFile, levelOf, onlyTests, projectConfig, saveMrReviewer, hasTests, roundChecks, finalChecks, installCommand, jsWorkspace, installEnv, homeInstallScripts, skippedScriptHint, repoPrefs, repoPrefsPath } from './checks.js'
 import { runChecks, checkItems, isConfigError } from './runner.js'
 import { testGroups, laneCheckouts, platformOf, porcelainDirty } from './parallel-test.js'
-import { changes, head, fingerprint, depsStamp, depFolders, linkFolderDeps, unlinkLink, unlinkDepLinks, LOCKS, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes } from './repo.js'
+import { changes, head, fingerprint, depsStamp, depFolders, linkFolderDeps, linkStands, unlinkLink, unlinkDepLinks, ownFolder, depState, linkLeft, installBlocker, LOCKS, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes } from './repo.js'
 import { securityGate, securityHits, pushBlocker } from './security-checks.js'
 import { runAgent, isQuotaError } from './agents.js'
 import { READ_ONLY_ROLES, isUsageLimit } from './cli-agents.js'
@@ -193,13 +193,9 @@ function preexistingHint(results, preexisting, repo, installHint) {
   return ''
 }
 
-/** Remove a node_modules LINK only (never recurse through a junction into the main checkout's packages). */
+/** Remove a node_modules LINK only (never recurse through a junction into the main checkout's packages) → one was removed. */
 function unlinkDeps(dir) {
-  const nm = join(dir, 'node_modules')
-  try {
-    if (!(lstatSync(nm).isSymbolicLink() || realpathSync(nm) !== nm)) return false
-  } catch { return false }
-  return unlinkLink(nm)
+  return depState(dir) === 'link' && unlinkLink(join(dir, 'node_modules'))
 }
 
 /** A role with no usable model (a bad override): the run is blocked before any agent of its stage starts. */
@@ -800,6 +796,7 @@ export class Engine {
     this.d = deps
     this.active = new Map() // runId → AbortController
     this.retros = new Map() // runId → promise of its background retro (never rejects)
+    this.failedInstalls = new Map() // runId → `folder\0stamp` of the package installs that failed in this execution
     this.remotes = new Map() // runId → { push, forge }, read before the agents run; in memory only (a push URL can hold a token)
     this.identities = new Map() // runId → promise of the repo's commit identity, read once per run
     this.guarded = new Map() // worktree path → the open window of guarded agents there: { n running, baseline promise, roles, closing promise }
@@ -1407,9 +1404,10 @@ export class Engine {
       const now = (await git(this.d.run, run.repo, ['rev-parse', '--verify', '-q', `refs/heads/${branch}^{commit}`])).stdout.trim()
       if (now !== tip) throw new Error(`${why}: the branch moved from ${tip ? tip.slice(0, 8) : '(none)'} to ${now.slice(0, 8) || '(none)'} while checking, so nothing was removed. Push or reset it, then start again`)
       if (task) {
-        if (!unlinkDepLinks(wt.path)) throw new Error(`${why}: a linked node_modules there could not be removed, so nothing was removed`)
+        const left = this.linksLeft(holder.id, wt.path, holder.repo)
+        if (left) throw new Error(`${why}: a linked node_modules there could not be removed, so nothing was removed: ${left}`)
         const r = await this.queueWorktree(run.repo, ['remove', wt.path])
-        unlinkDepLinks(wt.path) // git cannot delete deep node_modules paths on Windows, see removeWorktree
+        this.linksLeft(holder.id, wt.path, holder.repo) // git cannot delete deep node_modules paths on Windows, see removeWorktree
         if (existsSync(wt.path)) throw new Error(`${why}: it could not be removed (no force was used): ${(r.stderr || r.stdout).trim().slice(0, 200) || `exit ${r.code}`}`)
         await this.queueWorktree(run.repo, ['prune'])
         this.d.store.update(holder.id, (x) => { x.tasks.find((y) => y.id === task.id).worktree.removed = true })
@@ -1726,6 +1724,7 @@ export class Engine {
       await this.ticketStarted(runId, !run.worktree)
       const compress = this.compressor(runId, style)
       const depsTried = new Set() // a stamp whose install was tried is not tried again in this execution
+      this.failedInstalls.delete(runId)
       const wt = await this.step(runId, 'worktree', 'Worktree + deps', async () => {
         const w = await this.worktree(runId)
         // install dependencies when the worktree has none, or the lockfile or a manifest changed since the last install (node projects)
@@ -2329,10 +2328,10 @@ export class Engine {
         inherited = inherited.filter((p) => left.has(p))
       }
       if (!inherited.length) await this.commitLeftovers(runId, wt)
+      await this.requireWorkTree(run, wt) // the worktree can lose its link mid-round: an empty diff would then read as no_change
       // The lockfile or a manifest changed (by the agent, or a commit taken over): node_modules is stale → install in the worktree.
       await this.syncDeps(runId, wt, ctx.depsTried, signal)
       const after = await fingerprint(this.d.run, wt.path)
-      await this.requireWorkTree(run, wt) // the worktree can lose its link mid-round: an empty diff would then read as no_change
       // 2a. a stalled or timed-out agent (or a failed repair lane): a failed attempt, the next one goes on from the worktree as it is
       if (!impl.ok) {
         const how = impl.stopReason ?? 'error'
@@ -2741,6 +2740,8 @@ export class Engine {
                 install: async (dir) => {
                   for (const { folder, path } of await this.depTrees(runId, { path: dir })) {
                     if (!existsSync(join(wt.path, folder, 'node_modules')) || !(await depsStamp(this.d.run, path))) continue
+                    const why = installBlocker(dir, folder)
+                    if (why) throw new Error(`dependency install refused${folder && ` in ${folder}`}: ${why}`)
                     const { r, hint } = await this.runInstall(installCommand(path, { repo: run.repo }), path, run.repo, jobSignal)
                     if (hint) note(hint)
                     if (r.code !== 0) throw new Error(`dependency install failed${folder && ` in ${folder}`}: ${String(r.stderr).trim().split('\n').at(-1).slice(0, 200)}`)
@@ -3060,19 +3061,23 @@ export class Engine {
   }
 
   /**
-   * Where the dependencies of the checkout `wt` go (repo.js depFolders), as `{ folder, path }`; what is left alone is logged
-   * once per run. Preparing and syncing go through this list.
+   * Where the dependencies of the checkout `wt` go (repo.js depFolders), as `{ folder, path, root }`; what is left alone is logged
+   * once per run. Preparing and syncing go through this list. Throws when the folders cannot be listed.
    */
   async depTrees(runId, wt) {
     const run = this.d.store.get(runId)
     const { folders, skipped, error } = await depFolders(this.d.run, wt.path, detectChecks(wt.path, projectConfig(run.repo)).checks)
-    if (error) this.log({ id: runId }, `package folders not looked up in ${wt.path}: ${error}`)
-    const fresh = skipped.map((s) => `${s.folder}: package folder left alone, ${s.why}`).filter((t) => !this.d.store.get(runId).depsSkipped?.includes(t)) // read again: two tasks look at once
-    if (fresh.length) {
-      this.d.store.update(runId, (x) => { (x.depsSkipped ??= []).push(...fresh) })
-      for (const text of fresh) this.log({ id: runId }, text)
-    }
-    return folders.map((folder) => ({ folder, path: folder ? join(wt.path, folder) : wt.path }))
+    if (error) throw new Error(`package folders could not be listed in ${wt.path}: ${error}`)
+    for (const s of skipped) this.leftAlone(runId, s.folder, s.why)
+    return folders.map((folder) => ({ folder, path: folder ? join(wt.path, folder) : wt.path, root: wt.path }))
+  }
+
+  /** Say once per run that a package folder is left alone. */
+  leftAlone(runId, folder, why) {
+    const text = `${folder}: package folder left alone, ${why}`
+    if (this.d.store.get(runId).depsSkipped?.includes(text)) return // read now: two tasks look at once
+    this.d.store.update(runId, (x) => { (x.depsSkipped ??= []).push(text) })
+    this.log({ id: runId }, text)
   }
 
   /**
@@ -3080,11 +3085,48 @@ export class Engine {
    * to the main checkout's node_modules, so nothing written there can reach the user's checkout or another worktree.
    */
   async prepareDeps(runId, wt, opts) {
-    for (const t of await this.depTrees(runId, wt)) await this.prepareFolder(runId, t, opts)
+    const trees = await this.depTrees(runId, wt)
+    this.dropObsolete(runId, wt, trees)
+    for (const t of trees) await this.prepareFolder(runId, t, opts)
+  }
+
+  /** The links of packages that are no longer listed (lockfile or manifest gone, folder renamed, no check names it) and their stamps go. */
+  dropObsolete(runId, wt, trees) {
+    const run = this.d.store.get(runId)
+    const keep = [wt.path, ...trees.map((t) => t.path)]
+    unlinkDepLinks(wt.path, { repo: run.repo, keep, ...(run.depDirs?.length && { all: true }), onFail: (path, why) => this.log({ id: runId }, `an obsolete node_modules link may be left: ${path} (${why})`) })
+    const gone = Object.keys(run.deps ?? {}).filter((p) => p.startsWith(join(wt.path, sep)) && !keep.includes(p) && !linkLeft(p))
+    if (gone.length) this.d.store.update(runId, (x) => { for (const p of gone) { delete x.deps[p]; delete x.depsHint?.[p] } })
+  }
+
+  /**
+   * Asked right before a package folder is linked, unlinked or installed (an earlier install may have replaced it): it must
+   * still be a folder of the checkout, and a link it has must still match the main checkout, else it goes. → usable.
+   */
+  async checkFolder(runId, t, link = true) {
+    if (!ownFolder(t.root, t.folder)) { this.leftAlone(runId, t.folder, 'it is a link, or is reached through one'); return false }
+    if (depState(t.path) !== 'link' || (link && await linkStands(this.d.run, this.d.store.get(runId).repo, t.root, t.folder))) return true
+    this.log({ id: runId }, `${t.folder}: its node_modules link no longer matches the main checkout: replacing it`)
+    if (unlinkDeps(t.path)) return true
+    this.log({ id: runId }, `${t.folder}: the node_modules link could not be removed: nothing is installed through it`)
+    return false
+  }
+
+  /** A package folder whose node_modules the engine makes: never staged, and its links are looked for before a removal. */
+  madeDeps(runId, folder) {
+    if (!this.d.store.get(runId).depDirs?.includes(folder)) this.d.store.update(runId, (x) => { (x.depDirs ??= []).push(folder) })
+  }
+
+  /** Remove the dependency links of the checkout `path` before it is removed → null, or what is left ('path (why)'). */
+  linksLeft(runId, path, repo) {
+    let left = null
+    unlinkDepLinks(path, { repo, ...(this.d.store.get(runId)?.depDirs?.length && { all: true }), onFail: (p, why) => { left ??= `${p} (${why})` } })
+    return left
   }
 
   async prepareFolder(runId, wt, { link = true, signal } = {}) {
     const fs = await import('node:fs')
+    if (wt.folder && !(await this.checkFolder(runId, wt, link))) return
     if (!fs.existsSync(join(wt.path, 'package.json')) || fs.existsSync(join(wt.path, 'node_modules'))) return
     // Nothing to install: no lockfile and no dependencies declared.
     const hasLock = LOCKS.some((f) => fs.existsSync(join(wt.path, f)))
@@ -3100,7 +3142,8 @@ export class Engine {
     const workspace = link && jsWorkspace(wt.path)
     if (workspace) this.log({ id: runId }, `${wt.folder ? `${wt.folder}: ` : ''}a JS workspace: installing dependencies in the worktree (no link)`)
     if (wt.folder) {
-      if (link && linkFolderDeps(run.repo, wt.folder, wt.path)) {
+      this.madeDeps(runId, wt.folder) // recorded before the link or the install: a crash still leaves it listed
+      if (link && await linkFolderDeps(this.d.run, run.repo, wt.root, wt.folder)) {
         this.log({ id: runId }, `linked ${wt.folder}/node_modules from the main checkout (same lockfile)`)
         return this.markDeps(runId, wt)
       }
@@ -3127,13 +3170,21 @@ export class Engine {
 
   async installDeps(runId, wt, signal) {
     const repo = this.d.store.get(runId)?.repo
+    const blocker = installBlocker(wt.root ?? wt.path, wt.folder ?? '')
+    if (blocker) return void this.log({ id: runId }, `${wt.folder ? `${wt.folder}: ` : ''}dependencies not installed, ${blocker}`)
+    // a package folder's failed install is not repeated for the same files in this execution, whichever step or checkout asks
+    const key = wt.folder && `${wt.folder}\0${await this.installStamp(runId, wt)}`
+    if (key && this.failedInstalls.get(runId)?.has(key)) return
+    if (wt.folder) this.madeDeps(runId, wt.folder)
     const argv = installCommand(wt.path, { repo })
     const where = wt.folder ? ` in ${wt.folder}` : ''
     this.stage(runId, this.d.store.get(runId)?.kind === 'review' ? 'review' : 'implement', { activity: `installing dependencies${where} (${argv.join(' ')})` })
     const { r, hint } = await this.runInstall(argv, wt.path, repo, signal)
     this.d.store.update(runId, (x) => { if (hint) (x.depsHint ??= {})[wt.path] = hint; else delete x.depsHint?.[wt.path] }) // a later check that fails without saying why still names it
-    if (r.code !== 0) this.log({ id: runId }, `dependency install failed${where} (checks may error): ${r.stderr.slice(-300)}${hint && ` (${hint})`}`)
-    else {
+    if (r.code !== 0) {
+      if (key) this.failedInstalls.set(runId, (this.failedInstalls.get(runId) ?? new Set()).add(key))
+      this.log({ id: runId }, `dependency install failed${where} (checks may error): ${r.stderr.slice(-300)}${hint && ` (${hint})`}`)
+    } else {
       if (hint) this.log({ id: runId }, `${wt.folder ? `${wt.folder}: ` : ''}${hint}`)
       await this.markDeps(runId, wt)
     }
@@ -3164,7 +3215,8 @@ export class Engine {
     for (const d of manifests.stdout.split('\0').filter(Boolean).map((f) => dirname(f))) {
       const dir = join(wt.path, d)
       if (!existsSync(dir) || realpathSync(dir) !== join(root, d)) continue // reached through a link: not this worktree's folder
-      if (!unlinkDeps(dir)) rmSync(join(dir, 'node_modules'), { recursive: true, force: true, maxRetries: 3 })
+      unlinkDeps(dir)
+      if (depState(dir) === 'real') rmSync(join(dir, 'node_modules'), { recursive: true, force: true, maxRetries: 3 }) // never below a link
     }
   }
 
@@ -3174,10 +3226,13 @@ export class Engine {
    * `tried` holds the stamps already attempted in this execution, so a failing install is not repeated every round.
    */
   async syncDeps(runId, wt, tried, signal) {
-    for (const t of await this.depTrees(runId, wt)) await this.syncFolder(runId, t, tried, signal)
+    const trees = await this.depTrees(runId, wt)
+    this.dropObsolete(runId, wt, trees)
+    for (const t of trees) await this.syncFolder(runId, t, tried, signal)
   }
 
   async syncFolder(runId, wt, tried, signal) {
+    if (wt.folder && !(await this.checkFolder(runId, wt))) return // before the stamp: the main checkout may have moved under a link
     const stamp = await this.installStamp(runId, wt)
     if (!stamp) return
     const present = () => existsSync(join(wt.path, 'node_modules'))
@@ -3194,6 +3249,7 @@ export class Engine {
       this.d.store.update(runId, (x) => { delete x.baseFailures; delete x.regression })
     }
     unlinkDeps(wt.path) // a link is replaced by a real install or a fresh link (prepareFolder checks it against the stamp); a real folder is installed over
+    if (linkLeft(wt.path)) return void this.log({ id: runId }, `${wt.folder ? `${wt.folder}: ` : ''}node_modules is still a link that could not be removed: nothing is installed through it`)
     // toggled: never a link to the main checkout's node_modules, which was not installed for this setting
     if (!toggled && !present()) await this.prepareFolder(runId, wt, { signal })
     else await this.installDeps(runId, wt, signal)
@@ -3206,6 +3262,9 @@ export class Engine {
     const st = await git(this.d.run, wt.path, ['status', '--porcelain'])
     if (!st.stdout.trim()) return
     await git(this.d.run, wt.path, ['add', '-A'])
+    // the dependencies of package folders are never part of the change, whatever .gitignore says
+    const made = this.d.store.get(runId).depDirs ?? []
+    if (made.length) await git(this.d.run, wt.path, ['reset', '-q', '--', ...made.map((f) => `:(literal)${f}/node_modules`)])
     await git(this.d.run, wt.path, ['commit', '-q', '--no-gpg-sign', '-m', 'chore: commit leftover changes'], { env: await this.identity(runId) })
   }
 
@@ -3942,9 +4001,10 @@ export class Engine {
     for (const t of this.d.store.get(runId)?.tasks ?? []) {
       const tw = t.worktree
       if (!tw?.path || tw.removed) continue
-      if (!unlinkDepLinks(tw.path)) {
+      const linked = this.linksLeft(runId, tw.path, this.d.store.get(runId).repo)
+      if (linked) {
         left = true
-        this.log({ id: runId }, `kept the worktree of ${t.id} (${tw.path}): a linked node_modules there could not be removed`)
+        this.log({ id: runId }, `kept the worktree of ${t.id} (${tw.path}): a linked node_modules there could not be removed: ${linked}`)
         continue
       }
       // a repair that could not commit its work (or never got to): forced removal would lose it
@@ -3986,17 +4046,17 @@ export class Engine {
     if (!wt?.path || wt.removed || this.active.has(runId)) return false
     if (!safe && !(await this.dropTaskWorktrees(runId))) return false // keep the run's worktree; a later call retries the tasks left
     try { await this.d.orca?.close?.(this.d.store.get(runId)) } catch { /* Orca never keeps a worktree */ }
-    if (!unlinkDepLinks(wt.path)) {
-      this.log({ id: runId }, `kept the worktree ${wt.path}: a linked node_modules there could not be removed`)
+    const linked = this.linksLeft(runId, wt.path, run.repo)
+    if (linked) {
+      this.log({ id: runId }, `kept the worktree ${wt.path}: a linked node_modules there could not be removed: ${linked}`)
       try { await this.d.orca?.kept?.(this.d.store.get(runId), 'worktree kept: a linked node_modules could not be removed') } catch { /* Orca never keeps a worktree */ }
       return false
     }
     const r = await git(this.d.run, run.repo, ['worktree', 'remove', ...(safe ? [] : ['--force']), wt.path])
     // git cannot delete deep node_modules paths on Windows ("Filename too long"); node can. The links are gone, so
     // this only ever deletes the worktree's own files.
-    const unlinked = unlinkDepLinks(wt.path)
-    const linkLeft = !unlinked || (() => { try { const nm = join(wt.path, 'node_modules'); return lstatSync(nm).isSymbolicLink() || realpathSync(nm) !== nm } catch { return false } })()
-    if (!safe && r.code !== 0 && existsSync(wt.path) && !linkLeft && /ardhan(-wt|[\\/]worktrees)/.test(wt.path)) {
+    const stillLinked = this.linksLeft(runId, wt.path, run.repo)
+    if (!safe && r.code !== 0 && existsSync(wt.path) && !stillLinked && /ardhan(-wt|[\\/]worktrees)/.test(wt.path)) {
       try { rmSync(wt.path, { recursive: true, force: true, maxRetries: 3 }) } catch { /* reported below */ }
     }
     if (existsSync(wt.path)) {
@@ -4345,7 +4405,8 @@ export class Engine {
     for (const tree of trees) {
       const { repo, path } = tree
       try {
-        if (!unlinkDepLinks(path)) { left.push(tree); this.log({ id: runId }, `could not remove the review worktree ${path}: a linked node_modules there could not be removed`); continue } // never followed into the main checkout's packages
+        const linked = this.linksLeft(runId, path, repo)
+        if (linked) { left.push(tree); this.log({ id: runId }, `could not remove the review worktree ${path}: a linked node_modules there could not be removed: ${linked}`); continue } // never followed into the main checkout's packages
         await git(this.d.run, repo, ['worktree', 'remove', '--force', path])
         if (existsSync(path) && path.startsWith(mine)) rmSync(path, { recursive: true, force: true, maxRetries: 3 })
         await git(this.d.run, repo, ['worktree', 'prune'])

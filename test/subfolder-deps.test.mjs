@@ -2,7 +2,8 @@
 // dependencies in run, task, review and base checkouts, and every link goes before a checkout is removed.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, readdirSync, lstatSync, existsSync, rmSync, symlinkSync } from 'node:fs'
+import fs, { mkdtempSync, writeFileSync, mkdirSync, readdirSync, readFileSync, lstatSync, existsSync, rmSync, symlinkSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
@@ -64,8 +65,8 @@ function fakeSubagents(script) {
   }
 }
 
-/** The real runner, except an install (recorded; it makes node_modules). `fail`: the folder whose install fails. */
-function recordingRunner({ fail } = {}) {
+/** The real runner, except an install (recorded; it makes node_modules). `fail`: the folder (or a test of the cwd) whose install fails. */
+function recordingRunner({ fail, onInstall } = {}) {
   const installs = []
   const removed = [] // per `git worktree remove`: the node_modules links the tree still had then
   const links = (root) => (existsSync(root) ? readdirSync(root, { withFileTypes: true }).flatMap((e) => {
@@ -76,7 +77,8 @@ function recordingRunner({ fail } = {}) {
     const [cmd, ...rest] = argv[0] === 'cmd' && argv[3] === '/c' ? argv.slice(4) : argv // win32: `cmd /d /s /c npm ci …`
     if (cmd === 'npm' && rest[0] === 'ci') {
       installs.push(opts.cwd)
-      if (fail && opts.cwd.endsWith(fail)) return { code: 1, stdout: '', stderr: 'npm error code EBADENGINE', ms: 0, timedOut: false }
+      onInstall?.(opts.cwd)
+      if (fail && (typeof fail === 'function' ? fail(opts.cwd) : opts.cwd.endsWith(fail))) return { code: 1, stdout: '', stderr: 'npm error code EBADENGINE', ms: 0, timedOut: false }
       put(opts.cwd, 'node_modules/.ok')
       return { code: 0, stdout: '', stderr: '', ms: 0, timedOut: false }
     }
@@ -194,7 +196,7 @@ test('AC3: the marker lockfile and package.json decide the link; no marker or a 
     installed(repo, 'web', marker)
     const path = await linkedWorktree(repo)
     for (const [f, text] of Object.entries(changed)) put(path, `web/${f}`, text)
-    assert.equal(linkFolderDeps(repo, 'web', join(path, 'web')), linked, name)
+    assert.equal(await linkFolderDeps(run, repo, path, 'web'), linked, name)
     assert.equal(existsSync(join(path, 'web', 'node_modules')), linked, name)
   }
 })
@@ -203,11 +205,11 @@ test('AC3: a folder that is a JS workspace, or a repo that needs real installs, 
   process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
   const workspace = await makeRepo({ folders: ['web'], files: { 'web/package.json': '{"name":"web","workspaces":["a"]}\n' } })
   installed(workspace, 'web')
-  assert.equal(linkFolderDeps(workspace, 'web', join(await linkedWorktree(workspace), 'web')), false)
+  assert.equal(await linkFolderDeps(run, workspace, await linkedWorktree(workspace), 'web'), false)
   const repo = await makeRepo({ folders: ['web'] })
   installed(repo, 'web')
   put(process.env.ARDHAN_HOME, 'repo-prefs.json', JSON.stringify({ [repo]: { realDeps: true } }))
-  assert.equal(linkFolderDeps(repo, 'web', join(await linkedWorktree(repo), 'web')), false)
+  assert.equal(await linkFolderDeps(run, repo, await linkedWorktree(repo), 'web'), false)
 })
 
 test('AC3: a review worktree installs each folder, never links', async () => {
@@ -287,7 +289,11 @@ test('AC4: unlinkDepLinks removes links only; real node_modules and what links p
   mkdirSync(join(root, 'web'))
   symlinkSync(join(target, 'node_modules'), join(root, 'web', 'node_modules'), 'junction')
   symlinkSync(target, join(root, 'elsewhere'), 'junction') // never walked into
-  assert.equal(unlinkDepLinks(root), true)
+  symlinkSync(join(root, 'real'), join(root, 'web', 'other'), 'junction')
+  mkdirSync(join(root, 'own'))
+  symlinkSync(join(root, 'real', 'node_modules'), join(root, 'own', 'node_modules'), 'junction') // leads nowhere near the main checkout
+  assert.equal(unlinkDepLinks(root, { repo: target }), true)
+  assert.ok(isLink(join(root, 'own', 'node_modules')))
   assert.ok(!existsSync(join(root, 'web', 'node_modules')))
   assert.ok(existsSync(join(root, 'real', 'node_modules', 'keep')))
   assert.ok(existsSync(join(target, 'node_modules', 'keep')))
@@ -314,7 +320,7 @@ test('AC5: the base checkout has the folders too, so a failure of the change is 
   assert.deepEqual(mainFiles(repo), before)
 })
 
-test('AC5: with no main install the base folders are installed; a failed one means the base was not checked', async () => {
+test('AC5: with no main install the base folders are installed; a failed one is logged with its folder', async () => {
   const repo = await makeRepo()
   process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
   const commit = (await git(run, repo, ['rev-parse', 'HEAD'])).stdout.trim()
@@ -403,4 +409,253 @@ test('AC7, E6: a failed install is logged with the folder and not repeated for t
   assert.equal(installsIn(join(out.worktree.path, 'api')), 1)
   assert.ok(notes(out).some((n) => /dependency install failed in api .*EBADENGINE/.test(n)))
   assert.ok(out.pendingItems.some((i) => /TestDeps_api/.test(i.text)))
+})
+
+// --- repair: links the engine must not commit, keep, install through or lose track of ---
+
+/** The run worktree's folders, prepared the way a run does it (syncDeps), with the recorder of installs. */
+async function prepared({ repoOpts = {}, runnerOpts, main = ['web', 'api'] } = {}) {
+  const repo = await makeRepo(repoOpts)
+  for (const f of main) installed(repo, f)
+  const rec = recordingRunner(runnerOpts)
+  const t = setup(repo, { runner: rec.rec })
+  const path = await linkedWorktree(repo)
+  await t.engine.syncDeps(t.id, { path }, new Set())
+  return { repo, t, path, ...rec, sync: () => t.engine.syncDeps(t.id, { path }, new Set()), web: join(path, 'web'), said: () => notes(t.store.get(t.id)).join('\n') }
+}
+/** `fs[name]` throws `code` for the paths `when` picks, until `restore`. */
+function failing(t, name, when, code = 'EPERM') {
+  const real = fs[name]
+  const m = t.mock.method(fs, name, (p, ...rest) => { if (when(String(p))) throw Object.assign(new Error(code), { code }); return real(p, ...rest) })
+  syncBuiltinESMExports()
+  const restore = () => { m.mock.restore(); syncBuiltinESMExports() }
+  t.after(restore)
+  return restore
+}
+const committed = async (wt) => (await git(run, wt, ['ls-tree', '-r', '--name-only', 'HEAD'])).stdout.split('\n').filter((f) => /node_modules/.test(f))
+/** Symlinks in git need Developer Mode on Windows: skip there when it is off. */
+function canLinkDirs() {
+  const d = mkdtempSync(join(tmpdir(), 'ardhan-probe-'))
+  try { symlinkSync(d, join(d, 'l'), 'dir'); return true } catch { return false }
+}
+
+test('a link that .gitignore does not ignore (node_modules/) is not kept or committed', async () => {
+  const repo = await makeRepo({ files: { '.gitignore': 'node_modules/\n' } })
+  installed(repo, 'web'); installed(repo, 'api')
+  const before = mainFiles(repo)
+  const t = setup(repo, { script: implement(), runner: recordingRunner().rec })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked))
+  // git on Windows takes a junction for a folder, so the rule covers it there
+  if (process.platform !== 'win32') for (const f of ['web', 'api']) assert.ok(!isLink(join(out.worktree.path, f, 'node_modules')))
+  assert.deepEqual(await committed(out.worktree.path), [])
+  assert.deepEqual(mainFiles(repo), before)
+})
+
+test('with no ignore rule at all a run commits neither linked nor installed dependencies', async () => {
+  for (const main of [['web', 'api'], []]) {
+    const repo = await makeRepo({ files: { '.gitignore': 'dist\n' } })
+    for (const f of main) installed(repo, f)
+    const t = setup(repo, { script: implement(), runner: recordingRunner().rec })
+    const out = await t.engine.execute(t.id, {})
+    assert.equal(out.stage, 'ready', JSON.stringify(out.blocked))
+    assert.ok(existsSync(join(out.worktree.path, 'web', 'node_modules', '.ok')))
+    assert.deepEqual(await committed(out.worktree.path), [])
+  }
+})
+
+test('a package with a local folder dependency is installed, never linked to the main checkout code', async () => {
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  for (const [field, spec] of [['dependencies', 'file:../shared'], ['dependencies', 'link:../shared'], ['dependencies', 'portal:../shared'], ['dependencies', '../shared'], ['overrides', 'file:../shared']]) {
+    const repo = await makeRepo({ folders: ['web'], files: { 'web/package.json': `{"name":"web","${field}":{"shared":"${spec}"}}\n`, 'shared/package.json': PKG('shared') } })
+    installed(repo, 'web')
+    assert.equal(await linkFolderDeps(run, repo, await linkedWorktree(repo), 'web'), false, spec)
+  }
+})
+
+test('a link that cannot be removed: nothing is installed or removed through it', async (t) => {
+  const p = await prepared()
+  const before = mainFiles(p.repo)
+  const stuck = (path) => path === join(p.web, 'node_modules')
+  failing(t, 'unlinkSync', stuck); failing(t, 'rmdirSync', stuck)
+  // the installScripts toggle: the stored stamp is from the other setting, so node_modules is removed first
+  p.t.store.update(p.t.id, (x) => { x.deps[p.web] = 'older' })
+  await p.sync()
+  assert.equal(p.installsIn(p.web), 0)
+  assert.deepEqual(mainFiles(p.repo), before)
+  // a changed lockfile: the link is stale and has to be replaced
+  put(p.web, 'package-lock.json', '{"lockfileVersion":2}\n')
+  await p.sync()
+  assert.equal(p.installsIn(p.web), 0)
+  assert.deepEqual(mainFiles(p.repo), before)
+  assert.match(p.said(), /web: the node_modules link could not be removed/)
+})
+
+test('a package that loses its lockfile loses its link and stamp before the next check', async () => {
+  const p = await prepared()
+  const before = mainFiles(p.repo)
+  assert.ok(isLink(join(p.web, 'node_modules')))
+  rmSync(join(p.web, 'package-lock.json'))
+  await p.sync()
+  assert.ok(!existsSync(join(p.web, 'node_modules')))
+  assert.equal(p.t.store.get(p.t.id).deps[p.web], undefined)
+  assert.ok(isLink(join(p.path, 'api', 'node_modules')))
+  assert.deepEqual(mainFiles(p.repo), before)
+})
+
+test('a link is revalidated: the main checkout moved to another lockfile, so the folder is installed', async () => {
+  const p = await prepared()
+  assert.ok(isLink(join(p.web, 'node_modules')))
+  put(p.repo, 'web/package-lock.json', '{"lockfileVersion":2}\n')
+  const before = mainFiles(p.repo)
+  await p.sync()
+  assert.deepEqual(p.installs, [p.web])
+  assert.ok(!isLink(join(p.web, 'node_modules')))
+  assert.deepEqual(mainFiles(p.repo), before)
+})
+
+test('AC4: an unreadable folder or a link that stays keeps the worktree and names the path', async (t) => {
+  const repo = await makeRepo()
+  installed(repo, 'web'); installed(repo, 'api')
+  const before = mainFiles(repo)
+  const tr = setup(repo, { script: implement(), runner: recordingRunner().rec })
+  const out = await tr.engine.execute(tr.id, {})
+  const wt = out.worktree.path
+  mkdirSync(join(wt, 'locked'))
+  const unreadable = failing(t, 'readdirSync', (p) => p === join(wt, 'locked'), 'EACCES')
+  assert.equal(await tr.engine.removeWorktree(tr.id), false)
+  unreadable()
+  assert.ok(existsSync(wt))
+  assert.ok(notes(tr.store.get(tr.id)).some((n) => n.includes(`${join(wt, 'locked')} (EACCES)`)))
+  symlinkSync(join(repo, 'web', 'node_modules'), join(wt, 'web', 'node_modules'), 'junction') // the refused removal had unlinked it
+  const stuck = (p) => p === join(wt, 'web', 'node_modules')
+  const [a, b] = [failing(t, 'unlinkSync', stuck), failing(t, 'rmdirSync', stuck)]
+  assert.equal(await tr.engine.removeWorktree(tr.id), false)
+  a(); b()
+  assert.ok(existsSync(wt))
+  assert.ok(notes(tr.store.get(tr.id)).some((n) => n.includes(join(wt, 'web', 'node_modules'))))
+  assert.deepEqual(mainFiles(repo), before)
+  assert.equal(await tr.engine.removeWorktree(tr.id), true)
+})
+
+test('AC2: a root repository keeps its tracked nested node_modules link, so a safe removal still works', { skip: !canLinkDirs() && 'no directory symlinks' }, async () => {
+  const repo = await makeRepo({ folders: [], files: { 'package.json': '{"name":"root"}\n', 'vendor/x.js': '', '.gitignore': 'dist\n' } })
+  await git(run, repo, ['config', 'core.symlinks', 'true'])
+  mkdirSync(join(repo, 'tools'))
+  symlinkSync('../vendor', join(repo, 'tools', 'node_modules'), 'dir')
+  await git(run, repo, ['add', '-A']); await git(run, repo, ['commit', '-q', '-m', 'link'])
+  const t = setup(repo)
+  const path = await linkedWorktree(repo, 'held', ['-b', 'feat/held'])
+  t.store.update(t.id, (x) => { x.worktree = { path, branch: 'feat/held' } })
+  assert.equal(await t.engine.removeWorktree(t.id, { safe: true }), true)
+  assert.ok(!existsSync(path))
+})
+
+test('AC7: a failed install is not repeated by task preparation then sync, nor after the linked-module retry', async () => {
+  const repo = await makeRepo()
+  const p = recordingRunner({ fail: 'web' })
+  const t = setup(repo, { runner: p.rec })
+  const path = await linkedWorktree(repo)
+  await t.engine.prepareDeps(t.id, { path })
+  await t.engine.syncDeps(t.id, { path }, new Set())
+  assert.equal(p.installsIn(join(path, 'web')), 1)
+
+  const linked = `import {lstatSync} from 'node:fs'\nif (lstatSync('web/node_modules').isSymbolicLink()) { console.log('Error [ERR_MODULE_NOT_FOUND]: x'); process.exit(1) }`
+  const again = await makeRepo({ folders: ['web'], checks: { web: 'node linked.mjs web' }, files: { 'linked.mjs': linked } })
+  installed(again, 'web')
+  const r = recordingRunner({ fail: 'web' })
+  const run2 = setup(again, { script: implement(), runner: r.rec })
+  const out = await run2.engine.execute(run2.id, {})
+  assert.equal(out.stage, 'blocked')
+  assert.equal(r.installsIn(join(out.worktree.path, 'web')), 1)
+})
+
+test('E3: a committed link to a package folder that a check names is logged once', { skip: !canLinkDirs() && 'no directory symlinks' }, async () => {
+  const repo = await makeRepo({ folders: ['pkg'], checks: { web: 'cd web && npm test' } })
+  await git(run, repo, ['config', 'core.symlinks', 'true'])
+  symlinkSync('pkg', join(repo, 'web'), 'dir')
+  await git(run, repo, ['add', '-A']); await git(run, repo, ['commit', '-q', '-m', 'link'])
+  const { rec, installs } = recordingRunner()
+  const t = setup(repo, { runner: rec })
+  const path = await linkedWorktree(repo)
+  await t.engine.prepareDeps(t.id, { path })
+  await t.engine.prepareDeps(t.id, { path })
+  assert.equal(installs.length, 0)
+  assert.equal(notes(t.store.get(t.id)).filter((n) => n === 'web: package folder left alone, it is a link, or is reached through one').length, 1)
+})
+
+test('a failed package folder listing fails the preparation and the base, never reads as no packages', async () => {
+  const repo = await makeRepo()
+  const broken = (argv, o) => (argv.includes('ls-files') && argv.includes('-s') ? Promise.resolve({ code: 128, stdout: '', stderr: 'fatal: index broken', ms: 0 }) : run(argv, o))
+  const t = setup(repo, { runner: broken })
+  const path = await linkedWorktree(repo)
+  await assert.rejects(t.engine.prepareDeps(t.id, { path }), /could not be listed.*index broken/)
+  await assert.rejects(t.engine.syncDeps(t.id, { path }, new Set()), /could not be listed/)
+  const said = []
+  const commit = (await git(run, repo, ['rev-parse', 'HEAD'])).stdout.trim()
+  assert.deepEqual(await baseFailuresAt(broken, repo, commit, [{ name: 'web', command: 'node check.mjs web' }], { cacheDir: mkdtempSync(join(tmpdir(), 'ardhan-cache-')), onNote: (n) => said.push(n) }), {})
+  assert.match(said.join('\n'), /git ls-files failed/)
+})
+
+test('E3: a folder that an earlier install turned into a link is not installed into, in the run and on the base', async () => {
+  const repo = await makeRepo({ folders: ['web', 'web/e2e'], checks: { web: 'node check.mjs web', e2e: 'node check.mjs web/e2e' } })
+  const outside = mkdtempSync(join(tmpdir(), 'ardhan-outside-'))
+  put(outside, 'package.json', PKG('e2e')); put(outside, 'package-lock.json', LOCK)
+  const swap = (cwd) => {
+    if (!cwd.endsWith('web')) return
+    rmSync(join(cwd, 'e2e'), { recursive: true, force: true })
+    symlinkSync(outside, join(cwd, 'e2e'), 'junction')
+  }
+  const p = recordingRunner({ onInstall: swap })
+  const t = setup(repo, { runner: p.rec })
+  const path = await linkedWorktree(repo)
+  await t.engine.prepareDeps(t.id, { path })
+  const commit = (await git(run, repo, ['rev-parse', 'HEAD'])).stdout.trim()
+  await baseFailuresAt(p.rec, repo, commit, [{ name: 'web', command: 'node check.mjs web' }], { cacheDir: mkdtempSync(join(tmpdir(), 'ardhan-cache-')) })
+  assert.ok(!existsSync(join(outside, 'node_modules')))
+  assert.equal(p.installs.length, 2) // web, in the worktree and on the base
+})
+
+test('AC5: a failed folder install on the base drops only the checks that name it', async () => {
+  const repo = await makeRepo({ files: { 'old.mjs': "console.log('--- FAIL: TestOld'); process.exit(1)" } })
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  const commit = (await git(run, repo, ['rev-parse', 'HEAD'])).stdout.trim()
+  const checks = [{ name: 'web', command: 'node check.mjs web', stage: 'fast' }, { name: 'go', command: 'node old.mjs', stage: 'fast' }]
+  const cacheDir = mkdtempSync(join(tmpdir(), 'ardhan-cache-'))
+  const out = await baseFailuresAt(recordingRunner({ fail: 'web' }).rec, repo, commit, checks, { cacheDir })
+  assert.deepEqual(Object.keys(out), ['go'])
+  assert.deepEqual(readdirSync(cacheDir), [], 'a partial result is not kept')
+})
+
+test('AC3: a link that cannot be made means a real install', async (t) => {
+  const repo = await makeRepo({ folders: ['web'] })
+  installed(repo, 'web')
+  const p = recordingRunner()
+  const tr = setup(repo, { runner: p.rec })
+  const path = await linkedWorktree(repo)
+  failing(t, 'symlinkSync', (target) => target === join(repo, 'web', 'node_modules'))
+  await tr.engine.prepareDeps(tr.id, { path })
+  assert.equal(p.installsIn(join(path, 'web')), 1)
+})
+
+test('a tester copy whose folder install fails is removed and the testers run one after the other', async () => {
+  const text = '# Set a\n## Goal\nset a to 2\n## Acceptance criteria\n- [ ] AC1: a is 2\n## Scope\n- In: app.js\n## Real test\n### Web\n- AC1 · web browser · input: open the page · expected: 2\n### Android\n- AC1 · Android app · input: open the screen · expected: 2\n'
+  const repo = await makeRepo({ folders: ['web'], checks: { web: 'node check.mjs web' }, config: { crossCheck: 'off' } })
+  installed(repo, 'web')
+  const { rec } = recordingRunner({ fail: (cwd) => /ardhan-tester-tree-/.test(cwd) })
+  process.env.ARDHAN_HOME = mkdtempSync(join(tmpdir(), 'ardhan-home-'))
+  const store = new Store()
+  const trees = []
+  const runAgent = async (a) => {
+    if (a.role === 'implementer') writeFileSync(join(a.cwd, 'app.js'), 'export const a = 2\n')
+    if (a.role === 'tester') { trees.push(a.cwd); return { ok: false, error: 'not tested here' } }
+    const review = { ready: true, summary: 'ok', criteria: [{ id: 'AC1', met: true, evidence: 'app.js:1', not_run: false }], findings: [] }
+    return { ok: true, text: 'done', structured: a.role === 'implementer' ? undefined : review, model: a.route.model }
+  }
+  const engine = new Engine({ run: rec, store, runAgent, roles: () => resolveRoles(catalog) })
+  const r = store.save({ ...newRun(store, { sessionId: 's', repo, goal: 'a=2' }), spec: { title: 'Set a', text, sha256: sha256(text) }, criteria: parseCriteria(text) })
+  await engine.execute(r.id, {})
+  const said = notes(store.get(r.id))
+  assert.ok(said.some((n) => /dependency install failed in web/.test(n)), said.join('\n'))
+  assert.ok(trees.length && trees.every((d) => d === store.get(r.id).worktree.path), trees.join('\n'))
 })

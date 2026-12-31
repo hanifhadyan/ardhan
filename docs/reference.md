@@ -176,8 +176,12 @@ flowchart LR
   task, tester and review worktrees and in the base checkout (a review's worktrees and a tester's always install). The other package
   folders are logged once and left alone. A folder is linked only when its `package.json` and the lockfile your installed
   `node_modules` came from are the same in both (`.package-lock.json`, `.yarn-integrity` or `.modules.yaml` inside it says which; with
-  none of them there is no link); else it is installed. A changed manifest or lockfile updates it before the next check, and every
-  `node_modules` link is removed before a checkout is.
+  none of them there is no link). A package that depends on a local folder (`file:`, `link:`, `portal:`, a relative path) is never
+  linked, and neither is a folder whose link git would not ignore (`node_modules/` with a trailing slash does not ignore a link on
+  Linux and macOS). Else it is installed. A link is checked against your checkout again before each sync. A changed manifest or
+  lockfile updates the folder before the next check, and a failed install is not repeated for the same files. A check that fails
+  because a linked folder lacks a module or a tool gets a real install once. Ardhan's own commits never take these `node_modules`,
+  and every link is removed before a checkout is; a checkout where one may be left is kept, and the log names the path.
 - Commit identity: every commit of a run (merges, leftovers, resolve merges, the read-only stash, `ardhan self revert`) and
   every agent's commits use the repo's own `git config user.name` and `user.email` (local config beats global), read
   once per run. To change it, run `git config user.name` / `user.email` in the repo. Ardhan has no author setting and
