@@ -649,6 +649,14 @@ test('debuggerBrief: ordered by the task files, else the scope paths, and by the
   assert.deepEqual(shown(debuggerBrief({ ...args, task: { ...task, files: ['lib/t.js'] } })), first('task lib/t.js', 'item lib/i.js'))
 })
 
+test('briefs: an item that names a file by its absolute path in the worktree counts as that file', () => {
+  const lessons = [...OFTEN, lesson('item lib/i.js'), lesson('trace lib/x.js')]
+  const items = [{ file: 'D:\\Wt\\run\\lib\\i.js', text: 'at file:///D:/wt/run/lib/x.js:3:1' }]
+  for (const brief of [implementerBrief({ worktree: 'D:\\wt\\run', round: 2, items, lessons }), debuggerBrief({ worktree: 'D:\\wt\\run', items, lessons })]) {
+    assert.deepEqual(shown(brief).slice(0, 2), ['item lib/i.js', 'trace lib/x.js'])
+  }
+})
+
 test('plannerBrief: ordered by the paths the goal names and the scope of the previous spec', () => {
   const lessons = [...OFTEN, lesson('goal lib/g.js'), lesson('previous src/a.js'), lesson('neither lib/n.js')]
   assert.deepEqual(shown(plannerBrief({ goal: 'fix (lib/g.js).', repo: '/r', previous: SCOPE_SPEC, lessons })), first('goal lib/g.js', 'previous src/a.js'))

@@ -35,7 +35,12 @@ export function lessonsBlock(lessons, paths) {
 }
 
 /** What an engineer works on: its task's files, else the spec's scope paths, and the files its repair items name. */
-const workPaths = (task, spec, items) => [...(task?.files ?? scopePaths(spec)), ...(items ?? []).flatMap((i) => [i.file, ...pathsIn(i.text)]).filter(Boolean)]
+function workPaths(worktree, task, spec, items) {
+  const slashed = (p) => String(p).replace(/\\/g, '/').toLowerCase()
+  // a stack trace or a reviewer may give the absolute path, and a lesson names a file from the repo root
+  const inTree = (p) => (worktree ? slashed(p).split(`${slashed(worktree)}/`).pop() : p)
+  return [...(task?.files ?? scopePaths(spec)), ...(items ?? []).flatMap((i) => [i.file, ...pathsIn(i.text)]).filter(Boolean).map(inTree)]
+}
 
 /** The planner's rule for a repeated lesson (see lessonsBlock): '' unless one is listed, so the brief is unchanged. */
 const repeatedLessonRule = (lessons, paths) => (listed(lessons, paths).some(cameBack)
@@ -347,7 +352,7 @@ export function implementerBrief({ goal, images, spec, worktree, round, items, d
   return `You are Ardhan's implementer. Work ONLY inside this git worktree: ${worktree}
 (Every file path you edit must be under it. Do not touch the user's main checkout.)
 
-${spec ? `Implement this approved spec:\n${fence('spec', spec)}` : `Goal:\n${fence('goal', goal)}`}${task ? taskBlock(task) : ''}${approvalBlock(approval)}${imagesBlock(images)}${repair}${lessonsBlock(lessons, workPaths(task, spec, items))}
+${spec ? `Implement this approved spec:\n${fence('spec', spec)}` : `Goal:\n${fence('goal', goal)}`}${task ? taskBlock(task) : ''}${approvalBlock(approval)}${imagesBlock(images)}${repair}${lessonsBlock(lessons, workPaths(worktree, task, spec, items))}
 
 Rules:
 - ${repoRules} Follow the repo's existing patterns.
@@ -369,7 +374,7 @@ export function debuggerBrief({ worktree, items, style = {}, skills, lessons, sp
   return `You are Ardhan's debugger. Read-only: do not edit files. Work in ${worktree}.
 ${repoRules}
 The same failure came back after a repair attempt:
-${items.map((it, i) => `${i + 1}. ${it.text}`).join('\n')}${skillsBlock(skills)}${lessonsBlock(lessons, workPaths(task, spec, items))}
+${items.map((it, i) => `${i + 1}. ${it.text}`).join('\n')}${skillsBlock(skills)}${lessonsBlock(lessons, workPaths(worktree, task, spec, items))}
 
 Find the ROOT CAUSE (not the symptom). Read the code, run read-only commands and tests if useful.${style.rtk ? `\n${rtkRules()}` : ''}
 Reply with: the root cause in 2-4 sentences, the exact file(s) and line(s) to change, and the fix to make.${style.caveman ? ` ${cavemanReply(style.caveman)}` : ''}`
