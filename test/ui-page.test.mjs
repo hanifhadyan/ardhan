@@ -131,7 +131,7 @@ test('runs: every open run is listed, finished ones only in a search; the projec
   type('')
   assert.deepEqual(pg.keys('project'), ['', 'Booking App', 'Shop'])
   pg.$('project').value = 'Shop'; pg.$('project').fire('change')
-  assert.deepEqual([pg.keys('runs'), pg.keys('asks')], [['A-plan', 'A-build'], []])
+  assert.deepEqual([pg.keys('runs'), pg.keys('cards')], [['A-plan', 'A-build'], []])
   const pressed = []
   pg.doc.listeners.keydown[0]({ key: '/', target: { tagName: 'INPUT' }, preventDefault: () => pressed.push('typing') })
   pg.doc.listeners.keydown[0]({ key: '/', target: { tagName: 'BODY' }, preventDefault: () => pressed.push('page') })
@@ -151,7 +151,7 @@ test('run view: the ask with its message on top; a run waiting to ship opens on 
   assert.ok(hrefs.includes('/proof/A-ship/index.html') && hrefs.includes('https://git.example.test/m/a/-/merge_requests/67'))
   assert.equal(pg.find(pg.doc.querySelector(), (n) => n.tag === 'button' && /^(approve|ship it|post|merge)\b/i.test(n.textContent)).length, 0)
   pg.button('← Live crew').fire('click')
-  assert.ok(pg.$('asks') && !pg.$('tabs'))
+  assert.ok(pg.$('plans') && !pg.$('tabs'))
 })
 
 test('run view: every tab tells its part; a draft opens on Review, an audit has nothing to review or ship', async () => {
@@ -362,7 +362,21 @@ test('polling: every 3 s; a failed or malformed answer says so, keeps the last v
     assert.equal(pg.keys('runs').length, 5)
   }
   answer = ok({ ...BOARD, runs: RUNS.slice(0, 2) }); await poll() // the open run left the list
-  assert.ok(pg.$('asks') && !pg.$('tabs'))
+  assert.ok(pg.$('plans') && !pg.$('tabs'))
+})
+
+test('live crew: cards sit under a header per project that counts who works and what waits; the project filter keeps one group', async () => {
+  const row = (role, label) => ({ role, label, model: 'Sonnet 5.5', verb: 'reading', log: [], startedAt: NOW })
+  const runs = [mk('A-1', { now: [row('implementer', 'Implement')] }), mk('A-2', { project: 'Booking App', now: [row('tester', 'Real test')] }), mk('A-3', { now: [row('reviewer', 'Review')] }), RUNS[2], mk('A-4', { project: 'Idle' })]
+  const pg = await open({ fetchImpl: ok({ ...BOARD, runs }) })
+  assert.deepEqual(pg.keys('cards'), ['project Booking App', 'A-2/Real test', 'A-answer', 'project Shop', 'A-1/Implement', 'A-3/Review'])
+  assert.deepEqual(pg.find(pg.$('cards'), (n) => n.tag === 'h3').map((n) => n.textContent), ['Booking App1 working · 1 needs you', 'Shop2 working'])
+  pg.$('project').value = 'Shop'; pg.$('project').fire('change')
+  assert.deepEqual(pg.keys('cards'), ['project Shop', 'A-1/Implement', 'A-3/Review'])
+  pg.$('project').value = ''; pg.$('project').fire('change')
+  pg.child('cards', 'A-answer').fire('click')
+  assert.match(pg.$('head').textContent, /PROJ-109/)
+  assert.deepEqual(pg.keys('cards'), []) // the run's own view has no project header
 })
 
 const OPTIONS = [{ spec: 'claude/sonnet@latest', model: 'claude-sonnet-5-6' }, { spec: 'claude/opus@latest', model: 'claude-opus-5-6' }, { spec: 'claude/claude-opus-5-5@pin', model: 'claude-opus-5-5' }]
