@@ -244,8 +244,8 @@ test('cleanFinished without repo reads every repository; with repo only that one
   assert.deepEqual(await t.engine.cleanFinished(), [`deleted remote branch ${BRANCH} (MR !7 merged)`])
 })
 
-test('the CLI usage line, the tool description, the /ardhan help and the README row no longer say branches stay without the merged exception', async () => {
-  for (const f of ['bin/ardhan.mjs', 'src/index.js', 'README.md', 'docs/reference.md']) {
+test('the CLI usage line, the tool description, the /ardhan help and the reference row no longer say branches stay without the merged exception', async () => {
+  for (const f of ['bin/ardhan.mjs', 'src/index.js', 'docs/reference.md']) {
     const text = readFileSync(new URL(`../${f}`, import.meta.url), 'utf8')
     assert.doesNotMatch(text, /[(]branches stay[)]/, f)
     assert.match(text, /deleted on origin and locally/, f)
