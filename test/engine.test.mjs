@@ -1039,6 +1039,25 @@ test('repair cross-check: a second look on newer code moves the read commit, so 
   assert.equal(out.notes.filter((n) => /on the repair since/.test(n.text)).length, 2)
 })
 
+test('repair cross-check: a tracked edit a check left uncommitted skips the round with one log line; a later clean round runs it', async () => {
+  const t = await followUpRun({
+    // the check rewrites tracked gen.txt from app.js: round 2 changes app.js (dirty), round 3 does not (clean)
+    config: { crossCheck: 'always', checks: { unit: 'node gen.mjs' } }, usage: quota(10),
+    seed: (repo) => {
+      writeFileSync(join(repo, 'gen.txt'), 'old\n')
+      writeFileSync(join(repo, 'gen.mjs'), "import { readFileSync, writeFileSync } from 'node:fs'; writeFileSync('gen.txt', readFileSync('app.js'))")
+    },
+    repair: (req, n) => { if (n === 1) safe(1)(req); risky(n)(req) },
+    review: (n) => (n < 3 ? reviewOnly(`round ${n}`) : allMet('x')),
+  })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(skips(out).length, 1, JSON.stringify(out.notes))
+  assert.match(skips(out)[0], /tracked edits are not committed \(gen\.txt\)$/)
+  assert.deepEqual(crossModels(t), [gpt, gpt])
+  assert.match(t.prompts('cross-check')[1], /about this repair or an open item/)
+})
+
 test('repair cross-check: a run recorded before this change has no read commit and gets none', async () => {
   let t
   t = await repairRun({ repairs: [(req) => { t.store.update(t.id, (x) => { delete x.crossRead }); risky(1)(req) }] })
