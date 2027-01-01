@@ -68,25 +68,62 @@ The page is the animated office; the column board was removed. Rules that still 
 - A failed result reads as failed the moment it is known, never passed first. Fix the class (every lane), not only the one in the user's screenshot.
 - Trace where a state comes from before touching CSS. States come from `src/board.js`; `history[]` items exist only once the whole review round is committed, so the engine writes a live result onto the step itself (`stepEnd(..., marks)`).
 - A step or agent that reads `running` in a record proves nothing: the engine may have died. `runEntry` checks the recorded pid through `readers.alive`.
+- A saved quota window whose `resetsAt` has passed says nothing about now: leave it out. Compare a surprising value with a live reading before you report it as current.
 - Say what happened, not which step ran: a row like `Review · round 2 · done` explains nothing. The chapters come from `src/timeline.js`; everything an agent wrote goes through its `quote` before it leaves.
 - Board state rules are tested in `test/board.test.mjs` and `test/timeline.test.mjs`, the page in `test/ui-page.test.mjs` (a fake DOM), the routes in `test/ui-server.test.mjs`. The fake DOM sees no layout: open the page in a browser with the real records and walk every run and tab.
 - To see a change live, restart `ardhan ui`: the page and `board.js` both load at start, so an old server never shows a new page with old data (that made the Timeline look empty). Runs already executing keep the old engine code.
+- After a merge, "done" means the user's open page shows it: fast-forward the installed checkout, restart the server on the port already in use (check its command line first, set `ARDHAN_HOME`), then read the changed panel on the real board and confirm that the running engines are still alive.
 
 ### The animated office (`ui/index.html`) and live worker data
 
 Check that `src/host.js` has `logTools` first: without it the checkout records no log and no Hermes todo list.
 
 1. The office is a view of `/api/board`, never a control plane. It writes role models (`saveRoles` in `src/host.js`) pauses or cancels a run (`/api/stop`), and takes a yes to a spec, a ship or a resume only as a WebAuthn signature (`src/passkey.js`), because an agent on the machine can send any plain request. Never add an approving route without it. A saving route is its own change (review, backup, atomic write, refuse on a changed file).
-2. The desk means recorded work. Draw a coworker without a running agent away from every desk and marked idle (`SPOTS` in the page); an idle animal that types or sits at a desk tells the user something false.
+2. The desk means recorded work. Draw a coworker without running work away from every desk and marked idle (`SPOTS` in the page); an idle animal that types or sits at a desk tells the user something false. The reverse is as false: a running step with no agent (`role` missing in `now`: worktree and dependencies, checks) is work too. It belongs to Echo, with a card that says "no model", because an office where everyone idles while a run moves reads as broken. When the user says nobody is at their place, read `now` in `/api/board` first to see which step runs.
 3. Record in `agentActivityWriter`, display through `nowRows`. Make a log line safe BEFORE it is stored (`safeActivity`; a word of a shell command leaves only when it names an existing test file inside a worktree), so no command text is kept at rest.
 4. Keep live history bounded and drop it when the agent ends (`bill` in `src/engine.js`, beside `liveTokens`): each board poll parses every run record, so per-agent history multiplies.
 5. Collect every tool call between two throttled writes, not only the newest, or a burst loses log rows and todo updates.
 6. Hermes' todo tool is `todo_list` with `{ todos: [{ id, content, status }], merge }`. With `merge: true` apply the items by id; replacing the list loses the rest. Send only the state of a known criterion, case or Done-when id to the page, never the todo's own text.
 7. A worker's `completed` is a claim; only a review verdict makes a criterion proved. A worker can also update its list late, so the current item can lag: say so instead of presenting it as exact.
 8. Do not show pass or fail for a worker's own test command: a pipe hides the exit code.
-9. Keep cards in run and step order, and let only the speech bubble follow the newest action. Cards sorted by newest action jump while the user reads them.
+9. Keep cards in run and step order, and let only the speech bubble follow the newest action. Cards sorted by newest action jump while the user reads them. The user reads the Live crew panel by project: a header per project with its counts, then who works there and what waits for the user, projects in the order of the project filter. Put a new kind of card into its project's group, not in a list of its own below. Build groups as one flat keyed list for `sync` (header, cards, header, cards), because nested boxes are rebuilt on a poll and lose focus and a click in progress.
 10. Real titles, questions and file names are untrusted: build nodes with text only, no `innerHTML`. Serve artwork from a fixed name list.
 11. The installed engine does the recording. A page started from a branch shows real runs but no log until that engine has the change, so tell the user this together with the start command.
+
+#### The crew's art and idle life
+
+The user wants a lively office: idle coworkers do varied things around the room, and sleep only where sleeping makes sense (the sofa). A still or sleeping animal at a desk reads as broken. If the checkout has no `SPOTS`, the idle life is not merged there yet: look for its branch before you build it again.
+
+1. Look at the art before you write coordinates: `ui/office/day.png` and `rain.png` (the room is 1280 x 920 and the coffee table stands elsewhere in the rain picture), and a contact sheet of `cast.png` (80 x 90 cells, 3 rows of 40 frames per animal). Cat, rabbit, fox and panda type in most frames and never blink: away from the desk use `facing()`, and draw their closed lids. Owl, bear and frog have a book painted into every frame (`READERS` in the page), so they seem to read whatever they do: draw their body without it, show the book only at a reading spot, and give them a laptop at work. For any new pose, look at all nine animals enlarged, with the prop, before you call it done.
+2. A new activity is a `SPOTS` entry plus a drawing in `coworker()` with small `fillRect` props, like the scarf. Keep more spots than coworkers, or nobody can move. Some places are shared (the sofa is also Prism's seat), so a spot beside a working coworker is not free.
+3. Everyone walks on one graph of points. Make every spot and seat a dead end of it, or others walk through whoever is there. Draw the graph over the room in a screenshot to see where a way crosses furniture.
+4. Loop lengths must divide `FRAMES`, or the motion jumps when the phase wraps.
+5. Paused art, reduced motion and the first draw put everyone in place at once, without a walk. A coworker who gets work hurries to its desk; measure that time in the browser, because a slow walk shows it away from work it already has.
+6. Prove it in a real browser with a small server that gives a made-up `/api/board`: every spot, every animal asleep, work that starts and ends, a run whose only running step has no role, midnight, reduced motion. In `test/ui-page.test.mjs` a recording canvas context gives the positions; add up nested `translate` calls, and repeat the test some ten times because spots are chosen at random.
+
+#### The page's look: dialogs, dropdowns, buttons, motion
+
+The user wants every element to belong to the room, and browser-default popups and dropdowns read as broken style. Asked for a nicer page, go over every surface, not only the one named. The style rules are in the decisions of `docs/office.md`; if the page has no `--wood` token, that style is not merged there yet: look for its branch first.
+
+1. Keep the plum page (it is the art's own backdrop colour). What floats over it (dialogs, dropdowns, signs in the room) is walnut with a brass edge. Take new ornament from the art (the string of lights), once per surface.
+2. Gold fill is only for the one main action, a chosen tab gets gold text, an ending action is red. The same fill for "chosen" and "do this" makes all buttons weigh the same.
+3. Style the browser's own `<select>` with `appearance: base-select` inside `@supports`, instead of building a widget: keys, focus and Escape keep working, and an older browser shows its plain list. A later `label select { display: block }` breaks its arrow, so set only the width there.
+4. Open and close with transitions, `@starting-style` and `allow-discrete`, about 0.2 s in and faster out. Do not put keyframes on nodes inside `sync`: a poll replaces them and the animation starts again. `*` does not match `::backdrop` or `::picker(select)`, so turn their motion off by name for reduced motion, the picker in its own `@supports` rule.
+5. No `url(` in the page (a test and the CSP forbid it): draw arrows, ticks and the close cross with borders and gradients. A button without words needs an `aria-label`.
+6. Take screenshots of every dialog, dropdown, tab and phone width before you design and again after, with the same script (`references/real-test-web-ui.md`, "Pitfalls"). Look for wrapped names, a lost warning colour and broken arrows: a general `.card > span` or `.ask > h3` rule often beats the new one.
+
+#### Run details: what the user wants to read
+
+1. Explain, do not list. For each part of a run say who did what, what they found, in which file, why it matters and why the work went on or back. A list of step names with times is not a timeline to this user. Leave out tabs and rows that have nothing to say for that run, and match the office's look (crew portraits, serif titles).
+2. Tab order: Tokens, To-do, Proof, Timeline, Files; Ship or Review only when there is one, and a run that waits for the user's yes opens on it. To the user "proof" means the screenshots and videos of the real tests, shown on the page and grouped by test, with the commit they ran on. Criteria, the reviewer's reason and the test results in words (did, expected, saw) belong in To-do. A pass count or a link to another page is not proof. Say plainly why a run has no picture.
+3. Read the run record and the proof manifest before you design or add recording: most of the wanted data (findings, evidence, test cases, failure details) is usually stored already and only dropped by the read model.
+4. A block code such as `task_blocked` is for programs. Show the words from the one shared reason table plus the recorded detail.
+5. Never show a count without its items. Findings can come from a source with no reviewer lane (the security scan), so list every kind that no shown lane covers, and check it by script over all real records: chapters that name problems but list none must be zero.
+6. When a text ends mid-sentence, look for the cut where the engine STORES it, not only in the page. Raise it there, mark cut text with an ellipsis, and keep the old limit in readers that feed a prompt, so tokens do not grow.
+7. Anything an agent wrote is redacted and stripped of local paths before it leaves the read model, and stays out of `ardhan board --json`.
+8. What the user opened must stay open when a poll redraws: keep the state by key and leave it out of the change comparison. The same holds for the scroll position and a playing video.
+9. Draw numbers, do not tabulate them: the user dislikes walls of plain text and tables. Use bars with one colour per model (the read model's `color`), the user's own usual range behind them, and details inside a fold. Give every bar the same track width and scale, or lengths cannot be compared; keep a value many times larger (cached tokens) out of the bars and say it in words; put the number beside each bar for screen readers; draw no chart for zero.
+10. The page itself never scrolls, so the office stays in view: the details panel and the run list scroll inside their own boxes, with the tab row pinned. Let the user resize them (drag, arrow keys, double-click to reset) and save the sizes in the browser. A tab opened while scrolled down starts at its top: measure with `getBoundingClientRect`, because `offsetTop` of a stuck sticky element is its stuck place.
 
 Proof: feed stream lines through the real `agentActivityWriter` into a store in a throwaway `ARDHAN_HOME`, start `startUi` on port 0 and drive the page with a browser; then one live agent (`references/real-test-ardhan-briefs.md`, "What the board records while an agent works").
 

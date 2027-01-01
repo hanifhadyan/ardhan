@@ -23,6 +23,12 @@
 
 - A continued run pushes its checkpoints to the earlier phase's branch. If that PR was already marked ready, the new
   phase is visible on a ready PR before the user's "ship it". Say so when planning with `--continue`.
+- Before a `--continue` whose spec starts two or more tasks at once, clear the earlier run's leftover task worktrees
+  (`git worktree list`, folders ending in `-tN`). Remove one only when `git status --porcelain` in it is empty and its branch
+  is an ancestor of `origin/<run branch>`, with `git worktree remove` and no force.
+  Why: tasks that start together each reclaim a folder of the earlier run under that run's lock, and the second one blocks
+  the run with "already running", naming the new run's own pid. If it already blocked that way, do the same cleanup, then
+  `ardhan resume RUN` with a setup note, and attach a new `follow` because the old one ended at the block.
 - Before deleting a leftover task branch (`<run branch>-t1`), prove its tip is in the pushed run branch with
   `git merge-base --is-ancestor`. Do not chain the delete and `ardhan resume` with `;`.
   Why: `git branch -d` refuses a branch not merged into the current HEAD, and the resume then runs anyway and blocks again.

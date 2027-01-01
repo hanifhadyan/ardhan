@@ -279,7 +279,10 @@ The hook refuses `ardhan proof` unless the user's last message is a clear yes se
 - `status`: what is running now.
 - `check`: run the project's checks (and a review for risky changes) on the current working tree right now.
 - `stop`: stop the run; its worktree is kept. A run that is not running (also READY or at the ship preview) becomes
-  `cancelled`, so `clean` can remove its worktree; a `done` run stays done.
+  `cancelled`, so `clean` can remove its worktree; a `done` run stays done. "Pause it" or "stop for now" is
+  `ardhan stop <RUN> --pause`: only for a run that is working; it stays open and `resume` goes on from its last saved step.
+  A run whose engine died (a crash, a restart) needs no stop first: `ardhan resume <RUN>`. The office page (`ardhan ui`) has
+  Pause, Cancel run and Resume too; Resume there asks for Windows Hello.
 - `clean`: delete the worktrees of finished runs (branches stay). A READY run whose MR was merged or closed on the forge
   counts as done (`board` and `clean` read the MR, at most once per 5 minutes per run). A shipped run (done) keeps its worktree
   while its MR is open or cannot be read ("kept … MR still open"); cancelled and blocked runs, and done runs with no MR, go.
@@ -317,9 +320,12 @@ The hook refuses `ardhan proof` unless the user's last message is a clear yes se
 These hosts have no `ardhan` tool. Use the `/ardhan` command, or the CLI: `ardhan <verb>` (a link made by
 `ardhan install`), or `node <repo>/bin/ardhan.mjs <verb> --host <hermes|claude-code|codex>` (`--host` goes before any `--`). The flow is the same.
 
-On Windows, call the link through node with a native path, for example from Python
-`subprocess.run(['node', os.path.expanduser(r'~\.local\bin\ardhan'), 'run', '--repo', r'E:\...', '--host', 'hermes', goal])`.
-Git-bash rewrites the shebang path, and the bare `ardhan` then fails with `Cannot find module 'E:\c\Users\...'`.
+On Windows, call the real entry file through node, for example from Python
+`subprocess.run(['node', r'<ardhan repo>\bin\ardhan.mjs', 'run', '--repo', r'E:\...', '--host', 'hermes', goal])`, or in
+git-bash `node <ardhan repo, E:/ form>/bin/ardhan.mjs <verb> --host hermes`. Find the repo path in the `exec node ...` line of
+`~/.local/bin/ardhan`. That file can be a shell script, so `node ~/.local/bin/ardhan` fails with a `SyntaxError`; and when
+git-bash does not convert paths, the bare `ardhan` fails with `Cannot find module 'E:\c\Users\...'`. Neither error means
+Ardhan is down: check with `status` and `models` through the entry file.
 `run` takes a few minutes. Save its output to a file and read the whole spec from there, because the spec must be shown
 to the user exactly.
 
@@ -380,7 +386,9 @@ hand-implement the phase outside the flow.
 checked and shipped. Not for a question, nor for a one-line edit when they did not name Ardhan. When they did name it, every
 code change they ask for goes through `run`, a small one too: naming Ardhan is their choice of the flow. Work by hand only when they say
 so or Ardhan cannot run, and say so before the first edit. Why: the user cannot see the difference, and had to ask twice why
-Ardhan was not doing the work.
+Ardhan was not doing the work. None of this applies to an agent working inside a run (a brief such as "You are Ardhan's
+implementer" naming its worktree), even when an `[ardhan] The user named Ardhan` line comes with the brief: edit that
+worktree directly, say so in one line before the first edit, and start no nested `ardhan run`.
 
 **When the user's decision question goes unanswered** (clarify timed out) and the work can proceed: start the run with your recommended options written in the goal as "agent default, user did not answer; may change", never as a `DECIDED BY THE USER` block (that block is for their own words only). In the same reply, list each default in one line so the user can overturn it before the spec is approved; a later answer goes in with `ardhan run --answer` or `resume --note`.
 

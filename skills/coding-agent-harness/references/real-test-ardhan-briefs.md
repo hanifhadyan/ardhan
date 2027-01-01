@@ -73,6 +73,16 @@ One real agent is enough; no full run needed (about a minute and under 100k toke
 4. Say which roles were not tried live (a tester follows a different brief).
 5. Check old records too: call `board()` on the real home without starting the server, and compare the record files' mtimes before and after.
 
+## The `ardhan ui` page itself (layout, run details, what it claims is live)
+
+The fake DOM in `test/ui-page.test.mjs` sees no layout, no art and no real record. Prove the page on the real home, read-only:
+
+1. Start the branch's own server on a spare port (`node <worktree>/bin/ardhan.mjs ui --port N`), open it in the browser tool and bring the tab to the front (`Page.bringToFront`). In a hidden tab the browser holds back image decoding, so the office stays blank although the page is fine.
+2. Walk every run in `/api/board` and every tab of its details in one script: collect missing cards, empty tab bodies, a panel wider than its box, and `error` events. Then take one desktop and one phone screenshot and look at them.
+3. Check each worker shown as working against its recorded `executor.pid`. A crashed engine leaves its steps and agents on `running` for good, so the record alone proves nothing; the engine's own rule is pid gone with no `endedAt`.
+4. Read every number on the page for sense (a limit over 100%, an age of days). Trace an odd one to the stored file first: if the file holds it, report it as a data problem and do not hide it in the page.
+5. Kill the server in a `finally`.
+
 ## Agent process plumbing (stall CPU sampling, agent env, a brief line every role gets)
 
 Call the functions from the run worktree's `src` in one scratch `.mjs` and save JSON; no run needed.

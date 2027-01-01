@@ -253,6 +253,30 @@ text, get the user's yes, else report the scratch paths.
   lines, or the page snapping back to its default tab, mean a repairer is editing. Stop testing then: results on a
   dirty, moving tree prove nothing. Read the new `pendingItems` (the note), report the steps done on the last committed
   head and list the rest as "not reached", stop the stack, and leave the full test to the next READY's chat.
+- Bring the tab to the front (`cdp('Page.bringToFront')`) and check `document.hidden` is false before judging a canvas,
+  image or animation. In a background tab `Image.decode()` stays pending and animation frames stop, so a working page
+  shows a blank canvas and looks like a bug in the change.
+- Walk every record and tab by script (count views, empty bodies, script errors, sideways overflow), and still look at
+  one screenshot per view: the script passes a page that shows a false state, such as a dead run drawn as working.
+- Media counts as shown only when it loads: for each `<video>` call `load()` and check `readyState >= 1`, for each `<img>` check `naturalWidth > 0`,
+  on the linked proof page too. A server that allows only some file types answers 404 and the page still looks complete.
+- A view that is empty for the user but full in your own test: list the running servers with their start time and port, and compare the
+  `/api/board` fields of each, before you touch the view. An old server can serve a new page file with old data. Fix it so page and data
+  load together, replace the stale server on the port the user has open, and do not leave earlier previews running.
+- Layout proof is by input and measurement: send a real wheel event over the panel and check that the page and the office did not move,
+  drag each resize bar, reload to see that the size is kept, then repeat at phone width and in a short window. Look at a video's first
+  frame too: a recording starts blank, so load it with `#t=1`.
+- For a look or motion change of the office page, serve the worktree's `ui/` from a small script that passes GETs on to the running board, adds made-up runs
+  (one that works, one to approve, one with questions) and refuses every POST: real records and rare states in one walk, and nothing can be changed. Delay
+  `/api/settings` there to see its loading state. Check by script that an open dropdown survives two polls, that Escape closes only the dropdown and not the
+  dialog behind it, that a closed dialog ends at `display: none`, and that reduced motion has no transition.
+- Buttons that act on real runs (pause, cancel, resume, ship) are tested on a throwaway home only. Say in the report which ones you did not press.
+- Walk a run that is live as well as finished ones: half-written rounds and findings without a reviewer show gaps that finished
+  records hide. Pick a run by its exact id (`data-key`), because a search for `A-shop` also matches `A-shop-2`.
+- Time a local API through `127.0.0.1`. On Windows a client that tries IPv6 first adds about 2 s to every `localhost` call,
+  which looks like a slow server. Compare with the installed version before you call it a regression.
+- A page that saves settings: test it on a throwaway `ARDHAN_HOME`, and compare the hash of the real config file before
+  and after. Cover the save, the backup, a save based on an old revision, and a request from another origin.
 - In page JS, guard leaf-node text filters with `e.innerText &&`: SVG elements have no `innerText`, and
   `.innerText.trim()` throws on the first icon.
 - `capture_screenshot()` attaches the image only when its path is printed, and the harness reuses one file: print it,
