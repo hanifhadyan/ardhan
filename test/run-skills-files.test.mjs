@@ -599,11 +599,15 @@ test('core/review-lenses: risky construct with a safer owner, narrating comment 
   assert.doesNotMatch([lens(7), lens(8), lens(9)].join('\n'), /commit|amend|force|CRITICAL|MAJOR|MINOR/i)
 })
 
-test('review/tester: one short video per UI case (one AC, at most 60 s) in that case\'s media, none for API or CLI cases', () => {
+test('review/tester: one medium per proof, a video for movement and a screenshot for a state, never both', () => {
   const text = readFileSync(join(reviewDir, 'tester.md'), 'utf8')
   const video = text.split(/\r?\n/).find((l) => l.startsWith('- Video: '))
   assert.ok(video, 'no Video bullet')
-  assert.match(video, /for each UI case, record its own short video, at most 60 seconds \(one AC per video, never the whole flow in one\)/)
-  assert.match(video, /a longer video is cut at 60 seconds\. Add it to that case's `media` as the `\.webm` file with a caption that says what it shows\. The case screenshots stay required\. An API or CLI case gets no video\. If a video failed, say why in the summary\./)
+  assert.match(text, /^- Medium: one per proof, never both for the same one\. A video when the expected result is movement or a sequence: [^\n]*A screenshot when it is a state: a layout, a text, a value, an error\. One file may prove several cases[^\n]*name it in the `media` of each\. Save no file that proves nothing new\./m)
+  assert.match(video, /when the proof is a video, record it with `recordVideo` at the case viewport, at most 60 seconds/)
+  assert.match(video, /a longer video is cut at 60 seconds\. [^\n]*Add it to the case's `media` as the `\.webm` file with a caption that says what it shows\./)
+  assert.match(video, /If filming fails, take screenshots of the steps instead and say why in the summary\. A screen that only a video shows gets one still image, listed in the same case/)
+  assert.match(text, /The report takes only images [^\n]*save a page or a log as an image or as `\.json`/)
+  assert.doesNotMatch(text, /screenshots stay required|record its own short video|one AC per video|One screenshot per case/)
   assert.match(video, /Film it with `filmCase` from [^\n]*it adds a visible pointer \(headless video has none\), wheel-scrolls to each target, moves the mouse there, clicks for real and holds about 1 second before and 2 seconds after each action[^\n]*act only through its `tap`, `scroll` and `reach`, never `el\.click\(\)`, `scrollIntoView` or a reload; run bulk checks \(every entry, every viewport\) in a context without a recording and film each distinct action once\./)
 })
