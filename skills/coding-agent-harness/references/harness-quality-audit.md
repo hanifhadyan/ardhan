@@ -6,9 +6,13 @@ Use when the user asks which skills, agents or outside workflow kits (for exampl
 
 1. **Measure where runs lose quality before reading any catalog.** A recommendation with no failure class behind it is a guess.
    - Run records: `~/.ardhan/runs/*.json`. Build runs have no `kind`; reviews and resolves do.
-   - `round` gives the repair rounds per run. The keys of `counts` are the repair items; their prefix is the source: `ac:` unmet acceptance criterion, `cross:` cross-check finding, `review:` reviewer finding, `check:` failed check, `note:` user note.
+   - Count actual repair attempts from recorded agent starts, including task workers. Group concurrent attempts by task or integration round when reporting repair cycles: `round` is a stage counter, not a count of repair calls. The keys of `counts` are the repair items; their prefix is the source: `ac:` unmet acceptance criterion, `cross:` cross-check finding, `review:` reviewer finding, `check:` failed check, `note:` user note.
    - Count items per prefix and runs touched per prefix, on finished build runs only (`stage` done or ready). Report "N of M runs".
    - Lessons: `~/.ardhan/lessons/<repo>-<hash>.json` (`_ardhan-self.json` is about Ardhan itself). Sort by `hits`; repeated lessons name the failure classes in the user's own repos.
+   - Read the findings behind the largest prefix (`history[].texts`, first 170 characters each) and group them by kind of mistake: limits and extreme values, retry / reopen / edit while saving, duplicated logic, weak tests, feature-specific logic. Prefix counts say which lane reports, not what builders get wrong. Call a keyword grouping rough.
+   - A lane that blocks nearly every run it checks: judge from those texts whether the findings are real before you propose to trim it. Real findings mean the builder or the spec lacks the rule; keep the lane.
+   - For each large group, look for a rule that already covers it: grep `src/briefs.js` and `skills/run/`, date it with `git log -S'<rule name>'`, and compare with the runs. A rule older than the findings has failed as text, so more wording is not the lever. Check which cases it leaves out and whether any code reads what it asks the agent to report (`grep -rn '<reply marker>' src`): a reply no code reads enforces nothing. Then prefer a spec section the engine can refuse, or a handover to the reviewer.
+   - List cancelled and blocked runs with date, reason, detail and tokens, and keep runs on Ardhan itself apart from client runs. A detail that names a usage or weekly limit under `agent_failed`, `task_blocked` or `plan_failed` means `isUsageLimit` (`src/cli-agents.js`) missed the provider's wording: the run must pause, not fail. Test the exact sentence against that function.
 2. **Check that skills can reach the role agents.** Three separate gates, each can fail silently because a hint never blocks a run:
    - *Folder:* the router (`src/skills.js` `defaultDirs`) scans `<repo>/.agents/skills`, `~/.dsh/skills`, `~/.agents/skills`. The agent loads skills from its host's own folder (Hermes: `~/.hermes/skills`, Claude Code: `~/.claude/skills`). Diff the name sets; a hinted name missing from the host folder cannot be loaded.
    - *Tool:* `src/cli-agents.js` `buildCommand` sets each program's toolsets. Read-only roles (planner, reviewer, debugger) may start without a skill tool, so their `Skills:` line is dead text.
@@ -39,12 +43,15 @@ Use when the user asks which skills, agents or outside workflow kits (for exampl
 
 - First line: the main finding. Then: what was read and what was not (say plainly when only descriptions were read), the evidence with numbers, what to bring in priority order with the failure class each one targets, and a skip list with one reason each.
 - Recommend patterns over installs: third-party hooks run on every tool event and large catalogs bloat context.
+- For a flow change, end with at most four numbered changes, what stays untouched, the cost to the user (for example a longer spec to read), one target number with the count of client runs to judge it on, and the condition that takes it out again. Show these rules and get a yes before building: they change how much checking every run gets.
 - Label what was not measured (for example the false-positive share of cross-check findings) instead of implying it.
 - Read-only analysis: change nothing, end with the one next action and offer to plan it.
 
 ## Pitfalls
 
 - Do not trust the README's claim about which roles get skill hints; check the `skillsFor(` call sites and the replay. A truncated grep line can hide a call, so match with `grep -o` on the call itself before saying a role has none.
+- When you sort transcript commands or findings into kinds with a regex, use word boundaries and print a few matches per kind before you report the split: `wait` also matches `await` and `expo` matches `export`, so the largest kind can be an artifact. Drop a split you cannot clean up; agent start and end times stay reliable.
+- Write scratch output to an explicit path in the scratch directory. The `execute_code` kernel may have no `TMPDIR`, so a `os.environ.get('TMPDIR', '.')` fallback writes into the checkout under audit. Compare `git status --short` with the start before you report "nothing changed".
 - Run logs under `~/.ardhan/logs` are short status logs with no tool calls, so they cannot prove whether an agent loaded a skill. Use the folder, tool and matcher checks instead.
 - "Do the agents get rtk / caveman / ponytail?": answer from `src/style.js` (`STYLE_DEFAULTS`, `rtkRules`, `cavemanReply`, `ponytailRules`, `rtkCompress`) and the live agent's `activity` in the run record (`rtk grep ...`), not from the user's Claude plugin list; the brief carries them on any harness, so user-level copies are duplicates in agents. Check `rtk gain` for the measured saving before calling rtk worth keeping.
 - When a finding turns out wrong after you reported it, say so first in the next reply with the corrected numbers, drop the proposal it backed, and fix the note in this file in place.

@@ -10,7 +10,19 @@ for an ordinary run.
   of all of it to maintain. Look for the host's own way first (on Hermes: profiles, the Docker
   terminal backend: `hermes-agent` skill, `references/driving-hermes-from-an-orchestrator.md`, section 5).
 - **Measure before recommending.** Claims about Ardhan come from the run records, not from reading the code alone.
-  Say which numbers are measured, which are reasoned, and how small the sample is.
+  Say which numbers are measured, which are reasoned, and how small the sample is. This also covers a "next step"
+  offered in the last line of a report on something else: count the runs the lever would touch first. Why: a lighter
+  path for small changes sounds obvious, but the records held almost no small runs, and the engine already scales its
+  checks by risk (`levelOf`, `wantsCrossCheck`), so the idea had to be withdrawn.
+- **Flow before dashboard.** When both are open, put work on how runs plan, build and check ahead of display work. The
+  page only shows the work; the flow decides its quality and speed. Finish display work in progress as a local commit
+  on its own branch, say that it is parked, and move on.
+- **Say where each proposal comes from.** The user keeps several plan files and asks "is this from the plan or
+  additional?". Mark every proposed step as from the named plan, partly from it, or your own finding with its evidence.
+  Read a plan file they name in full before you judge it, then answer per part: done, build, later, or skip with the
+  reason, and one merged order. Do not treat a plan as current: compare it with the code and with later user decisions.
+- **A safe version beats a second no.** State a security concern once, with the safe way to get the same result. When
+  the user then asks for it anyway, build that safe version in full; do not argue again and do not build the unsafe one.
 - **Advice, not agreement.** Give a verdict and an order, say what you would not build, and when a later result shows
   an earlier recommendation of yours was wrong, say so and withdraw it.
 - **Ardhan work follows real friction.** The goal of a run on ardhan names the client run (any repo other than
@@ -70,6 +82,7 @@ for an ordinary run.
 | What the user corrected | `corrections` in the run record (`stop`, `note`, `replan`) |
 | What Ardhan learned | `~/.ardhan/lessons/<repo>-<hash>.json`, `ardhan lessons --repo <dir>`, `ardhan self` |
 | Tokens of the needs-you chats (not in the run records) | `~/.hermes/logs/agent.log`: lines with `API call #` carry the session id, model, `in=`, `out=`, `cache=`; sum per session inside the run's time window, then leave out the sessions whose totals equal a run agent's |
+| Model and provider a Hermes agent really ran on, also when it was killed (its usage file is written only when the turn settles) | `state.db` in the Hermes home, opened read-only: `session_model_usage` by `session_id`; rows with an empty `task` are the agent's own calls, a second such row is a fallback. The id is the `Session: <id>` line on stderr, because the stream's init event leaves it empty |
 | What an agent's command did to the machine | `journalctl --user --since ... --until ...`, `systemctl --user show <unit> -p NRestarts`, and `~/.hermes/logs/agent.log` at the same second |
 
 Read each source's first and last date before comparing them. `usage.input` includes cache reads: new tokens are
@@ -114,6 +127,16 @@ Answer only after these steps; a first answer from totals or from reading the co
      `spawn … ENOENT` item means a check command that cannot start (code 127), which no repair can fix. Then check
      whether `baseStop` can see that item kind at all (it only takes items with a `check` property) before naming
      the lever.
+   - What the first round misses: list `history[].items` with `history[].texts` of `cross:` and `review:` on client runs and
+     group them by kind of mistake. Large groups so far: limits and extreme values, an action retried, reopened or
+     edited while it saves, and logic written twice. Then read what the builder is already told (`FAILURE_PASS_RULE` and
+     `EDGE_CASES_RULE` in `src/briefs.js`) and whether code reads the reply: a list the builder must write that no code reads changes
+     nothing. Where the spec has `## Edge cases`, the uncovered lines go to the code reviewer and the cross-check; judge that change by the
+     round-1 pass rate of client runs planned after it, and take it out if the rate does not move. Say that a keyword grouping is rough.
+   - Limits that block instead of pausing: search agent `error` texts for "limit" on runs without `paused`, and pass the
+     exact text to `isUsageLimit` (`src/cli-agents.js`). A provider changes its wording, and an unknown one ends the run as failed.
+   - Before you propose a queue or more parallel runs: merge each run's `steps[]` into work blocks and count the hours
+     with one, two or three runs at work. The real overlap sets the cap, not the machine's size.
    - Client-friction evidence for a test-quality lever: regex `history[].findings[].title` over client runs for weak-test
      wording ("can pass without", "does not reach|exercise", "never exercises") and cite those run ids in the goal.
 5. Read `ardhan self`. An issue that "waits for 1 more run" lands on main by itself at its next hit (self-fix plans,
@@ -219,6 +242,19 @@ Use to test "would agent X do better with Y" without a real run, no Ardhan code 
    - A change to what notes show (status, MR guide): copy a real run record into a temp `ARDHAN_HOME`, set the new
      field as the engine would write it, and run `ardhan status` from main and from the run worktree side by side;
      call `mrBody` from the worktree's `src/forge.js` for the guide. Delete the temp home after.
+   - An extra pass of a lane over finished runs ("would the cross-check still find something after the last repair?"): work in
+     `git clone --shared --no-checkout` copies with `origin` removed, checked out at the final head (`verified.head`, else
+     `reviewedHead`). `since` is the newest branch commit older than that lane's `startedAt`. Build the prompt with
+     `reviewPrompt({ kind: 'cross_check', followUp: { since, open } })`, with the user's resume notes as `decisions`, and
+     launch it with `cliAgentBackend` from `src/cli-agents.js`. Print the prompt sizes and diffs in a check mode first, and
+     read the ChatGPT quota. Run the same diff through the lane that already reads it as a control: without it the replay
+     proves only that defects remain, not that the extra lane is better.
+   - A second pass nearly always reports something, so the share of runs with a finding is not the result. Read the code of
+     each blocking finding and sort it: real, unlikely input, or a limit the spec or README already accepts. Check whether the
+     real ones still exist on the current `origin/HEAD`, settle their real harm (`ardhan-run-ops`
+     `references/judging-specs.md`, "settle its real harm"), and only then report those to the user as work of their own. Count the repair
+     rounds the lane would add, and prefer a narrow trigger (a repair in risky paths) over every run. A follow-up on the repair
+     diff costs close to a full review, because the callers are read again: do not promise it as cheap.
 9. Report a table per run and variant, the noise between two near-identical variants as the error bar, and only the
    differences larger than that. Clean up: `git worktree remove --force`, `git worktree prune`, and delete any index
    or profile the trial made.
@@ -336,7 +372,10 @@ Procedure for "which skills or which ideas from repo X would improve Ardhan":
    read the toolsets each role starts with in `buildCommand` (`src/cli-agents.js`).
 3. For an outside repo, clone it shallow into the scratch folder (`web_extract` may refuse GitHub; `gh api` and
    `git clone` work) and index every skill's name and description with a script; read in full only the ones about
-   process and review. Say plainly which bodies were read and which only indexed.
+   process and review. Say plainly which bodies were read and which only indexed. Look for the kit's own evaluations and
+   its list of removed parts (README, `docs/`) first: a part its author measured as no better than a plain request is a
+   "don't build", whatever its text promises. When the user asks how fast or good the kit is and it publishes no number,
+   say so in the first line, measure our side, and label any comparison from its design as inference.
 4. Compare each candidate with what Ardhan already enforces in code (gates, risky-path trigger, repair ladder,
    cross-model review). Recommend the pattern as a change to a brief or a step, not an install of the outside
    toolkit; hooks from outside are code that runs on every tool call.
@@ -351,11 +390,20 @@ Procedure for "which skills or which ideas from repo X would improve Ardhan":
    `package.json` above the path; a root-only check gives the wrong skill in a monorepo and no fallback at all.
 
 7. An outside idea that maps onto an existing Ardhan mechanism is "covered" only once the run records show that
-   mechanism firing on client repos; otherwise it is a dormant rule and the gap is its trigger. Count the trigger in
-   the store it reads (for the repeated-lesson → lint/test criterion rule in `src/briefs.js`: `hits >= 2` per file in
-   `~/.ardhan/lessons/`, client repos apart from `_ardhan-self.json`), then trace why it stays at zero. Why: that rule
-   never fired on a client repo because the retro is shown only Ardhan's self issues, so a reworded repo lesson never
-   matches by text or `same_as` and its hits never rise (`grep -n 'const known' src/engine.js`).
+   mechanism firing on client repos and doing its job; otherwise the gap is its trigger or its reach. Check each before
+   you write "covered" in the table, not when the user asks again:
+   - Trigger: count it in the store it reads (for the repeated-lesson → lint/test criterion rule in `src/briefs.js`:
+     `hits >= 2` per file in `~/.ardhan/lessons/`, client repos apart from `_ardhan-self.json`). When hits stay low, read
+     how many saved lessons `retroPrompt` lists: a repeat of a lesson outside that list is saved as new.
+   - Reach: stored knowledge helps only when it is shown. Replay the selection (`lessonsBlock` in `src/briefs.js`) over
+     past runs: of the lessons saved before the run that name a file the run changed, how many were shown? Compare with a
+     selector that uses only what is known at plan time (the spec's scope paths). Evicted lessons and later hit counts
+     are not visible in the replay; say so, and that better recall is not yet fewer repair rounds.
+   - Review lanes: in rounds where two lanes read the same code, count the rounds each one blocked and each one blocked
+     alone. Then check which lane reads the code after the last repair: a lane that runs once leaves the fixes to the
+     others. A lane that blocks more may only grade harder, so replay it on finished heads before proposing an extra pass.
+   - Setup: group `corrections[]` notes that name setup, a worktree or missing dependencies by cause and date, drop the
+     causes a later commit fixed, and trace the rest in code. Setup failures look like code failures in the item counts.
 8. Answer "adopt X's workflow" as a table: idea → Ardhan's mechanism (`path:line`) → covered / partly (name the gap)
    / new, then at most two gaps with measured evidence, and a "don't build" list (a mode router when run skills plus
    the task contract already route; a restate step when the spec's Assumptions/Open questions already do it).
