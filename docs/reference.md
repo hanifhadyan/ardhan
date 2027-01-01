@@ -491,13 +491,14 @@ If that command is missing, fails or times out (15 s), the quota is unknown.
 plugin, helper agents may only use models on DSH's allow-list: `/ardhan models` tells you when a newer model is out, and
 `node install.mjs --sync-models` adds it.
 
-GPT gets **one more look at a risky repair**. The first review round whose repair since the commit the cross-check read touches a
+GPT gets **one more look at a risky repair**. The first review round whose repair since the commit the cross-check last read touches a
 risky path (`riskyPaths`, or risky added code) also starts a follow-up of that repair alone, with the items the cross-check left open.
 Its CRITICAL and MAJOR findings are repaired like the first ones. This check never runs on Claude: with the quota unknown or at the
 limit it is skipped with one log line and a later round may still run it; a quota error during it does not move it to Claude, and like
-any missing answer it uses the check up. There is none with `crossCheck: off`, for a team task, after a rebase removed the commit, or
-when the first cross-check gave no answer or ran before Ardhan recorded its commit. A second look at open GPT items (after a repair
-that changed nothing) does not use it up.
+any missing answer it uses the check up. A round is also skipped, with one log line, while tracked edits are not committed or that
+commit is not in the branch. A round that pauses before its answers are saved asks again on resume. There is none with
+`crossCheck: off`, for a team task, or when the first cross-check gave no answer or ran before Ardhan recorded its commit. A second
+look at open GPT items (after a repair that changed nothing) does not use it up.
 
 ## Tickets
 

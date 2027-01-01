@@ -70,7 +70,7 @@ In a terminal it is the same without the slash: `ardhan run --repo . "add budget
 2. **Build** (Sonnet) in the run's worktree.
 3. **Check**: lint, typecheck, tests. Failures that already exist on the base branch are ignored.
 4. **Review** in parallel: code + criteria, security (risky diffs), UI and UX (UI files), the tester (real-test cases),
-   and the GPT cross-check (risky or large diffs, at most once, only while ChatGPT quota is under 70%).
+   and the GPT cross-check (risky or large diffs, plus one look at a risky repair, only while ChatGPT quota is under 70%).
 5. **Repair** what failed, then review again. After 4 failed tries it stops and tells you why.
 6. **READY**: the chat that started the run checks the proof, then asks you to ship.
 
