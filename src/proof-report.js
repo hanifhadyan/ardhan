@@ -391,24 +391,32 @@ const stepList = (steps) => (steps.length ? `<ol class="steps" aria-label="Steps
 
 const isClip = (m) => m.kind === 'video'
 const clipsFirst = (c) => [...c.media.filter(isClip), ...c.media.filter((x) => !isClip(x))]
-/**
- * What each of the `listed` cases of one view shows, so a file several of them name is shown once. `mediaOf(c)`: what a case shows when
- * nothing is shared. → (c) => [{ med, from }]: `from` is '' when the case shows the file itself, else the name of the case that does.
- * A failed case shows its files itself. A video that was not made is shown nowhere, so every case that names it says so.
- */
-function sharedMedia(m, listed, mediaOf) {
+/** Each case → the name it goes by: its criterion, numbered in manifest order when several cases have it (`AC1 (case 2)`). */
+function caseLabels(m) {
   const all = allCases(m)
-  const name = (c) => (c.criterion && all.filter((x) => x.criterion === c.criterion).length === 1 ? c.criterion : `${c.criterion || 'the case'} (input: ${c.input.slice(0, 80)})`)
+  return new Map(all.map((c) => {
+    const same = all.filter((x) => x.criterion === c.criterion)
+    const name = c.criterion || 'the case'
+    return [c, same.length > 1 ? `${name} (case ${same.indexOf(c) + 1})` : name]
+  }))
+}
+/**
+ * What each of the `listed` cases of one view shows, so a file several of them name is shown once: by the first failed case that
+ * names it, else by the first case. `mediaOf(c)`: what a case shows when nothing is shared. → (c) => [{ med, from }]: `from` is ''
+ * when the case shows the file itself, else the label of the case that does. A video that was not made is shown nowhere, so every
+ * case that names it says so.
+ */
+function sharedMedia(listed, mediaOf, labels) {
   const owner = new Map() // rel → the case that shows it
   for (const c of [...listed.filter((x) => x.status === 'fail'), ...listed]) for (const med of mediaOf(c)) if (!owner.has(med.rel)) owner.set(med.rel, c)
   return (c) => [...new Map(mediaOf(c).map((med) => [med.rel, med])).values()].map((med) => {
     const own = owner.get(med.rel)
-    return { med, from: own === c || c.status === 'fail' || (isClip(med) && !med.video?.mp4) ? '' : name(own) }
+    return { med, from: own === c || (isClip(med) && !med.video?.mp4) ? '' : labels.get(own) }
   })
 }
 
-const caseHtml = (c, shown) => `<article class="case" data-status="${c.status}">
-<h3>${esc(c.criterion)} <span class="badge ${c.status}">${c.status}</span></h3>
+const caseHtml = (c, label, shown) => `<article class="case" data-status="${c.status}">
+<h3>${esc(label)} <span class="badge ${c.status}">${c.status}</span></h3>
 <dl><dt>Surface</dt><dd>${esc(c.surface)}</dd><dt>Input</dt><dd>${esc(c.input)}</dd><dt>Expected</dt><dd>${esc(c.expected)}</dd><dt>Actual</dt><dd>${esc(c.actual)}</dd>${c.reason ? `<dt>Reason</dt><dd>${esc(c.reason)}</dd>` : ''}</dl>
 ${shown.map(({ med, from }) => (from ? `<p class="note">Shown in ${esc(from)}${med.caption ? `: ${esc(med.caption)}` : ''}</p>` : mediaHtml(med))).join('\n')}
 </article>`
@@ -454,14 +462,15 @@ export function writeSecurity(dir, rows) {
 export function renderReport(m, header, videos = []) {
   const all = tally(allCases(m))
   const mr = httpUrl(header.mrUrl)
-  const shown = sharedMedia(m, allCases(m), clipsFirst)
+  const labels = caseLabels(m)
+  const shown = sharedMedia(allCases(m), clipsFirst, labels)
   const flows = m.flows.map((f, i) => {
     const t = tally(f.cases)
     const v = videos[i]
     return `<details class="flow" open>
 <summary>${esc(f.name)}: ${t.pass} pass, ${t.fail} fail, ${t['not-run']} not run</summary>
 ${v?.mp4 ? `<div class="rec"><video controls preload="metadata" src="${href(v.mp4)}"></video>${stepList(timed(f))}</div>` : ''}${v?.skipped ? `<p class="note">${esc(v.skipped)}</p>` : ''}
-${f.cases.length ? f.cases.map((c) => caseHtml(c, shown(c))).join('\n') : '<p class="empty">no cases in this flow</p>'}
+${f.cases.length ? f.cases.map((c) => caseHtml(c, labels.get(c), shown(c))).join('\n') : '<p class="empty">no cases in this flow</p>'}
 </details>`
   })
   return `<!doctype html>
@@ -521,7 +530,8 @@ export function renderMrSection(m, videos = [], header) {
     const filmed = c.status === 'pass' && clips.length > 0 && clips.every((x) => x.video?.mp4)
     return [...clips, ...(filmed ? rest.filter((x) => x.kind !== 'image') : rest)]
   }
-  const shown = sharedMedia(m, allCases(m).filter(inMr), mrMedia)
+  const labels = caseLabels(m)
+  const shown = sharedMedia(allCases(m).filter(inMr), mrMedia, labels)
   m.flows.forEach((f, i) => {
     const t = tally(f.cases)
     const v = videos[i]
@@ -532,11 +542,12 @@ export function renderMrSection(m, videos = [], header) {
     if (v?.skipped) lines.push(esc(v.skipped), '')
     for (const c of f.cases) {
       if (!inMr(c)) continue
-      lines.push(`**${md(c.criterion)}**: ${c.status}`, '', `Surface: ${md(c.surface)}. Input: ${md(c.input)}. Expected: ${md(c.expected)}. Actual: ${md(c.actual)}.${c.reason ? ` Reason: ${md(c.reason)}.` : ''}`, '')
+      const label = labels.get(c)
+      lines.push(`**${md(label)}**: ${c.status}`, '', `Surface: ${md(c.surface)}. Input: ${md(c.input)}. Expected: ${md(c.expected)}. Actual: ${md(c.actual)}.${c.reason ? ` Reason: ${md(c.reason)}.` : ''}`, '')
       for (const { med, from } of shown(c)) {
         if (med.caption) lines.push(md(med.caption), '')
         if (from) lines.push(`Shown in ${md(from)}.`, '')
-        else if (med.kind === 'video') lines.push(...(med.video?.gif ? [...image(`Preview of ${c.criterion}`, med.video.gif), ...link(`Video (MP4) of ${c.criterion}`, med.video.mp4)] : [esc(med.video?.skipped ?? 'video not made'), '']))
+        else if (med.kind === 'video') lines.push(...(med.video?.gif ? [...image(`Preview of ${label}`, med.video.gif), ...link(`Video (MP4) of ${label}`, med.video.mp4)] : [esc(med.video?.skipped ?? 'video not made'), '']))
         else lines.push(...(med.kind === 'json' ? [`<details><summary>${esc(med.rel)}</summary><pre>${esc(med.json)}</pre></details>`, ''] : image(med.caption || med.rel, med.rel)))
       }
     }

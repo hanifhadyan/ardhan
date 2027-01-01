@@ -401,14 +401,37 @@ test('a shared file is shown at the first case of the MR section, not at an earl
   assert.equal(count(t.html, /<img /g), 1, 'the report shows it at the first case')
 })
 
-test('a failed case shows a shared file itself, and a passed one before it points to it; two cases of one AC are told apart by input', async () => {
+test('a failed case shows a shared file itself, and a passed one before it points to it by its number', async () => {
   const still = { path: 'ev/s.png', caption: 'the error' }
   const t = await shared([kase({ criterion: 'AC1', mr: true, media: [still] }), kase({ criterion: 'AC1', input: 'send nothing', status: 'fail', media: [still] })])
   assert.doesNotMatch(t.card(0), /<img /)
-  assert.match(t.card(0), /Shown in AC1 \(input: send nothing\)/)
+  assert.match(t.card(0), /Shown in AC1 \(case 2\): the error</)
+  assert.match(t.card(1), /<h3>AC1 \(case 2\) /)
   assert.match(t.card(1), /<img src="ev\/s\.png"/)
   assert.equal(count(t.md, /^ev\/s\.png$/gm), 1)
-  assert.ok(t.md.indexOf('ev/s.png\n') > t.md.indexOf('send nothing'), 'under the failed case')
+  assert.ok(t.md.indexOf('ev/s.png\n') > t.md.indexOf('**AC1 (case 2)**'), 'under the failed case')
+})
+
+test('two failed cases that share files: the first failed one shows each once, the other failed and passed cases name it', async () => {
+  const media = [webm, { path: 'ev/s.png', caption: 'the error' }]
+  const t = await shared([kase({ criterion: 'AC1', mr: true, media }), kase({ criterion: 'AC2', status: 'fail', media }), kase({ criterion: 'AC3', status: 'fail', media })])
+  assert.equal(count(t.html, /<video |<img /g), 2)
+  assert.match(t.card(1), /<video [^]*<img /)
+  for (const n of [0, 2]) assert.equal(count(t.card(n), /Shown in AC2:/g), 2, `card ${n}`)
+  for (const re of [/^video\/[^\n]*\.gif$/gm, /^video\/[^\n]*\.mp4$/gm, /^ev\/s\.png$/gm]) assert.equal(count(t.md, re), 1, String(re))
+  assert.match(t.block('AC2'), /^ev\/s\.png$/m)
+  assert.equal(count(t.block('AC3'), /Shown in AC2\./g), 2)
+})
+
+test('cases of one criterion with the same input are numbered in manifest order, on the owner and on its references', async () => {
+  const still = { path: 'ev/s.png', caption: 'the error' }
+  const same = (surface) => kase({ criterion: 'AC1', surface, mr: true, media: [still] })
+  const t = await shared([same('web 390x844'), same('web 1400x900'), kase({ criterion: 'AC2', mr: true, media: [still] })])
+  for (const n of [0, 1]) assert.ok(t.card(n).includes(`<h3>AC1 (case ${n + 1}) `), `card ${n}`)
+  assert.match(t.card(2), /<h3>AC2 </, 'a criterion with one case keeps its plain id')
+  for (const n of [1, 2]) assert.match(t.card(n), /Shown in AC1 \(case 1\):/)
+  assert.deepEqual(t.md.match(/^\*\*.*\*\*/gm), ['**AC1 (case 1)**', '**AC1 (case 2)**', '**AC2**'])
+  assert.equal(count(t.md, /^Shown in AC1 \(case 1\)\.$/gm), 2)
 })
 
 test('a shared video that cannot be encoded is reported once by each case that names it, and the report is written', async () => {
