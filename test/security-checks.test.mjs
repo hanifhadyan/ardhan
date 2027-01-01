@@ -6,7 +6,7 @@ import { join, dirname } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
 import { homeProjectFile } from '../src/checks.js'
 import { mergeFixed, renderReview } from '../src/review.js'
-import { secretRule, clientSecretRule, rlsRule, ciRule, depRule, securityGate, securityHits, maskKeys, itemOf, oneEdit, npmLookup, sqlStatements, pushBlocker } from '../src/security-checks.js'
+import { secretRule, clientSecretRule, rlsRule, ciRule, depRule, securityGate, securityHits, maskKeys, itemOf, oneEdit, npmLookup, sqlStatements, pushBlocker, securityRows, securityTable } from '../src/security-checks.js'
 
 const run = nodeRunner()
 const L = (...texts) => texts.map((text, i) => ({ line: i + 1, text }))
@@ -211,7 +211,7 @@ const pkg = (deps) => JSON.stringify({ name: 'x', dependencies: deps })
 const DAY = 86_400_000
 const created = (days) => new Date(Date.now() - days * DAY).toISOString()
 const stub = (table) => { const seen = []; const fn = async (n) => { seen.push(n); const v = table[n]; if (v instanceof Error) throw v; return v }; fn.seen = seen; return fn }
-const gate = (r, lookup) => securityGate({ run, cwd: r.dir, base: r.base, lookup })
+const gate = async (r, lookup) => { const { items, notes } = await securityGate({ run, cwd: r.dir, base: r.base, lookup }); return { items, notes } }
 
 test('SEC-DEP: a name missing from npm, a young one and a look-alike hit; an old one and a popular one do not', async () => {
   const r = await repoWith({ 'package.json': pkg({ lodash: '4' }), 'package-lock.json': '{}' })
@@ -385,7 +385,7 @@ test('depRule: a package.json that is not JSON is a note, not a crash', async ()
   try {
     r.put({ 'package.json': '{ nope' })
     const out = await depRule({ run, cwd: r.dir, base: r.base, added: { 'package.json': L('{ nope') }, lookup: stub({}) })
-    assert.deepEqual(out, { hits: [], notes: ['dependency check: not checked (package.json is not readable JSON)'] })
+    assert.deepEqual(out, { hits: [], notes: ['dependency check: not checked (package.json is not readable JSON)'], read: { manifests: 0, packages: 0 } })
   } finally { rmSync(r.dir, { recursive: true, force: true }) }
 })
 
@@ -437,6 +437,174 @@ test('securityGate: reads the added lines itself when none are given, untracked 
     const { items } = await securityGate({ run, cwd: r.dir, base: r.base, lookup: stub({}) })
     assert.equal(items.length, 1)
   } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+// ---------------------------------------------------------------- the table of what ran
+
+const rowsOf = async (r, lookup = stub({})) => (await securityGate({ run, cwd: r.dir, base: r.base, lookup })).checks
+const results = (rows) => rows.map((x) => [x.rule, x.result, x.read])
+const SHA = 'a'.repeat(40)
+const BASE = 'b'.repeat(40)
+const NEXT = 'c'.repeat(40)
+const record = (rows, reviewer) => ({ head: SHA, base: BASE, checks: rows, ...(reviewer && { reviewer }) })
+const cells = (table) => table.map((r) => [r.check, r.result])
+
+test('security rows: a docs-only change passes the secret check on its file and gives the other four nothing to check', async () => {
+  const r = await repoWith({ 'README.md': 'x\n' })
+  try {
+    r.put({ 'README.md': 'x\nmore\n' })
+    assert.deepEqual(results(await rowsOf(r)), [['SEC-SECRET', 'passed', 1], ['SEC-CLIENT-SECRET', 'none', 0], ['SEC-RLS', 'none', 0], ['SEC-CI', 'none', 0], ['SEC-DEP', 'none', 0]])
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security rows: each check passes with the files and packages it read, and CI has nothing to check', async () => {
+  const r = await repoWith({ 'package.json': pkg({}) })
+  try {
+    r.put({ 'src/a.js': 'export const a = 1\n', 'db/1.sql': 'create table t (id int);\nalter table t enable row level security;\n', 'package.json': pkg({ 'old-pkg': '1' }) })
+    const rows = await rowsOf(r, stub({ 'old-pkg': { created: created(400) } }))
+    assert.deepEqual(results(rows), [['SEC-SECRET', 'passed', 3], ['SEC-CLIENT-SECRET', 'passed', 3], ['SEC-RLS', 'passed', 1], ['SEC-CI', 'none', 0], ['SEC-DEP', 'passed', 1]])
+    assert.equal(rows[4].packages, 1)
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security rows: one of three lookups without an answer makes dependencies not checked, with the reason, never passed', async () => {
+  const r = await repoWith({ 'package.json': pkg({}) })
+  try {
+    r.put({ 'package.json': pkg({ 'a-pkg': '1', 'b-pkg': '1', 'c-pkg': '1' }) })
+    const old = { created: created(400) }
+    const rows = await rowsOf(r, stub({ 'a-pkg': old, 'b-pkg': new Error('timed out after 15 s'), 'c-pkg': old }))
+    assert.deepEqual([rows[4].result, rows[4].packages, rows[4].why], ['not-checked', 2, 'timed out after 15 s'])
+    assert.equal(rows[0].result, 'passed')
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security rows: an untracked file that cannot be read is not checked for every check that would read it', async () => {
+  const r = await repoWith({ 'a.js': 'x\n' })
+  const outside = mkdtempSync(join(tmpdir(), 'ardhan-outside-'))
+  try {
+    writeFileSync(join(outside, 'q.sql'), 'select 1;\n')
+    symlinkSync(join(outside, 'q.sql'), join(r.dir, 'q.sql'))
+    const rows = await rowsOf(r)
+    assert.deepEqual(results(rows).map(([rule, result]) => [rule, result]), [['SEC-SECRET', 'not-checked'], ['SEC-CLIENT-SECRET', 'not-checked'], ['SEC-RLS', 'not-checked'], ['SEC-CI', 'none'], ['SEC-DEP', 'none']])
+    assert.equal(rows[2].why, 'q.sql: a link, or no regular file')
+  } finally { rmSync(r.dir, { recursive: true, force: true }); rmSync(outside, { recursive: true, force: true }) }
+})
+
+test('security rows: a hit is found something, and neither the row nor the table holds the value or the finding', async () => {
+  const r = await repoWith({ 'a.js': 'x\n' })
+  try {
+    r.put({ 'src/pay.js': `const k = '${KEY}'\n` })
+    const rows = await rowsOf(r)
+    assert.deepEqual([rows[0].result, rows[0].found], ['found', 1])
+    const all = JSON.stringify([rows, securityTable(record(rows), SHA)])
+    assert.ok(!all.includes(KEY) && !all.includes('secret literal') && !all.includes('pay.js'), all)
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+const DOCS_ONLY = securityRows([], [], { 'SEC-SECRET': 1 })
+
+test('security table: check, result and proof with the commit, six rows with the reviewer', () => {
+  const table = securityTable(record(DOCS_ONLY, { head: SHA, result: 'not-needed' }), SHA)
+  assert.deepEqual(cells(table), [
+    ['No secret in the code (SEC-SECRET)', 'passed'], ['No secret in the client bundle (SEC-CLIENT-SECRET)', 'nothing to check'],
+    ['No open database table (SEC-RLS)', 'nothing to check'], ['Safe CI workflows (SEC-CI)', 'nothing to check'],
+    ['Safe dependencies (SEC-DEP)', 'nothing to check'], ['Security reviewer', 'not needed'],
+  ])
+  assert.equal(table[0].proof, 'read the added lines of 1 file since bbbbbbbb, at aaaaaaaa')
+  assert.match(table[5].proof, /no risky path or code, at aaaaaaaa$/)
+})
+
+test('security table: a record of another commit is not checked for this one, reviewer line too', () => {
+  const table = securityTable(record(DOCS_ONLY, { head: SHA, result: 'passed', judged: SHA }), NEXT)
+  assert.deepEqual([...new Set(table.map((r) => r.result))], ['not checked'])
+  assert.equal(table[0].proof, 'last read at aaaaaaaa, not at cccccccc')
+  assert.equal(table[5].proof, 'last judged at aaaaaaaa, not at cccccccc')
+})
+
+test('security table: the reviewer line says passed or open findings with the commit it judged, or that no answer came', () => {
+  const line = (reviewer) => securityTable(record(DOCS_ONLY, reviewer), SHA)[5]
+  assert.deepEqual([line({ head: SHA, result: 'passed', judged: SHA }).result, line({ head: SHA, result: 'passed', judged: SHA }).proof], ['passed', 'judged aaaaaaaa'])
+  assert.equal(line({ head: SHA, result: 'passed', judged: NEXT, minor: 1 }).proof, 'judged cccccccc; still stands at aaaaaaaa; 1 minor finding open')
+  assert.deepEqual([line({ head: SHA, result: 'found', judged: SHA, open: 2 }).result, line({ head: SHA, result: 'found', judged: SHA, open: 2 }).proof], ['open findings', '2 open findings, judged aaaaaaaa'])
+  assert.deepEqual([line({ head: SHA, result: 'not-checked' }).result, line({ head: SHA, result: 'not-checked' }).proof], ['not checked', 'needed, but no answer was recorded at aaaaaaaa'])
+  assert.equal(line(undefined).result, 'not checked')
+})
+
+test('security table: no record, or one with no checks, gives no table; a missing or unknown row is never passed', () => {
+  for (const none of [undefined, null, {}, { head: SHA }, { head: SHA, checks: 'x' }]) assert.equal(securityTable(none, SHA), null)
+  const table = securityTable(record([{ rule: 'SEC-SECRET', result: 'fine' }]), SHA)
+  assert.deepEqual([...new Set(table.map((r) => r.result))], ['not checked'])
+  assert.deepEqual([...new Set(securityTable(record(DOCS_ONLY), undefined).map((r) => r.result))], ['not checked'])
+})
+
+test('security table: a file name with a line break stays on one line', () => {
+  const rows = securityRows([{ rule: 'SEC-SECRET', file: 'a|`b\nc\u2028d.sql', line: 1, unscanned: 'unreadable (EACCES)', unread: true }], [], {})
+  for (const r of securityTable(record(rows), SHA)) assert.ok(!/[\r\n\u2028]/.test(r.proof), r.proof)
+})
+
+test('security rows: a UTF-16 SQL file is not read, so no check that would read it passes or has nothing to check', async () => {
+  const r = await repoWith({ 'a.js': 'x\n' })
+  try {
+    const sql = Buffer.from('\ufeffcreate table public.pay (id int);\n', 'utf16le')
+    r.put({ 'a.sql': sql, 'b.js': 'export const b = 1\n', 'logo.png': Buffer.from([137, 80, 0, 1]) })
+    const expected = [['SEC-SECRET', 'not-checked'], ['SEC-CLIENT-SECRET', 'not-checked'], ['SEC-RLS', 'not-checked'], ['SEC-CI', 'none'], ['SEC-DEP', 'none']]
+    const untracked = await rowsOf(r)
+    await git(run, r.dir, ['add', '-A'])
+    await git(run, r.dir, ['commit', '-q', '-m', 'utf16'])
+    const committed = await securityGate({ run, cwd: r.dir, base: r.base, lookup: stub({}) })
+    for (const rows of [untracked, committed.checks]) {
+      assert.deepEqual(rows.map((x) => [x.rule, x.result]), expected)
+      assert.equal(rows[2].why, 'a.sql: binary or UTF-16, not read') // the picture is no reason
+    }
+    assert.deepEqual(committed.items, [])
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security rows: an empty new file, tracked or not, is nothing a check read', async () => {
+  const r = await repoWith({ 'a.js': 'x\n' })
+  try {
+    r.put({ 'tracked.sql': '' })
+    await git(run, r.dir, ['add', '-A'])
+    r.put({ 'untracked.sql': '' })
+    assert.deepEqual(results(await rowsOf(r)).map(([, result, read]) => [result, read]), Array(5).fill(['none', 0]))
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security gate: a row that rests on a file differing from HEAD is not checked, a lockfile for dependencies too', async () => {
+  const r = await repoWith({ 'a.js': 'x\n' })
+  try {
+    r.put({ 'src/a.js': 'export const a = 1\n' })
+    const at = (uncommitted) => securityGate({ run, cwd: r.dir, base: r.base, lookup: stub({}), uncommitted })
+    const sql = await at(['db/1.sql', 'shot.png', '__pycache__/a.pyc'])
+    assert.deepEqual(sql.checks.map((x) => x.result), ['not-checked', 'not-checked', 'not-checked', 'none', 'none'])
+    assert.equal(sql.checks[2].why, 'db/1.sql: differs from the commit')
+    assert.deepEqual(sql.uncommitted, ['db/1.sql'])
+    assert.equal((await at(['package-lock.json'])).checks[4].result, 'not-checked')
+    assert.deepEqual((await at(['shot.png', 'test/a.test.js'])).uncommitted, [])
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('security rows: a deleted package.json is not said to be unchanged', async () => {
+  const r = await repoWith({ 'package.json': pkg({}) })
+  try {
+    rmSync(join(r.dir, 'package.json'))
+    assert.match(securityTable(record(await rowsOf(r)), SHA)[4].proof, /^no changed package\.json left to read /)
+  } finally { rmSync(r.dir, { recursive: true, force: true }) }
+})
+
+test('npmLookup: a failed lookup says its error code only, never npm\'s own text or a local path', async () => {
+  const fail = (stderr) => npmLookup(async () => ({ code: 1, stdout: '', stderr, timedOut: false }))('some-pkg')
+  const leak = 'npm error request to https://bob:hunter2pass@proxy.local/some-pkg failed'
+  await assert.rejects(fail(`${leak}\nnpm error code ECONNRESET`), { message: 'npm view exited 1: npm error code ECONNRESET' })
+  await assert.rejects(fail(leak), { message: 'npm view exited 1' })
+  await assert.rejects(npmLookup(async () => { throw Object.assign(new Error('EBUSY: D:\\scratch\\bob\\x'), { code: 'EBUSY' }) })('some-pkg'), { message: 'npm view could not run (EBUSY)' })
+})
+
+test('security table: a stale reviewer record says it judged only when it did', () => {
+  const stale = (reviewer) => securityTable(record(DOCS_ONLY, { head: SHA, ...reviewer }), NEXT)[5].proof
+  assert.equal(stale({ result: 'passed', judged: BASE }), 'last judged at bbbbbbbb, not at cccccccc')
+  assert.equal(stale({ result: 'not-needed' }), 'last recorded at aaaaaaaa, not at cccccccc')
+  assert.equal(stale({ result: 'not-checked' }), 'last recorded at aaaaaaaa, not at cccccccc')
 })
 
 // ---------------------------------------------------------------- structured hits, for `ardhan review`

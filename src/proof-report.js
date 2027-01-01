@@ -332,6 +332,7 @@ figure{margin:.75rem 0}img,video{max-width:100%;height:auto}figcaption{color:var
 .steps button{font:inherit;width:100%;text-align:left;overflow-wrap:anywhere;padding:.25rem .75rem;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);cursor:pointer}
 .steps button[aria-current]{background:var(--fg);color:var(--bg)}
 pre{overflow:auto;padding:.5rem;border:1px solid var(--line);border-radius:6px}
+table{border-collapse:collapse;width:100%}th,td{border:1px solid var(--line);padding:.25rem .5rem;text-align:left;vertical-align:top;overflow-wrap:anywhere}
 .note,.empty{color:var(--muted)}
 `
 
@@ -393,9 +394,43 @@ const caseHtml = (c) => `<article class="case" data-status="${c.status}">
 ${[...c.media.filter((m) => m.kind === 'video'), ...c.media.filter((m) => m.kind !== 'video')].map(mediaHtml).join('\n')}
 </article>`
 
+// ---------------------------------------------------------------- the security checks of a run
+
+// A row of ticks must not read as "secure".
+const SECURITY_LIMIT = 'These checks cover known mistakes only and do not prove that the change is secure.'
+
+// The MR description's table sits between these, so a later phase of a continued MR can take it out (forge.js spliceSection).
+const SECURITY_MARK = '<!-- ardhan-security -->'
+const SECURITY_END = '<!-- /ardhan-security -->'
+export const SECURITY_SECTION = new RegExp(`(?:\\r?\\n)*${SECURITY_MARK}\\r?\\n## Security checks\\r?\\n(?:(?!<!-- ardhan)[^])*?${SECURITY_END}`, 'g')
+
+export const securityMarkdown = (rows) => [SECURITY_MARK, '## Security checks', '', '| Check | Result | Proof |', '| --- | --- | --- |', ...rows.map((r) => `| ${md(r.check)} | ${md(r.result)} | ${md(r.proof)} |`), '', SECURITY_LIMIT, SECURITY_END].join('\n')
+
+// The marks stand also around no table, so `writeSecurity` can fill a page later. Manifest text is escaped, so it holds neither.
+const SECURITY_BLOCK = /<!--security-->[^]*?<!--\/security-->/
+const securityHtml = (rows) => `<!--security-->${rows?.length ? `
+<section aria-labelledby="security">
+<h2 id="security">Security checks</h2>
+<table>
+<thead><tr><th scope="col">Check</th><th scope="col">Result</th><th scope="col">Proof</th></tr></thead>
+<tbody>
+${rows.map((r) => `<tr><th scope="row">${esc(r.check)}</th><td>${esc(r.result)}</td><td>${esc(r.proof)}</td></tr>`).join('\n')}
+</tbody>
+</table>
+<p class="note">${SECURITY_LIMIT}</p>
+</section>` : ''}<!--/security-->`
+
+export function writeSecurity(dir, rows) {
+  const index = join(dir, 'index.html')
+  let page
+  try { page = readFileSync(index, 'utf8') } catch (e) { if (e.code === 'ENOENT') return; throw e }
+  atomicWrite(index, page.replace(SECURITY_BLOCK, () => securityHtml(rows)))
+}
+
 /**
  * The report page: one HTML string, inline CSS and JS, relative `src` paths only.
- * `header`: { id, mrUrl, head, date }; `videos`: per flow `{ mp4, gif }`, `{ skipped }` or null (makeVideos).
+ * `header`: { id, mrUrl, head, date, security? } (`security`: the rows of `securityTable`); `videos`: per flow `{ mp4, gif }`,
+ * `{ skipped }` or null (makeVideos).
  */
 export function renderReport(m, header, videos = []) {
   const all = tally(allCases(m))
@@ -424,6 +459,7 @@ ${f.cases.length ? f.cases.map(caseHtml).join('\n') : '<p class="empty">no cases
 <p class="counts"><strong>${all.pass}</strong> pass / <strong>${all.fail}</strong> fail / <strong>${all['not-run']}</strong> not run</p>
 </header>
 <main>
+${securityHtml(header.security)}
 <div class="filter" role="group" aria-label="Filter cases by status">
 <button type="button" data-filter="all" aria-pressed="true">All</button>
 <button type="button" data-filter="pass" aria-pressed="false">Pass</button>

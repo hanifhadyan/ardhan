@@ -12,7 +12,7 @@ import { runChecks, checkItems, isConfigError } from './runner.js'
 import { removeTree } from './temp.js'
 import { testGroups, laneCheckouts, platformOf, porcelainDirty } from './parallel-test.js'
 import { changes, head, fingerprint, depsStamp, depFolders, linkFolderDeps, linkStands, unlinkLink, unlinkDepLinks, ownFolder, depState, linkLeft, installBlocker, LOCKS, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes, treeStatus } from './repo.js'
-import { securityGate, securityHits, pushBlocker } from './security-checks.js'
+import { securityGate, securityHits, securityTable, pushBlocker } from './security-checks.js'
 import { runAgent, isQuotaError } from './agents.js'
 import { READ_ONLY_ROLES, isUsageLimit, routeMismatch } from './cli-agents.js'
 import { baseFailuresAt, regressionGate } from './loop.js'
@@ -30,7 +30,7 @@ import { forgeOf, repoForge, createDraft, updateBody, readBody, bodyHash, splice
 import { moveTicket, commentTicket, assignTicket, readTicket, parseRef } from './tracker.js'
 import { MR_REVIEW_SCHEMA, mrReviewPrompt, renderReview, ciRow, compareChecks, mergeCross, mergeFixed, mergeable, reconcilePrior, carryOutOfScope, countsOf, headline, saveReview, loadReview } from './review.js'
 import { resolvePrompt, leftoverMarkers } from './resolve.js'
-import { proofDir, proofReport, checkManifest, redact, IMAGES, RECORDINGS, stepAtOk } from './proof-report.js'
+import { proofDir, proofReport, writeSecurity, checkManifest, redact, IMAGES, RECORDINGS, stepAtOk } from './proof-report.js'
 import { takeLock, releaseLock } from './lock.js'
 import { auditPrompt, readReports, parseReport, auditHeadline, AUDIT_RESTART } from './audit.js'
 import { inside } from './orca.js'
@@ -2150,10 +2150,12 @@ export class Engine {
     // Resumed with hits of the local security checks open: the installed checks may have been corrected since, so a saved hit they no
     // longer give is dropped. Read from the first phase's base, where a continued run's hit may come from. A run that could not check
     // everything (a registry that did not answer) drops nothing.
-    let cleared = false // no item is left: nothing to repair, the first round only checks and reviews
+    // no item is left: nothing to repair, the first round only checks and reviews. Also a unit stopped after a round that left
+    // none (the proof page could not be written, a usage limit at the last push): a repairer would have nothing to fix.
+    let cleared = firstVisit && !items.length && firstRound > 1
     if (firstVisit && items.some((i) => i.local)) {
       const base = this.d.store.get(runId).worktree?.firstBase ?? wt.baseCommit
-      const sec = await securityGate({ run: this.d.run, cwd: wt.path, base, seen: (ctx.npmSeen ??= new Map()) })
+      const sec = await this.securityChecks(runId, { task, cwd: wt.path, base, seen: (ctx.npmSeen ??= new Map()), signal })
       const gone = sec.notes.length ? [] : items.filter((i) => i.local && !sec.items.some((h) => h.fp === i.fp))
       if (gone.length) {
         items = items.filter((i) => !gone.includes(i))
@@ -2510,10 +2512,12 @@ export class Engine {
       }
       // 3c. the local security checks on the added lines (docs/security-rules.md), before any reviewer. A hit is one `sec:` item for the ladder.
       let added
+      let uncommitted = [] // what the reviewers read beyond the commit
+      let stale = '' // why the proof page's security table is not the record's
       if (!items.length) {
         added = await addedLines(this.d.run, wt.path, diffBase)
-        const sec = await securityGate({ run: this.d.run, cwd: wt.path, base: diffBase, added, seen: (ctx.npmSeen ??= new Map()) })
-        live()
+        const sec = await this.securityChecks(runId, { task, cwd: wt.path, base: diffBase, added, seen: (ctx.npmSeen ??= new Map()), signal })
+        uncommitted = sec.uncommitted
         for (const n of sec.notes) this.log({ id: runId }, n)
         if (sec.items.length) this.log({ id: runId }, `security checks: ${sec.items.map((i) => i.fp).join(', ')}`)
         items = sec.items.map((i) => ({ ...i, local: true })) // `local`: a fixed check's `sec:` item, not the security reviewer's
@@ -2600,13 +2604,27 @@ export class Engine {
         // keeps its findings (their MINORs still reach the MR).
         const uiPaths = [...Object.keys(now), ...srcs].filter(isUiPath)
         const specs = []
+        // the security reviewer's line in the run's record, for this commit (a team task has no security reviewer, so no line)
+        const secured = (line) => this.d.store.update(runId, (x) => {
+          // the reviewers read the worktree: with uncommitted changes there, no clean verdict is about the commit
+          const unproven = uncommitted.length && (line.result === 'passed' || line.result === 'not-needed')
+          if (x.security) x.security.reviewer = { head: sha, ...(unproven ? { result: 'not-checked', why: 'the worktree held uncommitted changes' } : line) }
+        })
+        const minorsOf = (findings) => (findings ?? []).filter((f) => f.severity === 'MINOR').length
+        const findingsOf = (sp, res) => {
+          const fresh = (res.structured.findings ?? []).map((f) => ({ severity: f.severity, title: f.title, file: f.file, text: findingText(f), affects: f.affects }))
+          return [...fresh, ...carryMinors(sp.earlier, fresh, sp.repaired, wt.path)]
+        }
         for (const sp of task ? [] : [
           { kind: 'security', source: 'sec', role: 'security-reviewer', label: 'Security review', name: 'security reviewer', gated: skillRisky, touched: (s) => Boolean(s.repair.risky.length), skills: () => this.skillsFor(run, 'security-reviewer', { tree: wt.path }) },
           { kind: 'ui', source: 'ui', role: 'ui-reviewer', label: 'UI review', name: 'UI reviewer', gated: uiPaths.length > 0, touched: (s) => s.paths.some(isUiPath), skills: (paths) => this.skillsFor(run, 'ui-reviewer', { paths: paths.length ? paths : uiPaths, images: brief.images.length > 0, tree: wt.path }) },
           { kind: 'ux', source: 'ux', role: 'ux-reviewer', label: 'UX review', name: 'UX reviewer', gated: uiPaths.length > 0, touched: (s) => s.paths.some(isUiPath), skills: () => this.skillsFor(run, 'ux-reviewer', { tree: wt.path }) },
         ]) {
           const prev = last.specialists?.[sp.kind]
-          if (!prev && !sp.gated) continue
+          if (!prev && !sp.gated) {
+            if (sp.kind === 'security') secured({ result: 'not-needed' })
+            continue
+          }
           const { s, mode: byCommits } = await modeOf(prev?.head)
           // run or skip first, from its open items and what it has not reviewed; only a specialist that runs gets a mode (an unrelated
           // tracked edit, which makes the mode full, must not wake a passed specialist)
@@ -2614,8 +2632,10 @@ export class Engine {
           if (repaired && !prev.open?.length && !sp.touched(repaired)) {
             this.log({ id: runId }, `${sp.kind}: passed at ${prev.head.slice(0, 10)}, unchanged`)
             specFindings.push(...(prev.findings ?? []))
+            if (sp.kind === 'security') secured({ result: 'passed', judged: prev.head, minor: minorsOf(prev.findings) })
             continue
           }
+          if (sp.kind === 'security') secured({ result: 'not-checked' }) // until it answers
           // the repair diff starts at the commit, not at what it read: it can leave out a restored line, of a file it lists too
           const area = (p) => sp.touched({ paths: [p], repair: levelOf({ [p]: 0 }, { riskyPaths: cfg.riskyPaths || undefined, added: repaired.added }) })
           const hidden = repaired?.reread.find((p) => !s.paths.includes(p) || area(p))
@@ -2627,7 +2647,15 @@ export class Engine {
           const skills = sp.skills(s.ancestor ? s.paths.filter(isUiPath) : [])
           const visual = sp.kind !== 'security' && cases.length > 0 // UI and UX read the tester's screenshots: they wait for it
           const entry = { ...sp, followUp, repaired: followUp ? repaired.paths : null, earlier, shots: [] }
-          entry.ask = () => askAgent(`review-${sp.kind}`, sp.label, sp.role, `${sp.kind}_reviewer`, reviewPrompt({ ...brief, kind: sp.kind, skills, followUp, screenshots: entry.shots }), visual ? { addDirs: [proof] } : {})()
+          entry.ask = async () => {
+            const res = await askAgent(`review-${sp.kind}`, sp.label, sp.role, `${sp.kind}_reviewer`, reviewPrompt({ ...brief, kind: sp.kind, skills, followUp, screenshots: entry.shots }), visual ? { addDirs: [proof] } : {})()
+            // recorded as it lands: a peer that fails, pauses or stops the run cannot lose it
+            if (sp.kind === 'security' && res.ok && res.structured && (await head(this.d.run, wt.path)) === sha) {
+              const open = findingsToItems({ findings: res.structured.findings }, sp.source).length
+              secured({ result: open ? 'found' : 'passed', judged: sha, open, minor: minorsOf(findingsOf(entry, res)) })
+            }
+            return res
+          }
           entry.start = visual ? () => testerP.then((t) => { if (t.paused || t.blocked || t.moved) return { ok: false, error: `not started: the tester ${t.paused ? 'paused the run' : 'left no proof report'}` }; entry.shots = t.shots; return entry.ask() }) : entry.ask
           specs.push(entry)
         }
@@ -2883,6 +2911,7 @@ export class Engine {
           // testers in their own checkouts outlive the reviewers' guard on this tree: a commit can land here before they end
           if ((await head(this.d.run, wt.path)) !== sha) return { moved: true }
           const header = { id: runId, mrUrl: this.d.store.get(runId)?.mr?.url, head: sha, date: new Date().toISOString().slice(0, 10) }
+          header.security = securityTable(this.d.store.get(runId).security, sha) // the security reviewer may not have answered yet: see securityOnProof
           // The report is the proof READY points at: it is written for this head or the run does not go on. The canonical manifest is replaced
           // last, after the manifest passed the check and both report files are written; a held lock is waited for, never skipped.
           let lock
@@ -2959,10 +2988,10 @@ export class Engine {
         // a specialist's criteria never reach markCriteria or make an `ac:` item: the spec is context for it
         for (const sp of specs) {
           items.push(...findingsToItems({ ...sp.res.structured, criteria: [] }, sp.source))
-          const fresh = (sp.res.structured.findings ?? []).map((f) => ({ severity: f.severity, title: f.title, file: f.file, text: findingText(f), affects: f.affects }))
-          sp.findings = [...fresh, ...carryMinors(sp.earlier, fresh, sp.repaired, wt.path)]
+          sp.findings = findingsOf(sp, sp.res)
           specFindings.push(...sp.findings)
         }
+        if (proof) stale = await this.securityOnProof(runId, proof, sha)
         // the next round's follow-up review starts from here: this commit, what this review left open, and what it found met
         const reports = [review.structured, cross?.ok && cross.structured].filter(Boolean)
         const unmet = new Set([...reports.flatMap((r) => (r.criteria ?? []).filter((c) => !c.met).map((c) => c.id)), ...(lane?.fails ?? []).map((f) => f.id)]) // a failed real-test case is not a met criterion
@@ -3004,6 +3033,7 @@ export class Engine {
           findings: [...(review?.structured?.findings ?? []), ...(cross?.ok ? cross.structured?.findings ?? [] : []), ...specFindings].map((f) => ({ severity: f.severity, title: f.title, file: f.file })) })
       })
       if (!items.length) {
+        if (stale) return blocked('proof_unavailable', stale) // READY points at the proof page: it must not contradict the MR
         if (!task) { // READY: the last push (the description stays the draft until ship), and nothing may change HEAD between this and the READY record
           const p = await sync('ready')
           if (p.paused) return { outcome: 'paused', halted: true }
@@ -3055,6 +3085,34 @@ export class Engine {
     res = await checks()
     live()
     return res
+  }
+
+  /**
+   * The fixed checks on the worktree `cwd`. For a whole run (no `task`) the run records what ran, for the commit the worktree
+   * is at, for the MR and the proof page.
+   */
+  async securityChecks(runId, { task, cwd, base, added, seen, signal }) {
+    const at = task ? '' : await head(this.d.run, cwd)
+    const uncommitted = task ? [] : Object.keys(await uncommittedHashes(this.d.run, cwd))
+    const sec = await securityGate({ run: this.d.run, cwd, base, added, seen, uncommitted })
+    signal.throwIfAborted() // a stopped check proves nothing
+    if (!task) this.d.store.update(runId, (x) => { x.security = { ...x.security, head: at, base, checks: sec.checks } }) // the reviewer's line keeps its own commit
+    return sec
+  }
+
+  /**
+   * The tester writes the proof page before the security reviewer has answered: its table is put there again as the record has
+   * it now. → '' or why the page could not be updated.
+   */
+  async securityOnProof(runId, dir, head) {
+    let lock
+    try {
+      lock = await takeProofLock(`${runId}.proof`)
+      writeSecurity(dir, securityTable(this.d.store.get(runId).security, head))
+      return ''
+    } catch (e) {
+      return `the security table of the proof report was not updated for ${head.slice(0, 10)}: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`
+    } finally { if (lock) releaseLock(lock) }
   }
 
   /** One rung of the ladder: a debugger note before the 2nd attempt, the strongest model for the 3rd. */

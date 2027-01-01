@@ -65,6 +65,7 @@ import { forgeOf, repoForge, parseMrRef, projectOf, sameProject, postReview, lis
 import { draftMarkdown, headline, loadReview, reviewPreviewText } from '../src/review.js'
 import { resolvePreviewText } from '../src/resolve.js'
 import { proofDir, proofReport, matchReport, canonicalManifest } from '../src/proof-report.js'
+import { securityTable } from '../src/security-checks.js'
 import { projectConfig } from '../src/checks.js'
 import { readTicket, looksLikeRef } from '../src/tracker.js'
 import { ticketGoal } from '../src/ticket.js'
@@ -801,6 +802,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       try {
         if (runLock) r = h.store.get(r.id)
         const header = { id: r.id, mrUrl: r.mr?.url, head: r.ready?.head ?? r.mainChat?.head ?? r.verified?.head, date: new Date().toISOString().slice(0, 10) }
+        header.security = securityTable(r.security, header.head)
         // One writer per proof folder: a second proof-report on it would race the first one's atomic writes and videos.
         let lock
         try { lock = takeLock(`${r.id}.proof`) } catch (e) {
