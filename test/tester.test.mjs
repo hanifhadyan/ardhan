@@ -1362,9 +1362,10 @@ const THREE = SPEC.split('## Real test')[0] + `## Real test
 - AC1 · browser · input: send nothing · expected: the page shows an error
 - AC1 · browser · input: reload · expected: the page shows 2
 `
+const WEBM = Buffer.from('1a45dfa3', 'hex')
 const withMedia = (names) => (i, flows) => {
   Object.values(flows)[0].forEach((c, n) => {
-    c.media = names[n].map((name) => { put(i.evidence, { [name]: PNG }); return { path: `tester/${basename(i.evidence)}/${name}`, caption: name } })
+    c.media = names[n].map((name) => { put(i.evidence, { [name]: name.startsWith('empty') ? '' : name.endsWith('.webm') ? WEBM : PNG }); return { path: `tester/${basename(i.evidence)}/${name}`, caption: name } })
   })
   return { flows: Object.entries(flows).map(([name, cases]) => ({ name, cases })) }
 }
@@ -1375,6 +1376,26 @@ test('evidence: a web case passes with a video alone or a screenshot alone; with
   waits(out)
   assert.deepEqual(casesOf(t).map((c) => c.status), ['pass', 'pass', 'not-run'])
   assert.equal(casesOf(t)[2].reason, 'the tester reported a pass without a screenshot or a video')
+})
+
+test('evidence: an empty video or screenshot is no evidence for a web pass; one file with content beside it is', async () => {
+  const t = await setup({ spec: THREE, manifest: withMedia([['empty.webm'], ['empty.png'], ['empty-too.webm', 'menu.png']]) })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.deepEqual(casesOf(t).map((c) => c.status), ['not-run', 'not-run', 'pass'])
+})
+
+test('evidence: a link named .webm to a .json file in its own folder is not a video', needLink, async () => {
+  const t = await setup({ spec: THREE, manifest: (i, flows) => {
+    const out = withMedia([[], ['error.png'], ['two.png']])(i, flows)
+    put(i.evidence, { 'output.json': '{"output":"ok"}' })
+    symlinkSync('output.json', join(i.evidence, 'menu.webm'))
+    out.flows[0].cases[0].media = [{ path: `tester/${basename(i.evidence)}/menu.webm`, caption: 'menu' }]
+    return out
+  } })
+  const out = await t.engine.execute(t.id, {})
+  waits(out)
+  assert.deepEqual(casesOf(t).map((c) => c.status), ['not-run', 'pass', 'pass'])
 })
 
 test('design reviewers: every image is listed once however many cases name it; a video is not listed', async () => {

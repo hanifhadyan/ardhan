@@ -411,7 +411,7 @@ const mediaSlots = (manifest) => (Array.isArray(manifest?.flows) ? manifest.flow
  * The matched cases, as reported, are checked (checkManifest) before anything is replaced; then a matched case keeps its status and
  * gets the asked AC id as its criterion (the later rounds find it again by it); an asked case nobody matched becomes `not-run`; an
  * extra one is dropped (counted). Media of any reported case, an extra one too, outside its own evidence folder throws, and so does a
- * manifest in which nothing matched (no answer). A `pass` needs evidence: an image or a video for a window surface, any file or a non-blank
+ * manifest in which nothing matched (no answer). A `pass` needs evidence: a non-empty image or video for a window surface, any file or a non-blank
  * `actual` text otherwise; one without becomes `not-run`. A second result for an asked case never hides the first one: beside a peer
  * (`lane`) any repeat throws, for a single tester a repeat that says `fail` where the kept one does not.
  * `done`: the cases whose result is already kept and so was not asked: an unnumbered report with the input of one fills no place either.
@@ -455,14 +455,17 @@ function matchCases(manifest, asked, evidence, proof, { lane, done = [] } = {}) 
     }
   }
   // the extra cases are gone: one bad extra case does not refuse the manifest, and a matched one is refused as reported, before a pass is made not-run
-  try { checkManifest({ flows: [{ name: 'matched', cases: [...paired.values()] }] }, proof) } catch (e) { throw new Error(`its manifest is refused: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`) }
+  let checked
+  try { checked = checkManifest({ flows: [{ name: 'matched', cases: [...paired.values()] }] }, proof).flows[0].cases } catch (e) { throw new Error(`its manifest is refused: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`) }
+  const checkedMedia = new Map([...paired.values()].map((c, i) => [c, checked[i].media])) // each reported case → its media as checked
   const got = new Map()
   for (const w of asked) {
     const c = paired.get(w.key)
     if (!c) { got.set(w.key, notRunCase(w, 'the tester did not report this case')); continue }
-    const media = Array.isArray(c.media) ? c.media : []
+    const media = checkedMedia.get(c)
     const window = windowed(w.surface)
-    const proven = window ? media.some((m) => { const ext = extname(String(m?.path)).toLowerCase(); return IMAGES.has(ext) || Object.hasOwn(RECORDINGS, ext) }) : media.length > 0 || (typeof c.actual === 'string' && c.actual.trim() !== '')
+    // a window pass needs something to look at: the checked kind (a link's name can differ from its file's type), and not an empty file
+    const proven = window ? media.some((m) => (m.kind === 'image' || m.kind === 'video') && statSync(m.abs).size > 0) : media.length > 0 || (typeof c.actual === 'string' && c.actual.trim() !== '')
     got.set(w.key, c.status === 'pass' && !proven ? notRunCase(w, window ? 'the tester reported a pass without a screenshot or a video' : 'pass without evidence') : { ...c, criterion: w.id })
   }
   return { got, dropped: objects.length - paired.size }

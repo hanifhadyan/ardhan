@@ -138,7 +138,7 @@ flowchart LR
   (a criterion `AC1#2` pairs with the asked case `AC1#2`), then by equal `input` text, then by order. A matched case keeps its status; an asked case it did not report is `not-run` ("the tester did not report this case"), an
   extra case is dropped (before the manifest is checked, so one bad extra case does not refuse it) and logged once, and the tester is not asked again. A manifest in which no case matches counts as no answer
   (one retry, then every case `not-run`). Media outside the tester's own evidence folder (an extra case's too) is still refused. A case numbered `AC1#n` that did not pair in the first step (a repeat, an unasked number) fills no other place. A pass needs evidence: an
-  image or a video for a window surface, any file or a non-blank `actual` text otherwise (else `not-run`, "pass without evidence"). A secret value in
+  image or a video that is not empty for a window surface, any file or a non-blank `actual` text otherwise (else `not-run`, "pass without evidence"). A secret value in
   the tester's own `.json` evidence (its manifest too) is replaced with `<REDACTED>` and logged as
   `tester evidence: redacted <n> value(s) in <file>` before the proof report checks it; each file is replaced by a new one, never
   written through, and a file or folder whose name holds a secret (an image too) gets a safe name that its manifest reference follows (`redacted-<n>`, with its extension only when that is an image or `.json`; a link to it is followed too); a manifest given to `ardhan proof-report
