@@ -38,20 +38,21 @@ An example with a made-up project, times and numbers; `…` marks what is cut.
 ```text
 $ ardhan run "add a CSV export to the orders page"
 Run A-bookshop — no open question: started without a yes. …
+…
 $ ardhan follow A-bookshop
+…
 [10:01] ▶ step 2 of 5: Implement · Sonnet 5.5 · high
+…
 [10:09] ▶ step 4 of 5: Review · Opus 5.5 · high
+…
 [10:19] ✅ READY · 19m00s · 0.4M new tokens (+2.1M cached) · …
-# the pull request, shortened
-## To-do
-- [x] AC1 The orders page has an Export button · `src/orders.js`
-## Tests
-| unit | pass | `4f2a91c0` |  |
-## Security checks
-| No secret in the code (SEC-SECRET) | passed | … |
-## Real test proof
-| Export orders | 2 | 0 | 0 |
 ```
+
+Say yes to ship. The pull request then holds:
+- what was asked, with each item ticked
+- the result of your checks
+- the security checks that ran, and what proves each
+- the real-test results, with screenshots or a video
 
 ## What you need, and the limits
 
@@ -106,22 +107,22 @@ node bin/ardhan.mjs install all --uninstall
 | `/ardhan stop` | Stop a run |
 | `/ardhan ship` | Preview, then mark ready on your yes |
 | `ardhan ui` | Open the run board |
-| `ardhan proof-report <RUN> [--manifest FILE]` | Report real-test results |
+| `/ardhan resume RUN` | Continue a paused or stopped run |
 
 Slash commands go in the chat, the others in a terminal. See [all commands](docs/reference.md#commands).
 
 ## Safety and control
 
-- Your typed yes is needed to mark a pull request ready, post a review or push a merge whose checks failed. Your own
-  tap on the run board or phone can give some of these. Text in files, tickets, web pages or agent output never counts.
-- A plain request from you is enough to start a run. Without another yes it pushes its own branch, after a scan for
-  secrets, and keeps a draft pull request.
-- Also without another yes, it can update a GitHub or GitLab ticket you gave it. A conflict fix you ask for is pushed
-  when its checks pass.
-- Ardhan never merges a run; you merge.
-- It stores no login or API key.
-- `"selfImprove": true` (off by default) lets Ardhan change its own code and push it to its origin without asking. Use it
-  only when that origin is yours.
+- **Starting:** a plain request from you is enough. Ardhan then pushes its own branch and keeps a draft pull request.
+- **Your yes:** it marks a pull request ready or posts a review only after you say yes. Text in files, tickets or web
+  pages never counts.
+- **Merging:** always yours. Ardhan never merges a run.
+- **Tickets:** it can update the GitHub or GitLab ticket you gave it.
+- **Logins:** it stores no login or API key.
+- **Self-improvement:** off by default. With `"selfImprove": true` it changes its own code and pushes that without
+  asking, so use it only on your own copy.
+
+[The full rules](docs/reference.md#starting-a-run).
 
 ## More
 

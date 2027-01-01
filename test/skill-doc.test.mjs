@@ -113,8 +113,8 @@ test('neither SKILL.md, README.md nor the reference describes a needs-you tab or
   assert.match(skill, /needs-you` unread|`needs-you` unread|needs-you column/) // the card and board text stays
 })
 
-test('README ## Commands lists proof-report', () => {
-  const commands = read('README.md').split(/^## Commands\n/m)[1].split(/^## /m)[0]
+test('Reference ## Commands lists proof-report', () => {
+  const commands = read('docs/reference.md').split(/^## Commands\n/m)[1].split(/^## /m)[0]
   assert.match(commands, /^\| `ardhan proof-report <RUN> \[--manifest FILE\]` \|/m)
 })
 
