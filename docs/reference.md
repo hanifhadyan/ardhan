@@ -1,6 +1,33 @@
 # Ardhan reference
 
-The full rules behind each feature. For the overview, install and commands, see [README.md](../README.md).
+The full rules behind each feature. For the overview and install, see [README.md](../README.md).
+
+## Commands
+
+| Command | |
+|---|---|
+| `/ardhan run <goal or ticket ref>` | Plan and start a change. A ticket can be `#12` or a GitLab, GitHub, Trello, Jira or Plane link. `--continue RUN` adds a follow-up phase to that run's MR. |
+| `/ardhan run --answer RUN <your words>` | Answer the questions of a waiting run. |
+| `/ardhan status` | What is running and what it needs from you. |
+| `ardhan follow <RUN>` | One line per event until the run ends. |
+| `/ardhan list` | The latest runs. |
+| `/ardhan stop` | Stop a run (its worktree is kept). |
+| `/ardhan resume [RUN] [--note TEXT]` | Continue after a pause or block, or send a READY run back with a note. |
+| `/ardhan check` | Check the current working tree now (DeepSeek Harness only). |
+| `/ardhan ship` | Show the MR preview; after your yes, mark the MR ready. |
+| `ardhan proof-report <RUN> [--manifest FILE]` | Turn real-test evidence into an HTML report and the MR's proof section. |
+| `/ardhan review <MR>` | Review an MR / PR (`!20` or its link): a draft for you, posted only after your yes. |
+| `/ardhan resolve [MR]` | Merge the target branch into your conflicting MRs, resolve, check, push. |
+| `ardhan clean` | Delete worktrees of finished runs. A merged run's branch is deleted on origin and locally; every other branch stays. |
+| `/ardhan models` | Which model does which role. |
+| `ardhan usage [--days N]` | Tokens used, by project, role and model. |
+| `ardhan ui` | The run board, an animated office, at `http://localhost:7311/`. |
+| `/ardhan audit [DOC...]` | On demand: audit the whole codebase with the dash plugin; a report, no changes. |
+
+To review a whole codebase, just ask for it, say "dash flow", or run `/ardhan audit [DOC...]` (on demand). It runs the
+separate dash plugin in Claude Code on a clone of the base branch and saves a report; Ardhan can then build the fixes you pick.
+
+In a terminal it is the same without the slash: `ardhan run --repo . "add budget alerts"`. `ardhan help` lists the terminal commands and their options.
 
 ## Starting a run
 
@@ -626,6 +653,12 @@ the automatic check off for that repo; `ARDHAN=off` turns it off everywhere.
 `installScripts`: dependency installs run with `--ignore-scripts` (yarn berry: `--mode=skip-build`). `"installScripts": true` turns the scripts on, and only in `~/.ardhan/projects/<repo folder>.json`; the same key in the repo's `.ardhan/project.json` is ignored, so a repo cannot switch its own install scripts on. Set it when a first install or check fails with a skipped-script symptom (prisma client not generated, a missing native `.node` binding, sharp, esbuild, node-gyp); the log and the BLOCKED item name this file and key. The security rules behind this are in `docs/security-rules.md`.
 
 `pushAllow`: the push-guard hits that are no secret, for example `"pushAllow": ["1a2b3c4d5e:src/a.js:3"]`. Copy each `<commit>:<file>:<line>` from the "not pushed" message. Only in `~/.ardhan/projects/<repo folder>.json`. A new commit of the same line has a new id; a key with a provider prefix cannot be cleared.
+
+## Your own rules stay out of this repository
+
+Put rules for how Ardhan should work with you in `~/.ardhan/private/preferences.md`: the chat agent reads it when it
+exists, and it wins over the shipped skills. Names that must never be committed here (yours, your clients', internal
+hosts) go in `~/.ardhan/private/terms.txt`, one regular expression per line; `npm test` then fails on any match.
 
 ## Hosts and `~/.ardhan/config.json`
 
