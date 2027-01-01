@@ -1068,14 +1068,14 @@ test('repair cross-check: a run recorded before this change has no read commit a
   assert.ok(!logged(out, /on the repair since|cross-check of the repair/))
 })
 
-test('repair cross-check: a read commit that a rebase removed gives no check and one log line, also over two risky repairs', async () => {
+test('repair cross-check: a read commit that a rebase removed gives no check and one log line in each such round', async () => {
   const rewrite = (req) => { execFileSync('git', ['commit', '-q', '--amend', '-m', 'rewritten'], { cwd: req.cwd }); risky(1)(req) }
   const t = await repairRun({ repairs: [rewrite, risky(2)] })
   const out = await t.engine.execute(t.id, {})
   assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
   assert.deepEqual(crossModels(t), [gpt])
-  assert.equal(skips(out).length, 1, JSON.stringify(out.notes))
-  assert.match(skips(out)[0], /not in this branch any more/)
+  assert.equal(skips(out).length, 2, JSON.stringify(out.notes)) // the record is kept: a git call that failed once does not end the check
+  for (const line of skips(out)) assert.match(line, /not in this branch any more/)
 })
 
 test('repair cross-check: no answer from GPT leaves the Claude review standing, uses up the check and never retries on Claude', async () => {

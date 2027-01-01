@@ -2675,10 +2675,8 @@ export class Engine {
         if (!task && !crossNow && cfg.crossCheck !== 'off' && crossRead && !crossRepairChecked) {
           const s = await since(crossRead.head)
           const skipped = (why) => this.log({ id: runId }, `cross-check of the repair since ${crossRead.head.slice(0, 10)} skipped: ${why}`)
-          if (!s.ancestor) {
-            skipped('that commit is not in this branch any more')
-            this.updateUnit(runId, key, (x) => { delete x.crossRead }) // it cannot come back: one log line, not one per round
-          } else if ((await unreviewed(s, crossRead.seen)).repair.risky.length) {
+          if (!s.ancestor) skipped('that commit is not in this branch any more') // the record stays: a failed git call reads the same
+          else if ((await unreviewed(s, crossRead.seen)).repair.risky.length) {
             const roles = this.d.roles()
             const pick = s.dirty.length ? null : crossCheckRoute(roles, await this.d.usage?.('codex'), cfg.gptMaxUsedPercent)
             if (!pick) skipped(`tracked edits are not committed (${s.dirty.join(', ')})`) // the prompt's `git diff <since>..HEAD` leaves them out
