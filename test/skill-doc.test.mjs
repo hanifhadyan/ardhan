@@ -2,7 +2,7 @@
 // the user-facing rules in docs/reference.md.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const read = (p) => readFileSync(fileURLToPath(new URL(`../${p}`, import.meta.url)), 'utf8').replace(/\r\n/g, '\n') // an autocrlf checkout
@@ -347,6 +347,49 @@ test('Real test after READY: one medium per UI proof, a video for movement and a
 // ---------------------------------------------------------------- parallel work and retests: what the docs promise is what the code does
 const flatDoc = (p) => read(p).replace(/\s+/g, ' ')
 const bullet = (from) => reference.split(from)[1].split(/^(?:- |#)/m)[0].replace(/\s+/g, ' ')
+
+// ---------------------------------------------------------------- the README a stranger reads
+const FENCE = /^```(\w*)\n([\s\S]*?)^```$/gm
+const prose = (md) => md.replace(FENCE, '')
+/** GitHub's heading anchors, plus the explicit `<a id>` ones. shortcut: a repeated heading gets no -1 suffix here. */
+const anchors = (md) => new Set([
+  ...[...prose(md).matchAll(/^#{1,6} +(.+)$/gm)].map((m) => m[1].trim().toLowerCase().replace(/[^\p{L}\p{N} _-]/gu, '').replaceAll(' ', '-')),
+  ...[...md.matchAll(/<a id="([^"]+)">/g)].map((m) => m[1]),
+])
+/** The relative links, images and anchors of `md` that lead nowhere. An external link is not followed: no network. */
+const brokenLinks = (md, from) => [...prose(md).matchAll(/\]\(([^)\s]+)\)/g)].map((m) => m[1]).filter((dest) => {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(dest)) return false
+  const [path, anchor] = dest.split('#')
+  const target = path && new URL(path, new URL(`../${from}`, import.meta.url))
+  if (target && !existsSync(target)) return true
+  return anchor !== undefined && !anchors(target ? readFileSync(target, 'utf8').replace(/\r\n/g, '\n') : md).has(anchor)
+})
+
+test('README: every relative link, image and #anchor resolves', () => assert.deepEqual(brokenLinks(readme, 'README.md'), []))
+
+test('the link check reports a missing file or anchor and follows no external link', () => {
+  const md = '## Here\n[a](https://nowhere.invalid/x#y) [b](docs/nope.md) [c](#nope) [d](docs/reference.md#nope) [e](docs/reference.md#commands) [f](#here)'
+  assert.deepEqual(brokenLinks(md, 'README.md'), ['docs/nope.md', '#nope', 'docs/reference.md#nope'])
+})
+
+test('README stays short: at most 120 lines and 700 words, code blocks and the diagram not counted', () => {
+  const text = prose(readme).trimEnd()
+  const lines = text.split('\n').length
+  const words = text.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length
+  assert.ok(lines <= 120, `${lines} lines`)
+  assert.ok(words <= 700, `${words} words`)
+})
+
+test('README cannot widen a phone page: no raw HTML and no code line over 90 characters', () => {
+  assert.doesNotMatch(prose(readme).replace(/`[^`\n]*`/g, ''), /<[a-z][^>]*>/i)
+  for (const [, , code] of readme.matchAll(FENCE)) for (const line of code.split('\n')) assert.ok(line.length <= 90, line)
+})
+
+test('README diagram sets no colours of its own, so dark mode stays readable', () => {
+  const diagrams = [...readme.matchAll(FENCE)].filter(([, lang]) => lang === 'mermaid')
+  assert.equal(diagrams.length, 1)
+  assert.doesNotMatch(diagrams[0][2], /^\s*(style|classDef|linkStyle)\b|%%\{|:::/m)
+})
 
 test('Reference time limits: an open tool call is no stall; the total limit still ends it', () => {
   const row = reference.match(/^\| Time limits \|.*$/m)[0]
