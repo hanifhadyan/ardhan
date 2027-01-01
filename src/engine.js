@@ -1076,8 +1076,8 @@ export class Engine {
       // The awaits above are where a peer's throw can abort the jobs signal: `call` starts nothing after it.
       res = await launch(route, effort)
       // Not the tester: a second model would work in the evidence folder of the first, and its cases would pass the second's route
-      // check. Its quota hit keeps what it finished and pauses the run.
-      if (!res.ok && isQuotaError(res.error) && role !== 'tester' && route.provider !== 'claude' && roles.cross_check_fallback && !roles.cross_check_fallback.error) {
+      // check. Its quota hit keeps what it finished and pauses the run. Nor an agent that only GPT may do (`noFallback`).
+      if (!res.ok && isQuotaError(res.error) && role !== 'tester' && !args.noFallback && route.provider !== 'claude' && roles.cross_check_fallback && !roles.cross_check_fallback.error) {
         this.log({ id: runId }, `${route.provider} quota hit for ${role}; retrying on ${roles.cross_check_fallback.model}`)
         // the first attempt is billed to its own provider and model now: the agent's `tokens` stay the retry's (shortcut: the first attempt is in `ardhan usage` only)
         this.d.store.update(runId, (r) => { bill(r, r.agents.find((x) => x.id === id), res, route) })
@@ -2667,12 +2667,31 @@ export class Engine {
         // a task is never cross-checked: the GPT check belongs to the whole branch. A second look (re-review) repeats it only when an open
         // item came from it (`cross:`), so its items are rechecked; a first cross-check in a follow-up round has not seen the change, so it reads it all
         const crossedBefore = Boolean(this.unitState(runId, key).crossChecked)
+        const crossNow = !task && (rereview ? rereview.cross : !crossedBefore && wantsCrossCheck(cfg.crossCheck, { level, lines: lv.lines ?? 0, risky: lv.risky.length > 0 }))
+        // Once per run, GPT also reads a repair that touches a risky path: everything since the commit of `crossRead` (a run from
+        // before that record has none). Never in place of a second look, and never on Claude.
+        let repairCheck = null
+        const { crossRead, crossRepairChecked } = this.unitState(runId, key)
+        if (!task && !crossNow && cfg.crossCheck !== 'off' && crossRead && !crossRepairChecked) {
+          const s = await since(crossRead.head)
+          const skipped = (why) => this.log({ id: runId }, `cross-check of the repair since ${crossRead.head.slice(0, 10)} skipped: ${why}`)
+          if (!s.ancestor) skipped('that commit is not in this branch any more') // the record stays: a failed git call reads the same
+          else if ((await unreviewed(s, crossRead.seen)).repair.risky.length) {
+            const roles = this.d.roles()
+            const pick = s.dirty.length ? null : crossCheckRoute(roles, await this.d.usage?.('codex'), cfg.gptMaxUsedPercent)
+            if (!pick) skipped(`tracked edits are not committed (${s.dirty.join(', ')})`) // the prompt's `git diff <since>..HEAD` leaves them out
+            else if (pick.route === roles.cross_check && pick.route?.provider === 'codex') repairCheck = pick // a Codex fallback skips the quota limit
+            else skipped(pick.route === roles.cross_check ? 'the cross_check role is not a GPT model' : pick.reason.replace(/[,:] using Claude$/, ''))
+          }
+        }
         let askCross = null
-        if (!task && (rereview ? rereview.cross : !crossedBefore && wantsCrossCheck(cfg.crossCheck, { level, lines: lv.lines ?? 0, risky: lv.risky.length > 0 }))) {
-          const pick = crossCheckRoute(this.d.roles(), await this.d.usage?.('codex'), cfg.gptMaxUsedPercent)
-          this.log({ id: runId }, `cross-check: ${pick.route?.model} (${pick.reason})`)
-          const xprompt = reviewPrompt({ ...brief, kind: 'cross_check', skills: this.skillsFor(run, 'cross-check', { risky: skillRisky, paths: scopePaths(unit.spec), tree: wt.path }), followUp: crossedBefore ? brief.followUp : undefined })
-          askCross = askAgent('cross-check', 'Cross-check', 'cross-check', pick.route, xprompt)
+        if (crossNow || repairCheck) {
+          const pick = repairCheck ?? crossCheckRoute(this.d.roles(), await this.d.usage?.('codex'), cfg.gptMaxUsedPercent)
+          this.log({ id: runId }, `cross-check: ${pick.route?.model} (${pick.reason})${repairCheck ? ` on the repair since ${crossRead.head.slice(0, 10)}` : ''}`)
+          const followUp = repairCheck ? { since: crossRead.head, open: crossRead.open, minor: crossRead.minor, met: crossRead.met } : crossedBefore ? brief.followUp : undefined
+          const xprompt = reviewPrompt({ ...brief, kind: 'cross_check', skills: this.skillsFor(run, 'cross-check', { risky: skillRisky, paths: scopePaths(unit.spec), tree: wt.path }), followUp })
+            + (repairCheck ? '\nThe user accepts a finding of this check only when it is about this repair or an open item above, and a realistic input or sequence shows it: name that input in the finding.' : '')
+          askCross = askAgent('cross-check', 'Cross-check', 'cross-check', pick.route, xprompt, repairCheck ? { noFallback: true } : {})
         }
         // The tester: it runs the cases the repair can have changed, on a port and with data of its own; the engine turns its manifest into the
         // proof report (`<proof>/manifest.json`, index.html, mr-section.md) and its failed cases into repair items. It never blocks the run by
@@ -2986,7 +3005,7 @@ export class Engine {
         items.push(...findingsToItems(review.structured, 'review'))
         if (lane) items.push(...lane.fails.map(({ fp, text }) => ({ fp, text }))) // `test:<AC>:<n>`: a not-run case makes no item
         if (cross) {
-          this.updateUnit(runId, key, (x) => { x.crossChecked = true })
+          this.updateUnit(runId, key, (x) => { x.crossChecked = true; if (repairCheck) x.crossRepairChecked = true })
           if (cross.ok && cross.structured) items.push(...findingsToItems(cross.structured, 'cross'))
           else this.log({ id: runId }, `cross-check did not answer (${cross.error}); the Claude review stands`)
         }
@@ -3010,6 +3029,14 @@ export class Engine {
           x.reviewedMet = (review.structured.criteria ?? []).filter((c) => c.met && !unmet.has(c.id)).map((c) => c.id)
           x.reviewedOpen = items.filter((i) => /^(review|cross|ac|sec|ui|ux|test):/.test(i.fp)).map((i) => i.text)
           x.reviewedMinor = uniqueMinors([...minors, ...carryMinors(x.reviewedMinor ?? [], found, codeRepaired, wt.path)])
+          // What the repair check starts from: the commit the last answered cross-check read, and what it left open.
+          if (cross?.ok && cross.structured && (!crossedBefore || x.crossRead)) {
+            x.crossRead = {
+              head: sha, seen, met: x.reviewedMet,
+              open: findingsToItems(cross.structured, 'cross').map((i) => i.text),
+              minor: (cross.structured.findings ?? []).filter((f) => f.severity === 'MINOR').map(findingText),
+            }
+          }
           for (const sp of specs) {
             ;(x.specialists ??= {})[sp.kind] = { head: sha, seen, open: items.filter((i) => i.fp.startsWith(`${sp.source}:`)).map((i) => i.text),
               findings: sp.findings.map((f) => ({ severity: f.severity, title: f.title, file: f.file, text: f.text, affects: f.affects })) }

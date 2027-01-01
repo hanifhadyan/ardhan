@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, renameSync, rmSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, basename, dirname } from 'node:path'
+import { execFileSync } from 'node:child_process'
 import { nodeRunner, git } from '../src/proc.js'
 import { Engine, rungFor, wantsCrossCheck, wantsFailurePass, reviewMode, sha256, freshAttempts } from '../src/engine.js'
 import { EDGE_CASES_QUESTION, Store, newRun, summary, parseCriteria, realTestCases } from '../src/store.js'
@@ -922,6 +923,201 @@ test('follow-up review: a no-op repair after a review pause still measures the r
     assert.ok(third.includes(`git diff ${reviewedAtRepair}..HEAD`) && !FULL.test(third))
     assert.ok(logged(out, new RegExp(`^follow-up review: repair since ${reviewedAtRepair.slice(0, 10)} \\(\\d+ lines\\)$`)))
   }
+})
+
+// ---- the one GPT cross-check of a risky repair
+
+const crossMajor = (title) => ({ structured: { ready: false, summary: 'no', criteria: [], findings: [{ severity: 'MAJOR', title, file: 'app.js', line: 1, detail: 'd' }] } })
+const gpt = resolveRoles(catalog).cross_check.model
+const quota = (usedPercent) => async () => ({ windows: [{ usedPercent }] })
+const safe = (n) => (req) => writeFileSync(join(req.cwd, 'app.js'), `export const a = 3\nexport const s${n} = 1\n`)
+const risky = (n) => (req) => { mkdirSync(join(req.cwd, 'auth'), { recursive: true }); writeFileSync(join(req.cwd, 'auth', `f${n}.js`), `export const ok = ${n}\n`) }
+/** Round n's repair is `repairs[n - 1]`; review rounds before the last one each find a new MAJOR, so the next repair starts. */
+const repairRun = ({ repairs, cross, usage = quota(10), config }) => followUpRun({
+  config: { crossCheck: 'always', ...config }, usage, cross,
+  repair: (req, n, state) => repairs[n - 1](req, state),
+  review: (n) => (n <= repairs.length ? reviewOnly(`round ${n}`) : allMet('x')),
+})
+const crossModels = (t) => t.subagents.calls.filter((c) => c.role === 'cross-check').map((c) => c.model)
+const skips = (out) => out.notes.map((n) => n.text).filter((x) => /^cross-check of the repair since \w{10} skipped: /.test(x))
+
+test('repair cross-check: the first risky repair gets one GPT follow-up over every repair since the commit it read; its MAJOR is repaired; no third check', async () => {
+  let read
+  const t = await repairRun({
+    repairs: [(req, state) => { read = state.reviewedHead; safe(1)(req) }, risky(2), risky(3)],
+    cross: (n) => (n === 1 ? crossMajor('cross one') : n === 2 ? crossMajor('cross two') : clear),
+  })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual(crossModels(t), [gpt, gpt]) // rounds 1 and 3 only
+  const [first, again] = t.prompts('cross-check')
+  assert.match(first, FULL)
+  assert.ok(again.includes(`git diff ${read}..HEAD`) && !FULL.test(again) && !again.includes(`git diff ${out.worktree.baseCommit}`))
+  assert.match(again, /````open-items\n- \[MAJOR\] cross one \(app\.js:1\)\. d\n````/)
+  assert.ok(again.includes(`These were met at ${read}: AC1, AC2.`))
+  assert.match(again, /only when it is about this repair or an open item above, and a realistic input/)
+  assert.doesNotMatch(first, /about this repair or an open item/)
+  assert.match(t.prompts('repairer')[2], /cross two/) // AC5: a repair item of its own
+  assert.ok(logged(out, new RegExp(`^cross-check: ${gpt} \\(ChatGPT quota at 10%\\) on the repair since ${read.slice(0, 10)}$`)))
+  assert.deepEqual(skips(out), [])
+})
+
+test('repair cross-check: no GPT quota (busy or unknown) skips it with one log line, never on Claude, and a later round still runs it', async () => {
+  for (const [usage, why] of [[quota(80), /ChatGPT quota at 80%/], [undefined, /ChatGPT quota unknown/]]) {
+    const t = await repairRun({ repairs: [risky(1)], usage: usage ?? (async () => undefined) })
+    const out = await t.engine.execute(t.id, {})
+    assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+    assert.equal(crossModels(t).length, 1) // the first cross-check only (on Claude, as today)
+    assert.equal(skips(out).length, 1, JSON.stringify(out.notes))
+    assert.match(skips(out)[0], why)
+    assert.doesNotMatch(skips(out)[0], /using Claude/)
+    assert.ok(!out.crossRepairChecked)
+  }
+  let used = 10
+  const t = await repairRun({ repairs: [(req) => { used = 80; risky(1)(req) }, (req) => { used = 10; safe(2)(req) }], usage: async () => ({ windows: [{ usedPercent: used }] }) })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual(crossModels(t), [gpt, gpt])
+  assert.equal(skips(out).length, 1)
+  // the role set to a Claude model: there is no GPT to ask
+  const own = await repairRun({ repairs: [risky(1)] })
+  const roles = resolveRoles(catalog)
+  own.engine.d.roles = () => ({ ...roles, cross_check: roles.cross_check_fallback })
+  const done = await own.engine.execute(own.id, {})
+  assert.equal(done.stage, 'ready', JSON.stringify(done.blocked ?? done.notes))
+  assert.equal(crossModels(own).length, 1)
+  assert.match(skips(done)[0], /the cross_check role is not a GPT model$/)
+  // a Codex model set as the fallback: a busy quota still starts no check
+  const back = await repairRun({ repairs: [risky(1)], usage: quota(80) })
+  back.engine.d.roles = () => ({ ...roles, cross_check_fallback: { ...roles.cross_check } })
+  const held = await back.engine.execute(back.id, {})
+  assert.equal(held.stage, 'ready', JSON.stringify(held.blocked ?? held.notes))
+  assert.equal(crossModels(back).length, 1) // the first cross-check only, on the fallback as today
+  assert.match(skips(held)[0], /ChatGPT quota at 80%, saving it$/)
+})
+
+test('repair cross-check: a repair outside the risky paths starts none and logs nothing', async () => {
+  const t = await repairRun({ repairs: [safe(1), safe(2)] })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual(crossModels(t), [gpt])
+  assert.ok(!logged(out, /on the repair since|cross-check of the repair/))
+})
+
+test('repair cross-check: a round that pauses keeps the check for the resume; crossCheck off by then starts none', async () => {
+  for (const [crossCheck, want] of [['always', 3], ['off', 2]]) {
+    const t = await followUpRun({
+      config: { crossCheck: 'always' }, usage: quota(10),
+      repair: (req, n) => (n === 1 ? risky(1)(req) : { text: 'No code change needed.' }),
+      review: (n) => { if (n === 2) throw new Error('usage limit reached'); return n === 1 ? reviewOnly('wrong value') : allMet('x') },
+    })
+    assert.equal((await t.engine.execute(t.id, {})).stage, 'paused')
+    writeFileSync(join(t.repo, '.ardhan', 'project.json'), JSON.stringify({ checks: { unit: 'node check.mjs' }, maxRounds: 4, lessons: false, crossCheck }))
+    const out = await t.engine.execute(t.id, {})
+    assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+    assert.equal(crossModels(t).length, want, crossCheck)
+  }
+})
+
+test('repair cross-check: a second look on newer code moves the read commit, so a later safe repair starts none', async () => {
+  let read, resumed, beforeRisky
+  // round 1: GPT reads A and leaves an item; the risky repair B pauses in review; the resume changes nothing and takes the second look at A..B
+  const t = await followUpRun({
+    config: { crossCheck: 'always', maxRounds: 6 }, usage: quota(10),
+    cross: (n) => (n === 1 ? crossMajor('cross one') : clear),
+    repair: (req, n, state) => {
+      if (n === 1) { read = state.crossRead.head; return risky(1)(req) }
+      if (n === 2) return { text: 'No code change needed.' }
+      if (n === 3) { resumed = state.crossRead.head; return safe(3)(req) }
+      beforeRisky = state.crossRepairChecked ?? false
+      risky(4)(req)
+    },
+    review: (n) => { if (n === 2) throw new Error('usage limit reached'); return n < 5 ? reviewOnly(`round ${n}`) : allMet('x') },
+  })
+  assert.equal((await t.engine.execute(t.id, {})).stage, 'paused')
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  const prompts = t.prompts('cross-check')
+  assert.equal(prompts.length, 4) // first, the check the pause dropped, the second look, and the one after the last risky repair
+  assert.match(prompts[2], /second look at the same code/)
+  assert.equal(beforeRisky, false) // the safe repair started no check
+  assert.notEqual(resumed, read)
+  assert.ok(prompts[3].includes(`git diff ${resumed}..HEAD`)) // from the commit the second look read
+  assert.equal(out.notes.filter((n) => /on the repair since/.test(n.text)).length, 2)
+})
+
+test('repair cross-check: a tracked edit a check left uncommitted skips the round with one log line; a later clean round runs it', async () => {
+  const t = await followUpRun({
+    // the check rewrites tracked gen.txt from app.js: round 2 changes app.js (dirty), round 3 does not (clean)
+    config: { crossCheck: 'always', checks: { unit: 'node gen.mjs' } }, usage: quota(10),
+    seed: (repo) => {
+      writeFileSync(join(repo, 'gen.txt'), 'old\n')
+      writeFileSync(join(repo, 'gen.mjs'), "import { readFileSync, writeFileSync } from 'node:fs'; writeFileSync('gen.txt', readFileSync('app.js'))")
+    },
+    repair: (req, n) => { if (n === 1) safe(1)(req); risky(n)(req) },
+    review: (n) => (n < 3 ? reviewOnly(`round ${n}`) : allMet('x')),
+  })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(skips(out).length, 1, JSON.stringify(out.notes))
+  assert.match(skips(out)[0], /tracked edits are not committed \(gen\.txt\)$/)
+  assert.deepEqual(crossModels(t), [gpt, gpt])
+  assert.match(t.prompts('cross-check')[1], /about this repair or an open item/)
+})
+
+test('repair cross-check: a run recorded before this change has no read commit and gets none', async () => {
+  let t
+  t = await repairRun({ repairs: [(req) => { t.store.update(t.id, (x) => { delete x.crossRead }); risky(1)(req) }] })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.equal(out.crossChecked, true)
+  assert.deepEqual(crossModels(t), [gpt])
+  assert.ok(!logged(out, /on the repair since|cross-check of the repair/))
+})
+
+test('repair cross-check: a read commit that a rebase removed gives no check and one log line in each such round', async () => {
+  const rewrite = (req) => { execFileSync('git', ['commit', '-q', '--amend', '-m', 'rewritten'], { cwd: req.cwd }); risky(1)(req) }
+  const t = await repairRun({ repairs: [rewrite, risky(2)] })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual(crossModels(t), [gpt])
+  assert.equal(skips(out).length, 2, JSON.stringify(out.notes)) // the record is kept: a git call that failed once does not end the check
+  for (const line of skips(out)) assert.match(line, /not in this branch any more/)
+})
+
+test('repair cross-check: no answer from GPT leaves the Claude review standing, uses up the check and never retries on Claude', async () => {
+  for (const fail of [() => ({}), () => { throw new Error('usage limit reached') }]) {
+    const t = await repairRun({ repairs: [risky(1), risky(2)], cross: (n) => (n === 1 ? clear : fail()) })
+    const out = await t.engine.execute(t.id, {})
+    assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+    assert.deepEqual(crossModels(t), [gpt, gpt])
+    assert.ok(logged(out, /^cross-check did not answer .*; the Claude review stands$/))
+    assert.equal(out.crossRepairChecked, true)
+  }
+})
+
+test('repair cross-check: a risky file GPT already read uncommitted (a check wrote it) does not make the repair risky', async () => {
+  const t = await followUpRun({
+    config: { crossCheck: 'always', checks: { unit: 'node gen.mjs' } }, usage: quota(10),
+    implement: (req) => writeFileSync(join(req.cwd, 'gen.mjs'), "import { mkdirSync, writeFileSync } from 'node:fs'; mkdirSync('auth', { recursive: true }); writeFileSync('auth/gen.js', 'export const g = 1\\n')"),
+    repair: safe(1), review: (n) => (n === 1 ? reviewOnly('wrong value') : allMet('x')),
+  })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual(crossModels(t), [gpt])
+})
+
+test('repair cross-check: a second look at open GPT items runs alone and does not use up the check', async () => {
+  // round 1: GPT finds an item; round 2 changes nothing, so the same tree is looked at again; round 3 is the risky repair
+  const t = await repairRun({ repairs: [() => ({ text: 'No code change needed.' }), risky(2)], cross: (n) => (n === 1 ? crossMajor('cross one') : clear) })
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  assert.deepEqual(crossModels(t), [gpt, gpt, gpt])
+  const [, look, repair] = t.prompts('cross-check')
+  assert.match(look, /second look at the same code/)
+  assert.doesNotMatch(look, /about this repair or an open item/)
+  assert.match(repair, /about this repair or an open item/)
+  assert.match(repair, /````open-items\n\(none\)\n````/) // what GPT left open after its second look
 })
 
 // ---------------------------------------------------------------- stack skills in the briefs
