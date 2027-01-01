@@ -411,7 +411,7 @@ const mediaSlots = (manifest) => (Array.isArray(manifest?.flows) ? manifest.flow
  * The matched cases, as reported, are checked (checkManifest) before anything is replaced; then a matched case keeps its status and
  * gets the asked AC id as its criterion (the later rounds find it again by it); an asked case nobody matched becomes `not-run`; an
  * extra one is dropped (counted). Media of any reported case, an extra one too, outside its own evidence folder throws, and so does a
- * manifest in which nothing matched (no answer). A `pass` needs evidence: an image for a window surface, any file or a non-blank
+ * manifest in which nothing matched (no answer). A `pass` needs evidence: an image or a video for a window surface, any file or a non-blank
  * `actual` text otherwise; one without becomes `not-run`. A second result for an asked case never hides the first one: beside a peer
  * (`lane`) any repeat throws, for a single tester a repeat that says `fail` where the kept one does not.
  * `done`: the cases whose result is already kept and so was not asked: an unnumbered report with the input of one fills no place either.
@@ -462,8 +462,8 @@ function matchCases(manifest, asked, evidence, proof, { lane, done = [] } = {}) 
     if (!c) { got.set(w.key, notRunCase(w, 'the tester did not report this case')); continue }
     const media = Array.isArray(c.media) ? c.media : []
     const window = windowed(w.surface)
-    const proven = window ? media.some((m) => IMAGE_MEDIA.test(String(m?.path))) : media.length > 0 || (typeof c.actual === 'string' && c.actual.trim() !== '')
-    got.set(w.key, c.status === 'pass' && !proven ? notRunCase(w, window ? 'the tester reported a pass without a screenshot' : 'pass without evidence') : { ...c, criterion: w.id })
+    const proven = window ? media.some((m) => { const ext = extname(String(m?.path)).toLowerCase(); return IMAGES.has(ext) || Object.hasOwn(RECORDINGS, ext) }) : media.length > 0 || (typeof c.actual === 'string' && c.actual.trim() !== '')
+    got.set(w.key, c.status === 'pass' && !proven ? notRunCase(w, window ? 'the tester reported a pass without a screenshot or a video' : 'pass without evidence') : { ...c, criterion: w.id })
   }
   return { got, dropped: objects.length - paired.size }
 }
@@ -2936,8 +2936,10 @@ export class Engine {
               text: clip(`Real test ${c.key} failed (${c.surface}). Input: ${c.input}. Expected: ${c.expected}. The tester saw: ${e.actual || '(nothing written)'}.${media ? ` Evidence: ${media}` : ''}`, 1200) }
           })
           // the screenshots for the UI and UX reviewers: the images of every case's media, kept ones included
-          const shots = [...entries.values()].flatMap((e) => (e.media ?? []).map((m) => String(m?.path ?? '')))
-            .filter((p) => IMAGE_MEDIA.test(p) && !isAbsolute(p) && !p.split(/[\\/]/).includes('..')).map((p) => resolve(proof, p)).slice(0, MAX_IMAGES)
+          // one file may prove several cases: listed once, so it takes one of the MAX_IMAGES places
+          const images = [...entries.values()].flatMap((e) => (e.media ?? []).map((m) => String(m?.path ?? '')))
+            .filter((p) => IMAGE_MEDIA.test(p) && !isAbsolute(p) && !p.split(/[\\/]/).includes('..')).map((p) => resolve(proof, p))
+          const shots = [...new Set(images)].slice(0, MAX_IMAGES)
           return { fails, shots }
         }
         // every selected reviewer starts before any of them is awaited
