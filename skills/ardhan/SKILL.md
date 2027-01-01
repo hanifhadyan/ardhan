@@ -168,14 +168,17 @@ Checks and reviews are not enough. The main chat, after every READY run and befo
 2. Run every case from the spec's `## Real test` (a spec without one: exercise every changed behaviour the way a user or
    client would): HTTP requests for an API (each new or changed endpoint, the success path and the main refusals), the
    browser for a UI. Use real external services where the user has given credentials; say plainly which steps used seeded
-   data instead (for example a session row inserted directly). Keep the evidence of each case (screenshot, JSON response,
-   recording) in the proof folder: `ardhan proof-report <RUN>` without `--manifest` creates it and prints its path.
-   Report pass or fail per case, and list the cases that could not run with the reason. For each UI case record its
-   own short video, at most 60 seconds (one AC per video, never the whole flow in one; a longer one is cut at 60 s), with
-   Playwright `recordVideo` at the case viewport, and add it to that case's `media` as the `.webm` file with a caption;
-   the case screenshots stay required; an API or CLI case gets no video, and a video that failed is explained in your
-   report. Film it with `filmCase` from `src/proof-film.cjs` of the Ardhan install (`<this skill's folder>/../../src/proof-film.cjs`) (its header shows the call): it adds a visible pointer (headless video has none), wheel-scrolls to each target, moves the mouse there, clicks for real and holds about 1 second before and 2 seconds after each action, so a person can follow it. Inside it act only through its `tap`, `scroll` and `reach`, never `el.click()`, `scrollIntoView` or a reload; run bulk checks (every entry, every viewport) in a context without a recording and film each distinct action once.
-3. Take screenshots of the real apps only, never of a page you built:
+   data instead (for example a session row inserted directly). Keep the evidence of each case (screenshot, video, JSON response)
+   in the proof folder: `ardhan proof-report <RUN>` without `--manifest` creates it and prints its path.
+   Report pass or fail per case, and list the cases that could not run with the reason.
+   A UI case takes one medium per proof, never both for the same one: a video when the expected result is movement or a sequence (an animation, a gesture, focus or loading behaviour, a flow over several steps), a screenshot when it is a state (a layout, a text, a value, an error); an API or CLI case keeps its `.json` file.
+   One file may prove several cases when it shows each expected result: name it in each case's `media`, and save no file
+   that proves nothing new. A file is an image, a video or `.json`: save a page or a log as an image or as `.json`.
+   A video is at most 60 seconds (a longer one is cut at 60 s): record it with Playwright `recordVideo` at the case viewport
+   and add it to `media` as the `.webm` file with a caption. When filming fails, take screenshots of the steps instead and
+   say why in your report. A screen that only a video shows gets one still image, listed in the same case.
+   Film it with `filmCase` from `src/proof-film.cjs` of the Ardhan install (`<this skill's folder>/../../src/proof-film.cjs`) (its header shows the call): it adds a visible pointer (headless video has none), wheel-scrolls to each target, moves the mouse there, clicks for real and holds about 1 second before and 2 seconds after each action, so a person can follow it. Inside it act only through its `tap`, `scroll` and `reach`, never `el.click()`, `scrollIntoView` or a reload; run bulk checks (every entry, every viewport) in a context without a recording and film each distinct action once.
+3. Take screenshots of the real apps only, never of a page you built (the same holds for videos). Where a case takes a screenshot:
    - a UI change: the app itself (the FE app in a browser, simulator or emulator) on the changed screen;
    - an API change: the backend's own API docs UI (for example Swagger at `/docs`), authorised as the test user, with
      the request executed and the response scrolled to the fields that prove the step. Use the FE app instead when it
@@ -186,11 +189,11 @@ Checks and reviews are not enough. The main chat, after every READY run and befo
    says it is not needed, ship without it and do not ask again for that run.
 4. Write the manifest: `{ "flows": [{ "name", "cases": [{ "criterion",
    "surface", "input", "expected", "actual", "status": "pass|fail|not-run", "reason"?, "mr"?, "media"?: [{ "path",
-   "caption" }] }] }] }`, media paths relative to the proof folder. A UI case's video is one of its `media` items (`.webm`, one AC, at most 60 s). Mark with `"mr": true` the few cases a reviewer must
+   "caption" }] }] }] }`, media paths relative to the proof folder. A video is a `media` item (`.webm`, at most 60 s) of each case it proves. Mark with `"mr": true` the few cases a reviewer must
    see: key edge cases such as refused auth, another tenant's data, bounds. Redact secrets and auth headers to
    `<REDACTED>` first: the command refuses an auth scheme value (Bearer, Basic, Token, Digest, JWT, ApiKey) or a password, token or secret value. Run
    `ardhan proof-report <RUN> --manifest FILE` and give the user the absolute path of `index.html` it prints. It also
-   writes `mr-section.md` and, with ffmpeg, a GIF and an MP4 per case video (without it the page says "video skipped").
+   writes `mr-section.md` and, with ffmpeg, a GIF and an MP4 per case video (one per file, shown once; without it the page says "video skipped").
 5. Attach to the MR: upload only the files `mr-section.md` references (each case's GIF and MP4, the failed cases and the
    `"mr": true` cases) to the forge and replace each path line in `mr-section.md` with the upload's URL (the destination in
    the markdown the upload returns: an https URL, or GitLab's `/uploads/<secret>/<file>`). Do not edit the MR description: `ship` writes `mr-section.md` into it as the "Real test
@@ -199,15 +202,15 @@ Checks and reviews are not enough. The main chat, after every READY run and befo
    local report. Do not share an external artifact (for example `orca artifacts share`), and never share the report or
    its files outside the company, unless the user asks for that run.
 6. The report is a viewer for the user: never screenshot it as proof.
-   When the user asks for the result "in an artifact", deliver the screenshots themselves inside the artifact (images
-   embedded in the page, one per case or step), not a markdown file that only mentions them. Their asking is the
+   When the user asks for the result "in an artifact", deliver the screenshots and videos themselves inside the artifact
+   (embedded in the page), not a markdown file that only mentions them. Their asking is the
    permission for `orca artifacts` (see `orca artifacts --help`); say what was published and where. A markdown
    report alone does not count as the proof. This is the user's standing rule for every real test.
 7. Stop the app and any throwaway containers afterwards.
-8. Verify the proof yourself before you call the run finished. Open every screenshot with your own eyes, and check it
-   against each criterion it claims. When the changed screen mirrors another app (a CMS preview of an FE screen, an admin
+8. Verify the proof yourself before you call the run finished. Open every screenshot and watch every video with your own eyes, and
+   check it against each criterion it claims. When the changed screen mirrors another app (a CMS preview of an FE screen, an admin
    copy of a mobile form), put it next to that app's real screen or source component and list every difference: an
-   extra number, a missing line, other wording. A case whose image does not show what its caption claims is `fail`,
+   extra number, a missing line, other wording. A case whose image or video does not show what its caption claims is `fail`,
    not `pass`. Report each difference to the user before shipping, even one the spec left out of scope.
    Why: a READY run's proof showed the steps of a booking form numbered 1–5. The app shows no numbers. Nobody flagged
    it, and the user found it.

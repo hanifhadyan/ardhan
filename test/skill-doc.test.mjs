@@ -333,10 +333,13 @@ test('README, reference and the plan describe the parallel work and that review 
   for (const measure of ['Elapsed time', 'Repair attempts', 'Failed tester attempts', 'New tokens', 'Missed defects']) assert.ok(plan.includes(`| ${measure} |`), measure)
 })
 
-test('Real test after READY: one short video per UI case (one AC, at most 60 s) in its media, none for API or CLI cases', () => {
-  assert.match(flat, /For each UI case record its own short video, at most 60 seconds \(one AC per video, never the whole flow in one; a longer one is cut at 60 s\), with Playwright `recordVideo` at the case viewport, and add it to that case's `media` as the `\.webm` file with a caption; the case screenshots stay required; an API or CLI case gets no video, and a video that failed is explained in your report\./)
+test('Real test after READY: one medium per UI proof, a video for movement and a screenshot for a state, never both', () => {
+  assert.match(flat, /A UI case takes one medium per proof, never both for the same one: a video when the expected result is movement or a sequence \(an animation, a gesture, focus or loading behaviour, a flow over several steps\), a screenshot when it is a state \(a layout, a text, a value, an error\); an API or CLI case keeps its `\.json` file\./)
+  assert.match(flat, /One file may prove several cases when it shows each expected result: name it in each case's `media`, and save no file that proves nothing new\./)
+  assert.match(flat, /A video is at most 60 seconds \(a longer one is cut at 60 s\): record it with Playwright `recordVideo` at the case viewport and add it to `media` as the `\.webm` file with a caption\. When filming fails, take screenshots of the steps instead and say why in your report\. A screen that only a video shows gets one still image, listed in the same case\./)
+  assert.doesNotMatch(flat, /screenshots stay required|record its own short video|one AC per video|case gets no video/)
   assert.match(flat, /Write the manifest: `\{ "flows": \[\{ "name", "cases": \[\{ "criterion"/)
-  assert.match(flat, /A UI case's video is one of its `media` items \(`\.webm`, one AC, at most 60 s\)\./)
+  assert.match(flat, /A video is a `media` item \(`\.webm`, at most 60 s\) of each case it proves\./)
   assert.match(flat, /a GIF and an MP4 per case video/)
   assert.match(flat, /Film it with `filmCase` from [^\n]*it adds a visible pointer \(headless video has none\), wheel-scrolls to each target, moves the mouse there, clicks for real and holds about 1 second before and 2 seconds after each action[^\n]*act only through its `tap`, `scroll` and `reach`, never `el\.click\(\)`, `scrollIntoView` or a reload; run bulk checks \(every entry, every viewport\) in a context without a recording and film each distinct action once\./)
 })
