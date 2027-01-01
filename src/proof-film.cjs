@@ -8,13 +8,14 @@
 //     await f.tap(f.page.getByRole('button', { name: 'Specifications', exact: true }))
 //   })
 //
-// One call is one case's video (one AC, at most CLIP_SECONDS: proof-report cuts a longer one). Bulk checks (every entry, every
+// One call is one video of what proves a case (cases it proves too name the same file), at most CLIP_SECONDS: proof-report cuts
+// a longer one. Bulk checks (every entry, every
 // viewport) belong in a context without a recording, before or after.
 'use strict'
 const { mkdtempSync, renameSync, rmSync } = require('node:fs')
 const { dirname, join } = require('node:path')
 
-const CLIP_SECONDS = 60 // a person watches one AC per clip; proof-report.js cuts a longer one
+const CLIP_SECONDS = 60 // the longest clip a person still watches; proof-report.js cuts a longer one
 const BEFORE_MS = 1000 // the pointer rests on the target before the action
 const AFTER_MS = 2000 // the result stays on screen after the action
 
@@ -94,7 +95,7 @@ async function filmCase(browser, { file, url, viewport, context = {} }, film) {
     rmSync(tmp, { recursive: true, force: true })
   }
   const seconds = Math.round((Date.now() - started) / 100) / 10
-  if (seconds > CLIP_SECONDS) console.warn(`filmCase: ${file} ran ${seconds} s; the report cuts it at ${CLIP_SECONDS} s: film less in one case`)
+  if (seconds > CLIP_SECONDS) console.warn(`filmCase: ${file} ran ${seconds} s; the report cuts it at ${CLIP_SECONDS} s: film less in one clip`)
   return { file, seconds }
 }
 

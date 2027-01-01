@@ -576,7 +576,7 @@ test('testerPrompt: a case with a viewport shows it and is told to be shot at it
   assert.ok(p.includes('- AC1#1 · flow: F · extension popup 320x600 · input: open popup · expected: list shows · viewport: 320x600\n'))
   assert.ok(p.includes('- AC2#1 · flow: F · web UI · input: i · expected: e\n'), 'no viewport text on a case without one')
   assert.equal(p.match(/viewport: \d+x\d+/g).length, 1)
-  assert.match(p, /Take that case's screenshots at its viewport/)
+  assert.match(p, /screenshot of the real page at the case's viewport/)
   assert.match(p, /else 1400x900/)
   assert.match(p, /--window-size=<w>,<h>/)
 })
@@ -868,16 +868,20 @@ test('reviewPrompt: the severity rubric maps duplicated logic, narrating comment
   for (const kind of ['security', 'ui', 'ux']) assert.doesNotMatch(reviewPrompt({ ...rv, kind }), /duplicated logic|narrates or restates|safer owner/, kind)
 })
 
-test('testerPrompt: one short video per UI case (one AC, at most 60 s) in that case\'s media, none for API or CLI cases', () => {
+test('testerPrompt: one medium per UI case: a video for movement, a screenshot for a state, never both', () => {
   const p = testerPrompt({ goal: 'g', base: 'abc', worktree: '/w', port: 1, dataDir: '/d', dbName: 'db', evidenceDir: '/h/proof/A-x/tester/r1', proofDir: '/h/proof/A-x', cases: [{ key: 'AC1#1', flow: 'F', surface: 'browser', input: 'i', expected: 'e', viewport: { width: 390, height: 844 } }] })
-  assert.match(p, /- A UI case: record its own short video, at most 60 seconds \(one AC per video, never the whole flow in one\): a new Playwright context with `recordVideo` \(\{ dir: the evidence folder, size: the case viewport \}\)/)
-  assert.match(p, /a longer video is cut at 60 seconds\. Add it to that case's "media" as the `\.webm` file with a caption that says what it shows\. The case screenshots above stay required\. An API or CLI case gets no video\. If a video failed, say why in the summary\./)
+  assert.match(p, /- A UI case takes one medium per proof, never both: a video for movement or a sequence \(an animation, a gesture, focus or loading behaviour, a flow over several steps\), a screenshot for a state \(a layout, a text, a value, an error\)\./)
+  assert.match(p, /A video: a `\.webm` in "media", `recordVideo` at the case viewport, at most 60 seconds \(a longer one is cut\)\./)
+  assert.match(p, /If filming fails, screenshot the steps and say why in the summary\. A screen only a video shows gets one still in that case\./)
+  assert.match(p, /One file may prove several cases when it shows each expected result: name it in each\. Save no file that proves nothing new\./)
+  assert.match(p, /A media file is an image \(\.png \.jpg \.jpeg \.gif \.webp\), a video \(\.webm \.mkv \.mp4 \.mov\) or \.json: save a page or a log as an image or as \.json/)
+  assert.doesNotMatch(p, /screenshots above stay required|record its own short video|one AC per video|case gets no video/)
   assert.match(p, /\{ "flows": \[ \{ "name": "<flow>", "cases": \[/)
-  assert.match(p, /\{ "path": "tester\/r1\/<case>\.webm", "caption": "<what the video shows>" \}/)
+  assert.match(p, /"media": \[ \{ "path": "tester\/r1\/<file>\.png", "caption": "<what it shows>" \} \]/)
   assert.doesNotMatch(p, /"recording"|one continuous video/)
   const film = p.match(/Film it with `filmCase` from (\S+) \(/)?.[1]
   assert.ok(film && isAbsolute(film) && existsSync(film), `the helper path is absolute and there: ${film}`)
-  assert.match(p, /screenshot of the real page at the case's viewport/) // the case screenshot rule stays
+  assert.match(p, /screenshot of the real page at the case's viewport/)
   assert.match(p, /Film it with `filmCase` from [^\n]*it adds a visible pointer \(headless video has none\), wheel-scrolls to each target, moves the mouse there, clicks for real and holds about 1 second before and 2 seconds after each action[^\n]*act only through its `tap`, `scroll` and `reach`, never `el\.click\(\)`, `scrollIntoView` or a reload; run bulk checks \(every entry, every viewport\) in a context without a recording and film each distinct action once\./) // watchable by a person: the shared helper, real input, no bulk loops on film
 })
 

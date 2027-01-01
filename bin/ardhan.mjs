@@ -27,7 +27,7 @@
 //   ardhan ship-preview RUN | ship RUN --head SHA [--reviewer LOGIN | --no-reviewer]   MR preview (full description, reviewer), then write it, add the reviewer and mark the MR ready after the user's yes (also for a done run whose MR is still open)
 //   ardhan proof-preview RUN --file F --note TEXT       show a real-test proof file (path, sha256, head, note) before it is attached
 //   ardhan proof RUN --file F --note TEXT               attach exactly that proof to the run's reviews, after the user's yes
-//   ardhan proof-report RUN [--manifest FILE]           real-test evidence → <home>/proof/RUN/index.html (offline report, a video per AC case)
+//   ardhan proof-report RUN [--manifest FILE]           real-test evidence → <home>/proof/RUN/index.html (offline report with each case's screenshots and videos)
 //                                                       and mr-section.md; without --manifest it prints the proof folder to save evidence in
 //   ardhan review REF [--repo DIR] [--with DIR!N]... [--foreground]   review an open MR / PR (!20, 20, #20 or its URL); writes a draft, posts nothing
 //   ardhan review-preview RUN | review-post RUN --sha SHA [--only H1,M3]   print the draft, then post it (or only those threads) to the forge after the user's yes
