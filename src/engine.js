@@ -2680,7 +2680,7 @@ export class Engine {
             const roles = this.d.roles()
             const pick = s.dirty.length ? null : crossCheckRoute(roles, await this.d.usage?.('codex'), cfg.gptMaxUsedPercent)
             if (!pick) skipped(`tracked edits are not committed (${s.dirty.join(', ')})`) // the prompt's `git diff <since>..HEAD` leaves them out
-            else if (pick.route?.provider === 'codex') repairCheck = pick
+            else if (pick.route === roles.cross_check && pick.route?.provider === 'codex') repairCheck = pick // a Codex fallback skips the quota limit
             else skipped(pick.route === roles.cross_check ? 'the cross_check role is not a GPT model' : pick.reason.replace(/[,:] using Claude$/, ''))
           }
         }

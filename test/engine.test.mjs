@@ -987,6 +987,13 @@ test('repair cross-check: no GPT quota (busy or unknown) skips it with one log l
   assert.equal(done.stage, 'ready', JSON.stringify(done.blocked ?? done.notes))
   assert.equal(crossModels(own).length, 1)
   assert.match(skips(done)[0], /the cross_check role is not a GPT model$/)
+  // a Codex model set as the fallback: a busy quota still starts no check
+  const back = await repairRun({ repairs: [risky(1)], usage: quota(80) })
+  back.engine.d.roles = () => ({ ...roles, cross_check_fallback: { ...roles.cross_check } })
+  const held = await back.engine.execute(back.id, {})
+  assert.equal(held.stage, 'ready', JSON.stringify(held.blocked ?? held.notes))
+  assert.equal(crossModels(back).length, 1) // the first cross-check only, on the fallback as today
+  assert.match(skips(held)[0], /ChatGPT quota at 80%, saving it$/)
 })
 
 test('repair cross-check: a repair outside the risky paths starts none and logs nothing', async () => {
