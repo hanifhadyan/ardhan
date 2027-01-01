@@ -27,7 +27,7 @@ The full rules behind each feature. For the overview and install, see [README.md
 To review a whole codebase, just ask for it, say "dash flow", or run `/ardhan audit [DOC...]` (on demand). It runs the
 separate dash plugin in Claude Code on a clone of the base branch and saves a report; Ardhan can then build the fixes you pick.
 
-In a terminal it is the same without the slash: `ardhan run --repo . "add budget alerts"`. `ardhan help` lists every verb.
+In a terminal it is the same without the slash: `ardhan run --repo . "add budget alerts"`. `ardhan help` lists the terminal commands and their options.
 
 ## Starting a run
 
