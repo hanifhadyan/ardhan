@@ -6,6 +6,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { ardhanHome, atomicWrite, pauseText } from './store.js'
+import { pathsOverlap } from './team.js'
 
 export const MAX_LESSONS = 30
 export const LESSON_KINDS = ['checks', 'build', 'scope', 'process', 'tests']
@@ -109,6 +110,92 @@ export function clearLessons(repo) {
   const n = loadLessons(repo).length
   rmSync(lessonsPath(repo), { force: true })
   return n
+}
+
+/** Words that alone say no file: names many folders share, and `e.g`/`i.e`, which only look like they have an extension. */
+const SHARED_NAME = /^((index|page|layout|route|main|app|readme)(\.[a-z0-9]+)?|e\.g|i\.e)$/
+/** The wildcards of a glob, as team.js reads them. */
+const WILDCARD = /\*\*\/|\*\*|\*/g
+/** A character that makes what is beside it part of a longer name. */
+const JOINED = /[\p{L}\p{N}_-]/u
+
+export const slashed = (s) => String(s ?? '').replace(/\\/g, '/').toLowerCase()
+/** The folders of a glob before its first `*` or `{`, '' when it starts at the repo root; a path that is no glob, as it is. */
+const fixedPart = (p) => {
+  const at = p.search(/[*{]/)
+  return at < 0 ? p : p.slice(0, Math.max(0, p.lastIndexOf('/', at)))
+}
+const comparable = (p) => slashed(p).replace(/(:\d+(-\d+)?)+$/, '').replace(/^(\.\/)+/, '').replace(/\/+$/, '')
+
+/** A lesson's word without the punctuation of the sentence around it and a `:line`; the brackets of a route folder stay. */
+function trimWord(word) {
+  let t = word
+  for (let before = ''; before !== t;) {
+    before = t
+    t = t.replace(/[.:!?]+$/, '').replace(/:\d+(-\d+)?$/, '')
+    for (const [open, close] of ['()', '[]', '{}']) {
+      const extra = t.split(open).length - t.split(close).length // opened and not closed; < 0: the reverse
+      // a pair around the whole word, not `(a)/(b)`
+      if (!extra && t.startsWith(open) && t.endsWith(close) && !t.slice(1, -1).split(open)[0].includes(close)) t = t.slice(1, -1)
+      else if (extra > 0 && t.startsWith(open)) t = t.slice(1)
+      else if (extra < 0 && t.endsWith(close)) t = t.slice(0, -1)
+    }
+  }
+  return t
+}
+
+/**
+ * Does `text` name `word` as a whole, not as a piece of a longer name or path? Both lower case, with `/`. A literal
+ * search, as `text` is untrusted. `path`: nothing but `./` may lead to it. `folder`: more of the path may follow, and
+ * anything may follow the `/` a `word` ends with.
+ */
+function holds(text, word, path, folder) {
+  const joined = (c = '') => JOINED.test(c)
+  for (let i = text.indexOf(word); i >= 0; i = text.indexOf(word, i + 1)) {
+    const before = text[i - 1]
+    const starts = before === '/' ? !path || (text[i - 2] === '.' && text[i - 3] !== '.' && !joined(text[i - 3])) : before !== '.' && !joined(before)
+    const [after, next] = [text[i + word.length], text[i + word.length + 1]]
+    if (starts && ((folder && word.endsWith('/')) || (!joined(after) && !(after === '.' && joined(next)) && !(after === '/' && !folder)))) return true
+  }
+  return false
+}
+
+/**
+ * The lessons in the order a brief takes them: first the relevant ones, then, inside both groups, most hits and then
+ * newest. Relevant: a word of the lesson is a path or file name of `paths` (the files, folders and globs an agent works
+ * on), or stands literally in one of `texts` (a goal, repair items). Only the lesson is split into words: nothing reads
+ * paths out of `texts`, and neither is ever a pattern. Pure.
+ */
+export function rankLessons(lessons, { paths = [], texts = [] } = {}) {
+  const mine = paths.map(comparable).filter(Boolean)
+  const names = new Set(paths.filter((p) => !/[\\/]$/.test(p)).map((p) => comparable(p).split('/').pop()))
+  const prose = texts.map(slashed)
+  // shortcut: a path with a space is found only when it is one of `paths`; one that only a goal or repair text names is matched by its pieces.
+  // the parent folders end with `/`: holds() takes them only as named, not for a file inside
+  const spaced = mine.map(fixedPart).flatMap((p) => [p, ...p.split('/').slice(0, -1).map((_, i, dirs) => `${dirs.slice(0, i + 1).join('/')}/`)]).filter((p) => p.includes(' '))
+
+  const named = (raw) => {
+    const word = comparable(raw)
+    if (!word || word.includes('*')) return false
+    const path = /[\\/]/.test(raw)
+    if (!path && (SHARED_NAME.test(word) || !(names.has(word) || /\.(?=[a-z0-9]*[a-z])[a-z0-9]+$/.test(word)))) return false
+    const folder = path && (/[\\/]$/.test(raw) || !/[^/]\.[a-z0-9]+$/.test(word))
+    // a one-segment folder keeps its `/`, or the plain word (`test` in "Check `test` fails") would count
+    const sought = /[\\/]$/.test(raw) && !word.includes('/') ? `${word}/` : word
+    if (prose.some((text) => holds(text, sought, path, folder))) return true
+    if (!path) return names.has(word)
+    return mine.some((p) => {
+      // pathsOverlap reads no braces, and its regex backtracks more with each wildcard: such a glob is only its fixed part
+      // shortcut: at the repo root that part holds every path; read the glob itself if that ranks too many lessons.
+      const readable = !p.includes('{') && (p.match(WILDCARD)?.length ?? 0) <= 3
+      if (readable && pathsOverlap(word, p)) return true
+      if (readable && !(folder && p.includes('*'))) return false // a folder can hold a file of a glob it does not match
+      const fixed = fixedPart(p)
+      return fixed ? pathsOverlap(word, fixed) : !readable
+    })
+  }
+  const relevant = new Set((lessons ?? []).filter((l) => spaced.some((p) => holds(slashed(l.text), p, true, !p.endsWith('/'))) || l.text.split(/[\s"'`,;]+/).map(trimWord).some(named)))
+  return [...(lessons ?? [])].sort((a, b) => relevant.has(b) - relevant.has(a) || (b.hits || 0) - (a.hits || 0) || (b.at || 0) - (a.at || 0))
 }
 
 const one = (s, n = 200) => String(s ?? '').split('\n')[0].replace(/\s+/g, ' ').trim().slice(0, n)

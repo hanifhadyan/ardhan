@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { implementerBrief, reviewPrompt, plannerBrief, debuggerBrief, retroPrompt, imagesBlock, skillsBlock, lessonsBlock, fence, REVIEW_SCHEMA, testerPrompt, TESTER_SCHEMA } from '../src/briefs.js'
 import { commitRules } from '../src/style.js'
+import { checkItems } from '../src/runner.js'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { isAbsolute } from 'node:path'
@@ -20,17 +21,16 @@ test('briefs: implementer, debugger, planner and reviewers read the repo rule fi
   assert.equal(count(retroPrompt(['f'])), 0)
 })
 
-test('retroPrompt: shows the saved repo lessons, capped at 15, one line each', () => {
+test('retroPrompt: lists every saved repo lesson up to the store limit of 30, one line each', () => {
   const block = (p, label) => new RegExp('`+' + label + '\\n([\\s\\S]*?)\\n`+').exec(p)[1]
   assert.equal(block(retroPrompt(['f']), 'saved-repo-lessons'), '(none)')
   assert.equal(block(retroPrompt(['f']), 'known-ardhan-issues'), '(none)')
-  const saved = Array.from({ length: 20 }, (_, i) => ({ id: `id${i}`, text: `lesson ${i}`, hits: 1, at: i }))
+  const saved = Array.from({ length: 30 }, (_, i) => ({ id: `id${i}`, text: `lesson ${i}`, hits: 1, at: i }))
   saved[3] = { id: 'many', text: 'two\nlines   here', hits: 4, at: 1 }
   const p = retroPrompt(['f'], [{ id: 'k1', text: 'an issue' }], saved)
   const lines = block(p, 'saved-repo-lessons').split('\n')
-  assert.equal(lines.length, 15)
-  assert.deepEqual(lines.slice(0, 3), ['many: two lines here', 'id19: lesson 19', 'id18: lesson 18']) // most hits, then newest
-  assert.ok(!lines.some((l) => l.startsWith('id0:')))
+  assert.deepEqual(lines.map((l) => l.split(':')[0]).sort(), saved.map((l) => l.id).sort())
+  assert.deepEqual(lines.slice(0, 3), ['many: two lines here', 'id29: lesson 29', 'id28: lesson 28']) // most hits, then newest
   assert.equal(block(p, 'known-ardhan-issues'), 'k1: an issue') // unchanged
   assert.match(p, /For an "ardhan" lesson, use only an id from known-ardhan-issues\. For a "repo" lesson, use only an id from saved-repo-lessons/)
 })
@@ -625,6 +625,109 @@ test('reviewPrompt: a follow-up with no guide yet asks for the whole branch in t
   assert.doesNotMatch(reviewPrompt({ ...rv, followUp }), /whole change/)
   assert.doesNotMatch(reviewPrompt(rv), /whole change/)
   assert.doesNotMatch(reviewPrompt({ ...rv, kind: 'ui', followUp: { ...followUp, wholeGuide: true } }), /whole change|\"guide\"/)
+})
+
+// --- lessons about the files an agent works on come first ---
+
+const lesson = (text, hits = 1, at = 1) => ({ text, hits, at })
+/** Five lessons about no file of these tests, each with more hits than any lesson about a file. */
+const OFTEN = Array.from({ length: 5 }, (_, i) => lesson(`often ${i}`, 9, 100 - i))
+const shown = (brief) => [...brief.matchAll(/`{4}lesson\n(.*)\n`{4}/g)].map((m) => m[1])
+const SCOPE_SPEC = '# s\n## Scope\n- In: src/a.js, web/\n- Out: docs/o.js\n'
+const first = (...texts) => [...texts, ...OFTEN.slice(0, 5 - texts.length).map((l) => l.text)]
+
+test('implementerBrief: of 12 lessons the two low-hit ones that name a scope file lead the 5 shown', () => {
+  const lessons = [...OFTEN, ...Array.from({ length: 5 }, (_, i) => lesson(`rest ${i}`, 2)), lesson('keep src/a.js small', 1, 2), lesson('web/ui.tsx needs a label', 1, 1)]
+  assert.equal(lessons.length, 12)
+  assert.deepEqual(shown(implementerBrief({ ...base, spec: SCOPE_SPEC, round: 1, lessons })), first('keep src/a.js small', 'web/ui.tsx needs a label'))
+})
+
+test('implementerBrief: a team task uses the files it owns, not the spec scope; a repair adds the files its items name', () => {
+  const lessons = [...OFTEN, lesson('scope src/a.js'), lesson('task lib/t.js'), lesson('item lib/i.js'), lesson('text lib/x.js')]
+  const args = { ...base, spec: SCOPE_SPEC, lessons }
+  const own = { ...task, files: ['lib/t.js'] }
+  assert.deepEqual(shown(implementerBrief({ ...args, task: own, round: 1 })), first('task lib/t.js'))
+  const items = [{ fp: 'review:lib/i.js:x', file: 'lib/i.js', text: 'broken' }, { fp: 'check:unit', text: 'FAIL at lib/x.js:12:3' }]
+  assert.deepEqual(shown(implementerBrief({ ...args, round: 2, items })).slice(0, 3), ['scope src/a.js', 'item lib/i.js', 'text lib/x.js'])
+  assert.deepEqual(shown(implementerBrief({ ...args, task: own, round: 2, items })).slice(0, 3), ['task lib/t.js', 'item lib/i.js', 'text lib/x.js'])
+})
+
+test('debuggerBrief: ordered by the task files, else the scope paths, and by the files of the failing items', () => {
+  const lessons = [...OFTEN, lesson('scope src/a.js'), lesson('task lib/t.js'), lesson('item lib/i.js')]
+  const args = { worktree: '/w', items: [{ file: 'lib/i.js:3', text: 'fails' }], spec: SCOPE_SPEC, lessons }
+  assert.deepEqual(shown(debuggerBrief(args)), first('scope src/a.js', 'item lib/i.js'))
+  assert.deepEqual(shown(debuggerBrief({ ...args, task: { ...task, files: ['lib/t.js'] } })), first('task lib/t.js', 'item lib/i.js'))
+})
+
+test('briefs: an item that names a file by its absolute path in the worktree counts as that file', () => {
+  const lessons = [...OFTEN, lesson('item lib/i.js'), lesson('trace lib/x.js')]
+  const items = [{ file: 'D:\\Wt\\run\\lib\\i.js', text: 'at file:///D:/wt/run/lib/x.js:3:1' }]
+  for (const brief of [implementerBrief({ worktree: 'D:\\wt\\run', round: 2, items, lessons }), debuggerBrief({ worktree: 'D:\\wt\\run', items, lessons })]) {
+    assert.deepEqual(shown(brief).slice(0, 2), ['item lib/i.js', 'trace lib/x.js'])
+  }
+})
+
+/** The repair items of one failed check, built as the engine builds them. */
+const failed = (command, output) => checkItems([{ name: 'typecheck', status: 'FAIL', fp: 'x', command, output }]).items
+
+test('briefs: a tsc `file(line,col)` or `file(line)` item counts as that file, and a route group stays', () => {
+  const lessons = [...OFTEN, lesson('money lib/util/money.ts'), lesson('rate lib/rate.ts'), lesson('cart app/(shop)/cart.ts')]
+  const items = failed('tsc --noEmit', "lib/util/money.ts(12,3): error TS2322: no.\nlib/rate.ts(7): error TS1005: no.\napp/(shop)/cart.ts(1,1): error TS2304: no.")
+  for (const brief of [implementerBrief({ ...base, round: 2, items, lessons }), debuggerBrief({ worktree: '/w', items, lessons })]) {
+    assert.deepEqual(shown(brief).slice(0, 3), ['money lib/util/money.ts', 'rate lib/rate.ts', 'cart app/(shop)/cart.ts'])
+  }
+})
+
+test('briefs: a file without an extension counts, from task files and from an absolute item path', () => {
+  const lessons = [...OFTEN, lesson('Check the Makefile before changing targets.'), lesson('Keep the LICENSE year.')]
+  const items = [{ file: '/W/LICENSE', text: 'stale' }]
+  assert.deepEqual(shown(implementerBrief({ ...base, task: { ...task, files: ['build/Makefile'] }, round: 2, items, lessons })).slice(0, 2), ['Check the Makefile before changing targets.', 'Keep the LICENSE year.'])
+})
+
+test('briefs: a quoted path with spaces in a goal or a repair item counts as that file', () => {
+  const lessons = [...OFTEN, lesson('page `src/account settings/page.tsx`'), lesson('other `src/other settings/page.tsx`')]
+  const text = 'Fix "src/account settings/page.tsx" now'
+  for (const brief of [plannerBrief({ goal: text, repo: '/r', lessons }), implementerBrief({ ...base, round: 2, items: [{ text }], lessons }), debuggerBrief({ worktree: '/w', items: [{ text }], lessons })]) {
+    assert.equal(shown(brief)[0], 'page `src/account settings/page.tsx`') // the sibling may match by a piece of the path: an accepted limit
+  }
+})
+
+test('briefs: a glob in item text (check command or output) is no path worked on', () => {
+  const tests = [...OFTEN, lesson('Run test/*.test.mjs before a commit.')]
+  assert.deepEqual(shown(implementerBrief({ ...base, round: 2, items: failed('node --test test/*.test.mjs', 'boom'), lessons: tests })), first())
+  const others = Array.from({ length: 5 }, (_, i) => lesson(`keep src/o${i}.js`, 9, 100 - i))
+  const long = `src/${'a'.repeat(50)}`
+  const lessons = [...others, lesson('keep lib/x.js'), lesson(long)]
+  const items = failed('prettier --check "**/*.js"', `lib/x.js\nsrc/${'*a'.repeat(25)}b`)
+  for (const brief of [implementerBrief({ ...base, round: 2, items, lessons }), debuggerBrief({ worktree: '/w', items, lessons })]) {
+    assert.deepEqual(shown(brief), ['keep lib/x.js', ...others.slice(0, 4).map((l) => l.text)])
+  }
+})
+
+test('briefs: of more than 5 relevant lessons, most hits and then newest are shown', () => {
+  const lessons = [1, 2, 3, 4, 5, 6, 7].map((n) => lesson(`src/a.js ${n}`, n === 2 ? 3 : 1, n))
+  assert.deepEqual(shown(implementerBrief({ ...base, spec: SCOPE_SPEC, round: 1, lessons })), [2, 7, 6, 5, 4].map((n) => `src/a.js ${n}`))
+})
+
+test('plannerBrief: ordered by the paths the goal names and the scope of the previous spec', () => {
+  const lessons = [...OFTEN, lesson('goal lib/g.js'), lesson('previous src/a.js'), lesson('neither lib/n.js')]
+  assert.deepEqual(shown(plannerBrief({ goal: 'fix (lib/g.js).', repo: '/r', previous: SCOPE_SPEC, lessons })), first('goal lib/g.js', 'previous src/a.js'))
+})
+
+test('briefs: with no path, or no relevant lesson, the lessons are the same as with none to order by', () => {
+  const lessons = [...OFTEN, lesson('lib/n.js only'), lesson('came back', 2)]
+  const old = lessonsBlock(lessons)
+  for (const brief of [implementerBrief({ ...base, round: 1, lessons }), implementerBrief({ ...base, spec: SCOPE_SPEC, round: 1, lessons }), debuggerBrief({ worktree: '/w', items: [{ text: 'x' }], lessons }), plannerBrief({ goal: 'g', repo: '/r', lessons })]) {
+    assert.ok(brief.includes(old))
+    assert.equal(brief.split('````lesson\n').length - 1, 5)
+  }
+})
+
+test('plannerBrief: the repeated-lesson rule follows the lessons listed, not the ones pushed out', () => {
+  const lessons = [...Array.from({ length: 5 }, (_, i) => lesson(`lib/g.js ${i}`)), lesson('came back', 3)]
+  const brief = plannerBrief({ goal: 'fix lib/g.js', repo: '/r', lessons })
+  assert.doesNotMatch(brief, /seen 3 times|a repeated code-mistake lesson/)
+  assert.match(plannerBrief({ goal: 'g', repo: '/r', lessons }), /a repeated code-mistake lesson/)
 })
 
 test('plannerBrief: the Base line asks for the plain branch name as on origin, not origin/<branch>', () => {
