@@ -3030,10 +3030,10 @@ export class Engine {
           x.reviewedMet = (review.structured.criteria ?? []).filter((c) => c.met && !unmet.has(c.id)).map((c) => c.id)
           x.reviewedOpen = items.filter((i) => /^(review|cross|ac|sec|ui|ux|test):/.test(i.fp)).map((i) => i.text)
           x.reviewedMinor = uniqueMinors([...minors, ...carryMinors(x.reviewedMinor ?? [], found, codeRepaired, wt.path)])
-          // What the repair check starts from: the commit the first cross-check read, and what it left open (a second look updates that).
+          // What the repair check starts from: the commit the last answered cross-check read, and what it left open.
           if (cross?.ok && cross.structured && (!crossedBefore || x.crossRead)) {
             x.crossRead = {
-              ...(crossedBefore ? x.crossRead : { head: sha, seen, met: x.reviewedMet }),
+              head: sha, seen, met: x.reviewedMet,
               open: findingsToItems(cross.structured, 'cross').map((i) => i.text),
               minor: (cross.structured.findings ?? []).filter((f) => f.severity === 'MINOR').map(findingText),
             }

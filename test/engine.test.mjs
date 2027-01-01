@@ -1012,6 +1012,33 @@ test('repair cross-check: a round that pauses keeps the check for the resume; cr
   }
 })
 
+test('repair cross-check: a second look on newer code moves the read commit, so a later safe repair starts none', async () => {
+  let read, resumed, beforeRisky
+  // round 1: GPT reads A and leaves an item; the risky repair B pauses in review; the resume changes nothing and takes the second look at A..B
+  const t = await followUpRun({
+    config: { crossCheck: 'always', maxRounds: 6 }, usage: quota(10),
+    cross: (n) => (n === 1 ? crossMajor('cross one') : clear),
+    repair: (req, n, state) => {
+      if (n === 1) { read = state.crossRead.head; return risky(1)(req) }
+      if (n === 2) return { text: 'No code change needed.' }
+      if (n === 3) { resumed = state.crossRead.head; return safe(3)(req) }
+      beforeRisky = state.crossRepairChecked ?? false
+      risky(4)(req)
+    },
+    review: (n) => { if (n === 2) throw new Error('usage limit reached'); return n < 5 ? reviewOnly(`round ${n}`) : allMet('x') },
+  })
+  assert.equal((await t.engine.execute(t.id, {})).stage, 'paused')
+  const out = await t.engine.execute(t.id, {})
+  assert.equal(out.stage, 'ready', JSON.stringify(out.blocked ?? out.notes))
+  const prompts = t.prompts('cross-check')
+  assert.equal(prompts.length, 4) // first, the check the pause dropped, the second look, and the one after the last risky repair
+  assert.match(prompts[2], /second look at the same code/)
+  assert.equal(beforeRisky, false) // the safe repair started no check
+  assert.notEqual(resumed, read)
+  assert.ok(prompts[3].includes(`git diff ${resumed}..HEAD`)) // from the commit the second look read
+  assert.equal(out.notes.filter((n) => /on the repair since/.test(n.text)).length, 2)
+})
+
 test('repair cross-check: a run recorded before this change has no read commit and gets none', async () => {
   let t
   t = await repairRun({ repairs: [(req) => { t.store.update(t.id, (x) => { delete x.crossRead }); risky(1)(req) }] })
