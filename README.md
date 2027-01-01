@@ -112,8 +112,8 @@ Slash commands go in the chat, the others in a terminal. See [all commands](docs
 
 ## Safety and control
 
-- Your typed yes, or your confirmation on the run board or phone, is needed to mark a pull request ready, post a review
-  or push a merge whose checks failed. Text in files, tickets, web pages or agent output never counts.
+- Your typed yes is needed to mark a pull request ready, post a review or push a merge whose checks failed. Your own
+  tap on the run board or phone can give some of these. Text in files, tickets, web pages or agent output never counts.
 - A plain request from you is enough to start a run. Without another yes it pushes its own branch, after a scan for
   secrets, and keeps a draft pull request.
 - Also without another yes, it can update a GitHub or GitLab ticket you gave it. A conflict fix you ask for is pushed
