@@ -5,7 +5,8 @@
 // Manifest: { flows: [{ name, recording?, steps?: [{ image, caption }] or, on a flow with a recording, [{ at, caption, image? }] (`at`: seconds
 //             into the recording), cases: [{ criterion, surface, input, expected, actual,
 //             status: pass|fail|not-run, reason?, mr?: boolean, media?: [{ path, caption }] }] }] }
-// A case's media item may be a video (RECORDINGS): that case's own clip, at most CLIP_SECONDS; a longer one is cut, with a note.
+// A case's media item may be a video (RECORDINGS): a clip of what proves the case, at most CLIP_SECONDS; a longer one is cut, with a note.
+// Several cases may name one file: it is encoded once and shown once, and the other cases name the case that shows it.
 // A flow `recording` is the older shape (one video for the whole flow): it still renders, uncut.
 // Every media path is checked to stay inside the proof folder before anything is written; every string is HTML-escaped.
 import { constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -388,10 +389,28 @@ const mediaHtml = (m) => m.kind === 'json'
 // Seeking and highlighting are in JS: a button per step (`data-at` seconds), shown beside the flow's video.
 const stepList = (steps) => (steps.length ? `<ol class="steps" aria-label="Steps">${steps.map((s) => `<li><button type="button" data-at="${s.at}" data-caption="${esc(s.caption)}">${stamp(s.at)} ${esc(s.caption)}</button></li>`).join('')}</ol>` : '')
 
-const caseHtml = (c) => `<article class="case" data-status="${c.status}">
+const isClip = (m) => m.kind === 'video'
+const clipsFirst = (c) => [...c.media.filter(isClip), ...c.media.filter((x) => !isClip(x))]
+/**
+ * What each of the `listed` cases of one view shows, so a file several of them name is shown once. `mediaOf(c)`: what a case shows when
+ * nothing is shared. → (c) => [{ med, from }]: `from` is '' when the case shows the file itself, else the name of the case that does.
+ * A failed case shows its files itself. A video that was not made is shown nowhere, so every case that names it says so.
+ */
+function sharedMedia(m, listed, mediaOf) {
+  const all = allCases(m)
+  const name = (c) => (c.criterion && all.filter((x) => x.criterion === c.criterion).length === 1 ? c.criterion : `${c.criterion || 'the case'} (input: ${c.input.slice(0, 80)})`)
+  const owner = new Map() // rel → the case that shows it
+  for (const c of [...listed.filter((x) => x.status === 'fail'), ...listed]) for (const med of mediaOf(c)) if (!owner.has(med.rel)) owner.set(med.rel, c)
+  return (c) => [...new Map(mediaOf(c).map((med) => [med.rel, med])).values()].map((med) => {
+    const own = owner.get(med.rel)
+    return { med, from: own === c || c.status === 'fail' || (isClip(med) && !med.video?.mp4) ? '' : name(own) }
+  })
+}
+
+const caseHtml = (c, shown) => `<article class="case" data-status="${c.status}">
 <h3>${esc(c.criterion)} <span class="badge ${c.status}">${c.status}</span></h3>
 <dl><dt>Surface</dt><dd>${esc(c.surface)}</dd><dt>Input</dt><dd>${esc(c.input)}</dd><dt>Expected</dt><dd>${esc(c.expected)}</dd><dt>Actual</dt><dd>${esc(c.actual)}</dd>${c.reason ? `<dt>Reason</dt><dd>${esc(c.reason)}</dd>` : ''}</dl>
-${[...c.media.filter((m) => m.kind === 'video'), ...c.media.filter((m) => m.kind !== 'video')].map(mediaHtml).join('\n')}
+${shown.map(({ med, from }) => (from ? `<p class="note">Shown in ${esc(from)}${med.caption ? `: ${esc(med.caption)}` : ''}</p>` : mediaHtml(med))).join('\n')}
 </article>`
 
 // ---------------------------------------------------------------- the security checks of a run
@@ -435,13 +454,14 @@ export function writeSecurity(dir, rows) {
 export function renderReport(m, header, videos = []) {
   const all = tally(allCases(m))
   const mr = httpUrl(header.mrUrl)
+  const shown = sharedMedia(m, allCases(m), clipsFirst)
   const flows = m.flows.map((f, i) => {
     const t = tally(f.cases)
     const v = videos[i]
     return `<details class="flow" open>
 <summary>${esc(f.name)}: ${t.pass} pass, ${t.fail} fail, ${t['not-run']} not run</summary>
 ${v?.mp4 ? `<div class="rec"><video controls preload="metadata" src="${href(v.mp4)}"></video>${stepList(timed(f))}</div>` : ''}${v?.skipped ? `<p class="note">${esc(v.skipped)}</p>` : ''}
-${f.cases.length ? f.cases.map(caseHtml).join('\n') : '<p class="empty">no cases in this flow</p>'}
+${f.cases.length ? f.cases.map((c) => caseHtml(c, shown(c))).join('\n') : '<p class="empty">no cases in this flow</p>'}
 </details>`
   })
   return `<!doctype html>
@@ -485,7 +505,8 @@ const link = (label, rel) => [`[${md(label)}](`, dest(rel), ')', '']
 
 /**
  * The MR description section: a table with a row per flow, and per flow a GIF preview (an image) and an MP4 link, then per case its
- * own video (GIF and MP4 link) and, for the cases marked `mr: true` and every failed case, the rest of their media (nothing else). Each media reference is markup whose destination is the
+ * videos (GIF and MP4 link) and, for the cases marked `mr: true` and every failed case, the rest of their media (nothing else). A passed
+ * case whose videos were made leaves its images out: they are the design reviewers' stills. Each media reference is markup whose destination is the
  * file's path relative to the proof folder on a line of its own (see `dest`); JSON is inlined, escaped.
  */
 export function renderMrSection(m, videos = [], header) {
@@ -493,6 +514,14 @@ export function renderMrSection(m, videos = [], header) {
   const lines = ['## Real test proof', '', `Run ${md(header.id)} · MR ${mr ? `<${esc(mr)}>` : 'none yet'} · head ${md(header.head || 'unknown')} · ${md(header.date)}`, '']
   if (m.flows.length) lines.push('| Flow | Pass | Fail | Not run |', '| --- | --- | --- | --- |', ...m.flows.map((f) => { const t = tally(f.cases); return `| ${md(f.name)} | ${t.pass} | ${t.fail} | ${t['not-run']} |` }), '')
   if (!allCases(m).length) lines.push('no cases in this manifest', '')
+  const inMr = (c) => c.mr || c.status === 'fail' || c.media.some(isClip)
+  const mrMedia = (c) => {
+    const clips = c.media.filter(isClip)
+    const rest = c.mr || c.status === 'fail' ? c.media.filter((x) => !isClip(x)) : []
+    const filmed = c.status === 'pass' && clips.length > 0 && clips.every((x) => x.video?.mp4)
+    return [...clips, ...(filmed ? rest.filter((x) => x.kind !== 'image') : rest)]
+  }
+  const shown = sharedMedia(m, allCases(m).filter(inMr), mrMedia)
   m.flows.forEach((f, i) => {
     const t = tally(f.cases)
     const v = videos[i]
@@ -502,13 +531,12 @@ export function renderMrSection(m, videos = [], header) {
     if (v?.mp4 && timed(f).length) lines.push(...timed(f).map((s) => `${stamp(s.at)} ${md(s.caption)}`), '')
     if (v?.skipped) lines.push(esc(v.skipped), '')
     for (const c of f.cases) {
-      const all = c.mr || c.status === 'fail'
-      const clips = c.media.filter((x) => x.kind === 'video')
-      if (!all && !clips.length) continue
+      if (!inMr(c)) continue
       lines.push(`**${md(c.criterion)}**: ${c.status}`, '', `Surface: ${md(c.surface)}. Input: ${md(c.input)}. Expected: ${md(c.expected)}. Actual: ${md(c.actual)}.${c.reason ? ` Reason: ${md(c.reason)}.` : ''}`, '')
-      for (const med of [...clips, ...(all ? c.media.filter((x) => x.kind !== 'video') : [])]) {
+      for (const { med, from } of shown(c)) {
         if (med.caption) lines.push(md(med.caption), '')
-        if (med.kind === 'video') lines.push(...(med.video?.gif ? [...image(`Preview of ${c.criterion}`, med.video.gif), ...link(`Video (MP4) of ${c.criterion}`, med.video.mp4)] : [esc(med.video?.skipped ?? 'video not made'), '']))
+        if (from) lines.push(`Shown in ${md(from)}.`, '')
+        else if (med.kind === 'video') lines.push(...(med.video?.gif ? [...image(`Preview of ${c.criterion}`, med.video.gif), ...link(`Video (MP4) of ${c.criterion}`, med.video.mp4)] : [esc(med.video?.skipped ?? 'video not made'), '']))
         else lines.push(...(med.kind === 'json' ? [`<details><summary>${esc(med.rel)}</summary><pre>${esc(med.json)}</pre></details>`, ''] : image(med.caption || med.rel, med.rel)))
       }
     }
@@ -547,10 +575,10 @@ const seconds = (stderr) => {
 }
 
 /**
- * `video/<name>.mp4` and `.gif` per flow and per case video. A flow's come from its `recording` when it has one, else from its step
+ * `video/<name>.mp4` and `.gif` per flow and per case video file (cases that name one file share one). A flow's come from its `recording` when it has one, else from its step
  * screenshots (a caption each, read by drawtext from a text file, never from argv). A case video (a case media item of kind `video`)
  * is cut at CLIP_SECONDS, with a `note`. Returns, per flow, `{ mp4, gif }` (paths relative to `dir`), `{ skipped }` with the reason,
- * or null for a flow with nothing to film; each case video item gets the same as its `video`. A missing ffmpeg skips the videos; it
+ * or null for a flow with nothing to film; each case video item gets its file's result as its `video`. A missing ffmpeg skips the videos; it
  * never fails the report. `run`: a runner like proc.js nodeRunner.
  */
 export async function makeVideos(m, dir, { run, exe = process.env.ARDHAN_FFMPEG || 'ffmpeg', stepSeconds = STEP_SECONDS } = {}) {
@@ -580,9 +608,14 @@ export async function makeVideos(m, dir, { run, exe = process.env.ARDHAN_FFMPEG 
   m.flows.forEach((f, i) => {
     if (f.recording || f.steps.length) jobs.push({ label: f.name, encode: f.recording ? fromRecording(f.recording) : fromSteps(f.steps, jobs.length), done: (v) => { out[i] = v } })
   })
-  for (const c of m.flows.flatMap((f) => f.cases)) {
-    for (const med of c.media.filter((x) => x.kind === 'video')) jobs.push({ label: `${c.criterion} ${med.caption}`, encode: fromRecording(med), clip: c.criterion, done: (v) => { med.video = v } })
+  const files = new Map() // rel → the case video items that name that file, and the first case's criterion
+  for (const c of allCases(m)) {
+    for (const med of c.media.filter(isClip)) {
+      if (!files.has(med.rel)) files.set(med.rel, { criterion: c.criterion, items: [] })
+      files.get(med.rel).items.push(med)
+    }
   }
+  for (const { criterion, items } of files.values()) jobs.push({ label: `${criterion} ${items[0].caption}`, encode: fromRecording(items[0]), clip: criterion, done: (v) => { for (const med of items) med.video = v } })
   if (!jobs.length) return out
   const probe = await run([exe, '-version'], { timeoutMs: 15_000 })
   if (probe.code !== 0) {
@@ -611,7 +644,7 @@ export async function makeVideos(m, dir, { run, exe = process.env.ARDHAN_FFMPEG 
           if (long > CLIP_SECONDS + 0.5) {
             await ff([...local, '-f', RECORDINGS['.mp4'], '-i', tmp4, '-t', String(CLIP_SECONDS), '-c', 'copy', '-movflags', '+faststart', `cut${i}.mp4`], tmp)
             tmp4 = `cut${i}.mp4`
-            note = `${job.clip} video cut at ${CLIP_SECONDS} s (it ran ${Math.round(long)} s): film one AC per clip, under ${CLIP_SECONDS} s`
+            note = `${job.clip} video cut at ${CLIP_SECONDS} s (it ran ${Math.round(long)} s): film less in one clip, under ${CLIP_SECONDS} s`
           }
         }
         // the GIF never scales a phone-width video up, and its palette follows the changing parts only: a 2-minute flow encodes in seconds, not minutes
@@ -638,6 +671,6 @@ export async function proofReport({ manifest, dir, header, run, ffmpeg, stepSeco
   const mrSection = join(dir, 'mr-section.md')
   atomicWrite(index, renderReport(checked, header, videos))
   atomicWrite(mrSection, renderMrSection(checked, videos, header))
-  const clips = checked.flows.flatMap((f) => f.cases.flatMap((c) => c.media.filter((x) => x.kind === 'video').map((x) => x.video)))
+  const clips = allCases(checked).flatMap((c) => c.media.filter(isClip).map((x) => x.video))
   return { index, mrSection, notes: [...new Set([...checked.notes, ...[...videos, ...clips].flatMap((v) => [v?.skipped, v?.note]).filter(Boolean)])] }
 }

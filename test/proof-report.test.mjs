@@ -315,7 +315,7 @@ test('per-AC video: each case video gets its own MP4 and GIF, shown in its case 
       kase({ criterion: 'AC2', media: [{ path: 'ev/ac2.webm', caption: 'open each group' }] }),
     ] }] }
     const r = await proofReport({ manifest: m, dir, header: { id: 'PR-1', date: '2026-01-01' }, run: nodeRunner() })
-    assert.deepEqual(r.notes, ['AC2 video cut at 60 s (it ran 65 s): film one AC per clip, under 60 s'])
+    assert.deepEqual(r.notes, ['AC2 video cut at 60 s (it ran 65 s): film less in one clip, under 60 s'])
     const short = probe(join(dir, 'video/ac1-tap-the-menu.mp4'))
     const cut = probe(join(dir, 'video/ac2-open-each-group.mp4'))
     assert.ok(short > 2.5 && short < 3.5, `AC1 keeps its 3 s (got ${short})`)
@@ -358,6 +358,78 @@ test('a run with no security record gets a proof page with no security table', a
     await report({ flows: [{ name: 'F', cases: [kase()] }] })
     assert.ok(!/Security checks|<table/.test(readFileSync(join(dir, 'index.html'), 'utf8')))
   })
+})
+
+// ---------------------------------------------------------------- one file that proves several cases
+
+/** The report of one flow of `cases` over real files, with a stub ffmpeg (`fail`: its encodes fail). */
+async function shared(cases, { fail } = {}) {
+  const dir = tmp('ardhan-proof-shared-')
+  for (const f of ['ev/a.webm', 'ev/s.png', 'ev/f.webm', 'ev/f.png']) put(dir, f)
+  const ffmpeg = fakeFfmpeg()
+  const run = fail ? async (argv, opts) => (argv.includes('-i') ? { code: 1, stdout: '', stderr: 'bad input' } : ffmpeg.run(argv, opts)) : ffmpeg.run
+  const r = await proofReport({ manifest: { flows: [{ name: 'F', cases }] }, dir, header, run, ffmpeg: 'ffmpeg' })
+  const html = readFileSync(r.index, 'utf8')
+  const card = (n) => html.split('<article').slice(1)[n].split('</article>')[0]
+  const md = readFileSync(r.mrSection, 'utf8')
+  const block = (id) => md.slice(md.indexOf(`**${id}**`)).split(/\n(?=\*\*|<\/details>\n)/)[0]
+  return { r, html, md, card, block, encodes: ffmpeg.seen.filter((a) => a.includes('-i') && /\.webm$/.test(a[a.indexOf('-i') + 1])) }
+}
+const count = (text, re) => (text.match(re) ?? []).length
+const webm = { path: 'ev/a.webm', caption: 'the menu slides' }
+
+test('a video several cases name, however its path is written, is encoded once and shown once; the others name the case that shows it', async () => {
+  const t = await shared([kase({ criterion: 'AC1', media: [webm] }), kase({ criterion: 'AC2', media: [{ path: './ev/a.webm', caption: 'it closes' }] }), kase({ criterion: 'AC3', media: [webm, webm] })])
+  assert.equal(t.encodes.length, 1)
+  assert.equal(count(t.html, /<video /g), 1)
+  assert.match(t.card(0), /<video /)
+  assert.match(t.card(1), /<p class="note">Shown in AC1: it closes<\/p>/)
+  assert.equal(count(t.card(2), /Shown in AC1/g), 1)
+  assert.equal(count(t.md, /^video\/[^\n]*\.gif$/gm), 1)
+  assert.equal(count(t.md, /^video\/[^\n]*\.mp4$/gm), 1)
+  assert.match(t.block('AC2'), /it closes\n\nShown in AC1\./)
+  assert.match(t.block('AC3'), /Shown in AC1\./)
+})
+
+test('a shared file is shown at the first case of the MR section, not at an earlier one the section leaves out', async () => {
+  const still = { path: 'ev/s.png', caption: 'the error' }
+  const t = await shared([kase({ criterion: 'AC1', media: [still] }), kase({ criterion: 'AC2', mr: true, media: [still] }), kase({ criterion: 'AC3', mr: true, media: [still] })])
+  assert.doesNotMatch(t.md, /\*\*AC1\*\*/)
+  assert.match(t.block('AC2'), /\]\(\nev\/s\.png\n\)/)
+  assert.match(t.block('AC3'), /Shown in AC2\./)
+  assert.equal(count(t.md, /^ev\/s\.png$/gm), 1)
+  assert.equal(count(t.html, /<img /g), 1, 'the report shows it at the first case')
+})
+
+test('a failed case shows a shared file itself, and a passed one before it points to it; two cases of one AC are told apart by input', async () => {
+  const still = { path: 'ev/s.png', caption: 'the error' }
+  const t = await shared([kase({ criterion: 'AC1', mr: true, media: [still] }), kase({ criterion: 'AC1', input: 'send nothing', status: 'fail', media: [still] })])
+  assert.doesNotMatch(t.card(0), /<img /)
+  assert.match(t.card(0), /Shown in AC1 \(input: send nothing\)/)
+  assert.match(t.card(1), /<img src="ev\/s\.png"/)
+  assert.equal(count(t.md, /^ev\/s\.png$/gm), 1)
+  assert.ok(t.md.indexOf('ev/s.png\n') > t.md.indexOf('send nothing'), 'under the failed case')
+})
+
+test('a shared video that cannot be encoded is reported once by each case that names it, and the report is written', async () => {
+  const t = await shared([kase({ criterion: 'AC1', media: [webm] }), kase({ criterion: 'AC2', media: [webm, webm] })], { fail: true })
+  for (const n of [0, 1]) assert.equal(count(t.card(n), /video skipped: ffmpeg failed: bad input/g), 1)
+  for (const id of ['AC1', 'AC2']) assert.equal(count(t.block(id), /video skipped/g), 1, id)
+  assert.doesNotMatch(t.html + t.md, /Shown in/)
+  assert.deepEqual(t.r.notes, ['video skipped: ffmpeg failed: bad input'])
+})
+
+test('the MR section leaves the still of a passed filmed case out; a failed case keeps all its media', async () => {
+  const both = (v, s) => [{ path: v, caption: 'clip' }, { path: s, caption: 'still' }]
+  const cases = [kase({ criterion: 'AC1', mr: true, media: both('ev/a.webm', 'ev/s.png') }), kase({ criterion: 'AC2', status: 'fail', media: both('ev/f.webm', 'ev/f.png') })]
+  const t = await shared(cases)
+  assert.doesNotMatch(t.block('AC1'), /ev\/s\.png/)
+  assert.match(t.block('AC1'), /^video\/ac1-clip\.gif$/m)
+  assert.match(t.block('AC2'), /^video\/ac2-clip\.gif$/m)
+  assert.match(t.block('AC2'), /^ev\/f\.png$/m)
+  assert.equal(count(t.html, /<img /g), 2, 'the report keeps every still')
+  const none = await shared(cases, { fail: true })
+  assert.match(none.block('AC1'), /^ev\/s\.png$/m, 'no clip to show: the still is the picture that is left')
 })
 
 test('writeSecurity replaces the table of a written page, once, and does nothing when there is no page', async () => {
