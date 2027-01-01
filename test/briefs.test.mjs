@@ -521,6 +521,15 @@ test('testerPrompt: its own port, data folder, database and evidence folder; the
   assert.deepEqual([TESTER_SCHEMA.required, Object.keys(TESTER_SCHEMA.properties)], [['summary', 'manifest'], ['summary', 'manifest']])
 })
 
+test('testerPrompt: the manifest gets each case as soon as it is finished and is replaced whole; other proven cases are named only when there are some', () => {
+  const base = { goal: 'g', base: 'abc', worktree: '/w', port: 1, dataDir: '/d', dbName: 'db', evidenceDir: '/p/tester/r1', proofDir: '/p', cases: [{ key: 'AC1#3', flow: 'F', surface: 's', input: 'i', expected: 'e' }] }
+  const p = testerPrompt(base)
+  assert.match(p, /Add each case to it as soon as that case has its final result and its evidence files are saved/)
+  assert.match(p, /write \/p\/tester\/r1\/manifest\.tmp\.json, then rename it over manifest\.json/)
+  assert.doesNotMatch(p, /already proven/)
+  assert.match(testerPrompt({ ...base, proven: true }), /Other cases of these flows are already proven[^\n]*set up yourself any state they would have left/i)
+})
+
 test('testerPrompt: app-map instruction always; earlier map fenced only when given', () => {
   const base = { goal: 'g', base: 'abc', cases: [{ key: 'AC1#1', flow: 'F', surface: 's', input: 'i', expected: 'e' }], worktree: '/w', port: 4321, dataDir: '/d', dbName: 'db', evidenceDir: '/p/tester/r1', proofDir: '/p' }
   const none = testerPrompt(base)

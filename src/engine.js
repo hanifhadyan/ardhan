@@ -14,7 +14,7 @@ import { testGroups, laneCheckouts, platformOf, porcelainDirty } from './paralle
 import { changes, head, fingerprint, depsStamp, depFolders, linkFolderDeps, linkStands, unlinkLink, unlinkDepLinks, ownFolder, depState, linkLeft, installBlocker, LOCKS, isWorkTree, addedLines, gitText, lineMap, DIFF_FLAGS, readConfined, linkedPart, plainHash, uncommittedHashes, treeStatus } from './repo.js'
 import { securityGate, securityHits, pushBlocker } from './security-checks.js'
 import { runAgent, isQuotaError } from './agents.js'
-import { READ_ONLY_ROLES, isUsageLimit } from './cli-agents.js'
+import { READ_ONLY_ROLES, isUsageLimit, routeMismatch } from './cli-agents.js'
 import { baseFailuresAt, regressionGate } from './loop.js'
 import { implementerBrief, reviewPrompt, testerPrompt, debuggerBrief, plannerBrief, retroPrompt, handedList, REVIEW_SCHEMA, TESTER_SCHEMA, RETRO_SCHEMA } from './briefs.js'
 import { factsOf, loadLessons, addLessons, SELF } from './lessons.js'
@@ -414,9 +414,10 @@ const mediaSlots = (manifest) => (Array.isArray(manifest?.flows) ? manifest.flow
  * manifest in which nothing matched (no answer). A `pass` needs evidence: an image for a window surface, any file or a non-blank
  * `actual` text otherwise; one without becomes `not-run`. A second result for an asked case never hides the first one: beside a peer
  * (`lane`) any repeat throws, for a single tester a repeat that says `fail` where the kept one does not.
+ * `done`: the cases whose result is already kept and so was not asked: an unnumbered report with the input of one fills no place either.
  * → { got: Map case key → manifest case, dropped: number of extras }.
  */
-function matchCases(manifest, asked, evidence, proof, { lane } = {}) {
+function matchCases(manifest, asked, evidence, proof, { lane, done = [] } = {}) {
   if (!Array.isArray(manifest?.flows)) throw new Error('its manifest must be {"flows": [...]}')
   // a flow or a case that is no object cannot name a case: it is an extra one
   const objects = manifest.flows.flatMap((f) => (Array.isArray(f?.cases) ? f.cases : []))
@@ -438,7 +439,7 @@ function matchCases(manifest, asked, evidence, proof, { lane } = {}) {
     let left = reported.filter((c) => idOf(c.criterion) === id)
     // first the case numbered as asked (`AC1#2`, as the brief lists it); what is numbered and still left (a repeat, an unasked number) fills no other place
     for (const w of want) { const i = left.findIndex((c) => crit(c).toUpperCase() === w.key.toUpperCase()); if (i >= 0) paired.set(w.key, left.splice(i, 1)[0]) }
-    left = left.filter((c) => !EXPLICIT.test(crit(c)))
+    left = left.filter((c) => !EXPLICIT.test(crit(c)) && !done.some((d) => idOf(d.id) === id && norm(d.input) === norm(c.input)))
     for (const w of want) { if (paired.has(w.key)) continue; const i = left.findIndex((c) => typeof c.input === 'string' && norm(c.input) === norm(w.input)); if (i >= 0) paired.set(w.key, left.splice(i, 1)[0]) }
     want.filter((w) => !paired.has(w.key)).forEach((w, i) => { if (left[i]) paired.set(w.key, left[i]) })
   }
@@ -554,10 +555,11 @@ const keepNumbers = (k, v, ctx) => (typeof v === 'number' && ctx?.source !== und
  * by a new one (the old entry goes), never written through, so a hard link shares nothing with it. Any file or folder whose name holds a
  * secret (an image too) is renamed in place to a safe name (`redacted-<n>`, with its extension only when that is an image or `.json`), and the manifest's media paths follow,
  * so the manifest still passes the check.
- * Throws when the folder is not safe or a write or a rename fails.
+ * `dropBroken` (a cut tester): a `.json` file that does not parse is removed, it was cut in the middle of a write and may hold a
+ * secret. Throws when the folder is not safe or a write, a rename or that removal fails.
  * shortcut: the content of JSON files only; a secret inside an image or another file type stays, as checkManifest allows only images and `.json`.
  */
-function redactEvidence(evidence, proof, log) {
+function redactEvidence(evidence, proof, log, { dropBroken } = {}) {
   const realProof = realpathSync(proof)
   const dir = join(realProof, 'tester', basename(evidence))
   if (realpathSync(evidence) !== dir) throw Object.assign(new Error('the evidence folder is not the one made for this try'), { code: 'EUNSAFE' })
@@ -601,7 +603,10 @@ function redactEvidence(evidence, proof, log) {
   }
   for (const f of files) {
     let value
-    try { value = f === manifestFile ? manifest : JSON.parse(readFileSync(f, 'utf8'), keepNumbers) } catch { continue }
+    try { value = f === manifestFile ? manifest : JSON.parse(readFileSync(f, 'utf8'), keepNumbers) } catch {
+      if (dropBroken) rmSync(f)
+      continue
+    }
     if (value === undefined) continue
     let renamed = 0
     if (f === manifestFile) {
@@ -1067,7 +1072,9 @@ export class Engine {
       }
       // The awaits above are where a peer's throw can abort the jobs signal: `call` starts nothing after it.
       res = await launch(route, effort)
-      if (!res.ok && isQuotaError(res.error) && route.provider !== 'claude' && roles.cross_check_fallback && !roles.cross_check_fallback.error) {
+      // Not the tester: a second model would work in the evidence folder of the first, and its cases would pass the second's route
+      // check. Its quota hit keeps what it finished and pauses the run.
+      if (!res.ok && isQuotaError(res.error) && role !== 'tester' && route.provider !== 'claude' && roles.cross_check_fallback && !roles.cross_check_fallback.error) {
         this.log({ id: runId }, `${route.provider} quota hit for ${role}; retrying on ${roles.cross_check_fallback.model}`)
         // the first attempt is billed to its own provider and model now: the agent's `tokens` stay the retry's (shortcut: the first attempt is in `ardhan usage` only)
         this.d.store.update(runId, (r) => { bill(r, r.agents.find((x) => x.id === id), res, route) })
@@ -1083,7 +1090,7 @@ export class Engine {
         const peers = win.roles.filter((r, i) => i !== win.roles.indexOf(label))
         const restored = fp === base.fp // only a restore marked it: the tree is already the baseline, so the agent's own part is unknown
         if (status !== 'cancelled') status = 'failed'
-        res = { ...res, ok: false, stopReason: 'error', error: restored ? `the worktree was changed by another agent while the ${role} ran and was already stashed by a restore${backendError ? `; the agent also failed: ${backendError}` : ''}` : `the ${role} changed the worktree although it ${limits.readOnly ? 'may only read' : 'must not edit it'}; its edits ${win.n > 1 ? 'will be stashed when the last agent leaves the worktree' : 'were stashed or reset, not kept'}${peers.length ? `; the ${peers.join(' and ')} ran beside it, so the change is blamed on each of them` : ''}${backendError ? `; the agent also failed: ${backendError}` : ''}` }
+        res = { ...res, ok: false, stopReason: 'error', editedTree: true, error: restored ? `the worktree was changed by another agent while the ${role} ran and was already stashed by a restore${backendError ? `; the agent also failed: ${backendError}` : ''}` : `the ${role} changed the worktree although it ${limits.readOnly ? 'may only read' : 'must not edit it'}; its edits ${win.n > 1 ? 'will be stashed when the last agent leaves the worktree' : 'were stashed or reset, not kept'}${peers.length ? `; the ${peers.join(' and ')} ran beside it, so the change is blamed on each of them` : ''}${backendError ? `; the agent also failed: ${backendError}` : ''}` }
       }
     } catch (e) { failure = e } // the backend's error is kept: the worktree is put back first
     if (guard) win.running.delete(me)
@@ -1117,7 +1124,9 @@ export class Engine {
     settle(res, status)
     if (res.windows) this.d.onQuota?.(route.provider, res.windows)
     this.d.store.emit({ type: 'agent', runId, id, role, provider: route.provider, model: route.model, effort: this.d.store.get(runId)?.agents.find((x) => x.id === id)?.effort, status })
-    return { ...res, provider: route.provider }
+    // A backend checks the route of a finished answer only; a caller that keeps what a cut turn wrote needs it for that one too.
+    const otherRoute = Boolean(res.mismatch || res.routeUnknown || routeMismatch(route, res))
+    return { ...res, provider: route.provider, otherRoute }
   }
 
   // ---------------------------------------------------------------- steps (the live checklist)
@@ -2660,8 +2669,8 @@ export class Engine {
             entries.set(c.key, had ?? notRunCase(c, 'its earlier evidence is gone, needs the main chat'))
             this.log({ id: runId }, e.status === 'pass' ? `test ${c.key}: passed at ${String(e.head).slice(0, 10)}, unchanged` : `test ${c.key}: not run, left to the main chat`)
           }
-          // What one of two parallel testers answered before the other paused or stopped the run is kept for this same revision, spec and
-          // decisions: only the other side runs again.
+          // What a tester had finished before it was cut off, and what one of two parallel testers answered before the other paused or
+          // stopped the run, is kept for this same revision, spec and decisions: only the rest runs again.
           const stamp = sha256(JSON.stringify([sha, unit.spec, brief.decisions]))
           const saved = last.testerPartial?.stamp === stamp ? last.testerPartial : null
           for (const c of toRun) {
@@ -2672,6 +2681,7 @@ export class Engine {
           }
           fresh = new Map(saved?.media)
           const todo = toRun.filter((c) => !entries.has(c.key))
+          const answered = toRun.filter((c) => entries.has(c.key))
           if (todo.length) {
             const note = (m) => this.log({ id: runId }, m)
             const ports = new Set() // handed out in this round: two testers never get one port
@@ -2680,10 +2690,14 @@ export class Engine {
               return got() && { fails, open: fails.length }
             }
             // One try = its own port, data folder, database and evidence folder, so a retry (or a resume that repeats this round) never meets
-            // a leaked listener, stale data or the evidence a kept case still points to. A failed try's evidence folder is removed: it is new,
-            // nothing refers to it. A good one stays. `group`: { cases, tree, lane? } (parallel-test.js).
+            // a leaked listener, stale data or the evidence a kept case still points to. A try's evidence folder stays when one of its cases
+            // is kept; else it is removed: it is new, nothing refers to it. `group`: { cases, tree, lane? } (parallel-test.js), on a second
+            // try also `prior`, what the first one finished.
             const attempt = async (group) => {
               let port, dataDir, evidence, at = 'a free port'
+              const prior = cases.filter((c) => group.prior?.has(c.key))
+              const done = [...answered, ...prior]
+              const held = cases.filter((c) => entries.has(c.key) || group.prior?.has(c.key)) // of an earlier round too
               try {
                 do port = await freePort(); while (ports.has(port))
                 ports.add(port)
@@ -2705,31 +2719,49 @@ export class Engine {
               try {
                 const manifestFile = join(evidence, 'manifest.json')
                 const dbName = testDbName(runId, round, basename(evidence))
-                const text = testerPrompt({ goal: unit.goal, images: brief.images, base, files: brief.files, criteria: parseCriteria(brief.spec, { full: true }).filter((c) => group.cases.some((k) => k.id === c.id || k.also?.includes(c.id))), cases: group.cases, worktree: group.tree, port, dataDir, dbName, evidenceDir: evidence, proofDir: proof, style, skills: this.skillsFor(run, 'tester', { tree: group.tree }), decisions: brief.decisions, appMap: loadAppMap(run.repo) })
-                const checked = (res) => {
+                const text = testerPrompt({ goal: unit.goal, images: brief.images, base, files: brief.files, criteria: parseCriteria(brief.spec, { full: true }).filter((c) => group.cases.some((k) => k.id === c.id || k.also?.includes(c.id))), cases: group.cases, proven: done.some((d) => group.cases.some((c) => c.flow === d.flow)), worktree: group.tree, port, dataDir, dbName, evidenceDir: evidence, proofDir: proof, style, skills: this.skillsFor(run, 'tester', { tree: group.tree }), decisions: brief.decisions, appMap: loadAppMap(run.repo) })
+                const checked = (res, cut) => {
                   // a secret in its own evidence is replaced before the check, so the manifest is not thrown away for it
-                  try { redactEvidence(evidence, proof, (m) => this.log({ id: runId }, m)) } catch (e) { return { res, error: `its evidence cannot be redacted (${e?.code ?? 'error'})` } }
+                  try { redactEvidence(evidence, proof, (m) => this.log({ id: runId }, m), { dropBroken: cut }) } catch (e) { return { res, error: `its evidence cannot be redacted (${e?.code ?? 'error'})` } }
                   let manifest
                   try { manifest = JSON.parse(readFileSync(manifestFile, 'utf8')) } catch (e) { return { res, error: `its manifest cannot be read (${e?.code ?? 'not valid JSON'})` } } // the parser's message would quote the file
                   // the extra cases go first: only the matched ones are checked, so one bad extra case does not refuse the manifest
                   let matchedCases
-                  try { matchedCases = matchCases(manifest, group.cases, evidence, proof, { lane: group.lane }) } catch (e) { return { res, error: String(e?.message ?? e).slice(0, 200) } }
+                  try { matchedCases = matchCases(manifest, group.cases, evidence, proof, { lane: group.lane, done: held }) } catch (e) { return { res, error: String(e?.message ?? e).slice(0, 200) } }
                   const { got, dropped } = matchedCases
                   if (dropped) this.log({ id: runId }, `the tester reported ${dropped} extra case${dropped === 1 ? '' : 's'} the spec did not ask for; dropped`)
+                  if (cut) {
+                    // only what it really reported, never a not-run that matchCases filled in; no recording, it can be incomplete
+                    const finished = new Map([...got].filter(([, c]) => c.status === 'pass' || c.status === 'fail'))
+                    if (finished.size) kept = true
+                    return { res, got: finished, evidence, media: [] }
+                  }
                   kept = true
                   // beside a peer, only its own flows: it never replaces the other side's recording
                   return { res, got, evidence, media: flowMedia(manifest, [...new Set((group.lane ? group.cases : cases).map((c) => c.flow))], evidence, proof, note) }
+                }
+                // A try with no usable answer (a stall, its time limit, a crash, a usage limit, a stop): the cases its manifest already holds
+                // are kept, unless it edited the tree or ran on another model or provider.
+                const cutOff = (res) => {
+                  const error = res.error ?? 'no structured result'
+                  if (res.otherRoute) this.log({ id: runId }, 'nothing of the cut try is kept: its model or provider is not the one asked, or cannot be read')
+                  if (res.editedTree || res.otherRoute) return { res, error }
+                  const had = checked(res, true)
+                  if (had.error) this.log({ id: runId }, `nothing of the cut try is kept: ${had.error}`)
+                  return { ...had, error }
                 }
                 // The step covers the manifest check too: output that is no good must show as a failed "Real test", not a done one.
                 let out
                 const ask = async () => {
                   const res = await this.agent(runId, 'tester', 'tester', { parent, cwd: group.tree, lane: group.lane, prompt: text, schema: TESTER_SCHEMA, signal: jobSignal, addDirs: [evidence, dataDir], dataDir }, task) // never the proof: the peer's evidence and the merged manifest are the engine's to write
                   if (await listening(port)) this.log({ id: runId }, `tester left 127.0.0.1:${port} listening`)
-                  out = res.ok && res.structured ? checked(res) : { res, error: res.error ?? 'no structured result' }
+                  out = res.ok && res.structured ? checked(res) : cutOff(res)
+                  // the step's answer: a cut tester that had finished every case it was asked is done
+                  if (group.cases.every((c) => out.got?.has(c.key))) return { ...res, ok: true }
                   return out.error && res.ok ? { ...res, ok: false, error: out.error } : res
                 }
                 if (group.lane) await ask() // the two sides share one "Real test" step
-                else await this.step(runId, 'tester', 'Real test', ask, round, undefined, marks(group.cases, () => out?.got))
+                else await this.step(runId, 'tester', 'Real test', ask, round, undefined, marks([...prior, ...group.cases], () => out?.got && new Map([...(group.prior ?? []), ...out.got])))
                 return out
               } finally {
                 removeLeft(dataDir, note)
@@ -2756,35 +2788,44 @@ export class Engine {
               checkouts.push(made)
               return made
             }
+            // a side's answer, and what any cut try had finished, outlives a pause or a stop of this same revision
+            const save = (group, out) => {
+              const finished = group.cases.filter((c) => (group.lane || out.error) && out.got?.has(c.key))
+              if (!finished.length) return
+              this.updateUnit(runId, key, (x) => {
+                if (x.testerPartial?.stamp !== stamp) x.testerPartial = { stamp, cases: {}, media: [] }
+                for (const c of finished) x.testerPartial.cases[c.key] = out.got.get(c.key)
+                x.testerPartial.media.push(...out.media)
+              })
+              if (out.error) for (const c of finished) note(`test ${c.key}: finished before the tester was cut off, kept`)
+            }
             const runGroup = async (group) => {
-              const once = async () => {
-                try { return await attempt(group) } catch (e) {
+              const once = async (group) => {
+                let out
+                try { out = await attempt(group) } catch (e) {
                   if (!group.lane) throw e
                   // beside a peer, one side's crash never throws away the other's answer. Its checkout goes with this round, so one that
                   // cannot be put back asks nothing of the user; it is only never asked again on that tree.
                   return { error: String(e?.message ?? e).split('\n')[0].slice(0, 200), res: {}, final: Boolean(e.putBack) }
                 }
+                save(group, out)
+                return out
               }
-              let out = await once()
-              if (out.error && !out.final && !quota(out.res) && !out.res.mismatch && !jobSignal.aborted) {
-                this.log({ id: runId }, `${who(group)} did not answer (${out.error}); asking it once more`)
-                // a failed try can leave ignored build outputs behind: a side is asked again in a new checkout, or not at all
-                if (group.lane) {
-                  try { group = { ...group, tree: (await copy([group.lane])).trees[0] } } catch (e) {
-                    note(`${who(group)} is not asked again, no fresh checkout (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`)
-                    return out
-                  }
+              const out = await once(group)
+              const first = out.got ?? new Map()
+              const rest = group.cases.filter((c) => !first.has(c.key))
+              if (!out.error || !rest.length || out.final || quota(out.res) || out.res.mismatch || jobSignal.aborted) return out
+              this.log({ id: runId }, `${who(group)} did not answer (${out.error}); asking it once more`)
+              let again = { ...group, cases: rest, prior: first }
+              // a failed try can leave ignored build outputs behind: a side is asked again in a new checkout, or not at all
+              if (group.lane) {
+                try { again = { ...again, tree: (await copy([group.lane])).trees[0] } } catch (e) {
+                  note(`${who(group)} is not asked again, no fresh checkout (${String(e?.message ?? e).split('\n')[0].slice(0, 200)})`)
+                  return out
                 }
-                out = await once()
               }
-              if (group.lane && !out.error) {
-                this.updateUnit(runId, key, (x) => {
-                  if (x.testerPartial?.stamp !== stamp) x.testerPartial = { stamp, cases: {}, media: [] }
-                  for (const c of group.cases) x.testerPartial.cases[c.key] = out.got.get(c.key)
-                  x.testerPartial.media.push(...out.media)
-                })
-              }
-              return out
+              const next = await once(again)
+              return { ...next, got: new Map([...first, ...(next.got ?? [])]) }
             }
             const split = testGroups(cases, todo)
             let copies = null
@@ -2818,10 +2859,10 @@ export class Engine {
             const limited = outs.find((o) => o.error && quota(o.res))
             if (limited) return { paused: limited.res }
             for (const [i, out] of outs.entries()) {
-              if (out.error) this.log({ id: runId }, `${who(groups[i])} did not answer (${out.error}); its cases stay not-run for the main chat`)
+              if (out.error && groups[i].cases.some((c) => !out.got?.has(c.key))) this.log({ id: runId }, `${who(groups[i])} did not answer (${out.error}); its cases stay not-run for the main chat`)
               // a side kept from before a stop keeps its own recording: a tester replaces it only for a flow it was asked
-              else for (const [flow, media] of out.media) if (!fresh.has(flow) || groups[i].cases.some((c) => c.flow === flow)) fresh.set(flow, media)
-              for (const c of groups[i].cases) entries.set(c.key, out.error ? notRunCase(c, `the tester did not answer (${out.error})`) : out.got.get(c.key))
+              for (const [flow, media] of out.media ?? []) if (!fresh.has(flow) || groups[i].cases.some((c) => c.flow === flow)) fresh.set(flow, media)
+              for (const c of groups[i].cases) entries.set(c.key, out.got?.get(c.key) ?? notRunCase(c, `the tester did not answer (${out.error})`))
             }
             signal.throwIfAborted()
           }

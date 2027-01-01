@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AGENT_ENV, cpuSince, descendantCpu, endTree, scrubEnv, NO_GIT_SELECTORS } from './proc.js'
+import { hermesHome } from './install.js'
 
 const CLK_TCK = 100 // CPU ticks per second: /proc/<pid>/stat on Linux, and descendantCpu's 100 ns → 1/100 s scaling on Windows
 // An agent has no terminal to answer a pager, an editor or a credential prompt: each would hang it until the idle timer.
@@ -201,11 +202,37 @@ export function sameModel(requested, effective) {
   return e === r || e.startsWith(`${r}-`) || r.startsWith(`${e}-`)
 }
 
+/** What of `res` is not the route's own: 'provider' (Hermes' name for it counts as it), 'model', or null. */
+export function routeMismatch(route, res) {
+  if (res.provider && route.provider && res.provider !== route.provider && res.provider !== HERMES_PROVIDER[route.provider]) return 'provider'
+  return sameModel(route.model, res.model) ? null : 'model'
+}
+
+/**
+ * Did the agent's own model calls of a Hermes turn all run on `route`? For a turn killed before it wrote its usage file: its init
+ * event only repeats the requested model. The session id is the `Session: <id>` line on stderr, and Hermes records each call as it
+ * happens in `state.db`. A row with a task (`cache_warm`) is a helper's, not the agent's. No id, database, row or `node:sqlite`: false.
+ * shortcut: a fallback in the very last call before the cut may not be recorded yet.
+ */
+async function recordedRoute(route, stderr, env) {
+  const session = /^Session: (\S+)/m.exec(stderr)?.[1]
+  if (!session) return false
+  try {
+    const { DatabaseSync } = await import('node:sqlite') // loaded here only: an older Node has none
+    const db = new DatabaseSync(join(hermesHome(undefined, env), 'state.db'), { readOnly: true, timeout: 5000 })
+    try {
+      const calls = db.prepare("SELECT model, billing_provider FROM session_model_usage WHERE session_id = ? AND task = ''").all(session)
+      return calls.length > 0 && calls.every((c) => !routeMismatch(route, { model: c.model, provider: c.billing_provider }))
+    } finally { db.close() }
+  } catch { return false } // unreadable is unknown: nothing of the turn is kept
+}
+
 /**
  * Read one finished turn. `out` is stdout, `files` the side files the command wrote.
  * `usage.input` is the whole prompt sent, cache reads and cache writes included, for every program (Claude reports
  * them apart, so they are added back here); new tokens are `input - cacheRead + output`. `usage.calls` is the number
- * of model calls when the program says so, else absent (never 0).
+ * of model calls when the program says so, else absent (never 0). `routeUnknown`: a Hermes turn that did not settle (no
+ * usage file) reports only the requested model and provider, so a fallback would not show (the backend: `recordedRoute`).
  * @returns {{ok, text, structured?, error?, sessionId?, usage, model?, provider?, quota?: {resetAt?}, windows?, gatewayLost?: true}}
  */
 export function parseResult(program, { code, stdout, stderr, files = {}, schema, route, allModels }) {
@@ -219,6 +246,7 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
   let structured
   let windows
   let gatewayLost
+  let routeUnknown
   if (program === 'claude') {
     const res = [...events].reverse().find((e) => e.type === 'result' || ('is_error' in e && 'session_id' in e))
     const u = res?.usage ?? {}
@@ -233,10 +261,11 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
     }
     if (res?.num_turns != null) usage.calls = res.num_turns
     const byModel = Object.entries(res?.modelUsage ?? {}).map(([m, v]) => [m, v?.outputTokens ?? 0]).sort((a, b) => b[1] - a[1])
+    // the parent's own model: not a subagent's, and not `<synthetic>`, which Claude's own limit message is from
+    const parent = () => [...events].reverse().find((e) => e.type === 'assistant' && !e.parent_tool_use_id && e.message?.model && e.message.model !== '<synthetic>')?.message.model
+      ?? events.find((e) => e.type === 'system' && e.subtype === 'init')?.model
     // an audit's reviewers may run on another model and write more than the parent: the parent is read from its own events
-    const parent = allModels ? [...events].reverse().find((e) => e.type === 'assistant' && !e.parent_tool_use_id && e.message?.model && e.message.model !== '<synthetic>')?.message.model
-      ?? events.find((e) => e.type === 'system' && e.subtype === 'init')?.model : undefined
-    model = parent ?? byModel[0]?.[0] ?? [...events].reverse().find((e) => e.type === 'assistant')?.message?.model
+    model = allModels ? parent() ?? byModel[0]?.[0] : byModel[0]?.[0] ?? parent()
     text = String(res?.result ?? '')
     sessionId = res?.session_id
     structured = res?.structured_output
@@ -276,6 +305,7 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
       model = file.model ?? model
       provider = file.provider ?? provider
     }
+    if (!file?.model || !file?.provider) routeUnknown = true
     if (!res) error = `hermes printed no result (${code}): ${String(stderr || stdout).trim().slice(-300)}`
     else if (res.error || res.exit_code !== 0 || file?.failed) {
       const why = res.error || file?.failure // an empty `error` must not hide the usage file's reason
@@ -286,7 +316,7 @@ export function parseResult(program, { code, stdout, stderr, files = {}, schema,
   }
   if (schema && !structured) structured = extractJson(text, schema.required ?? [])
   const quota = error && isUsageLimit(`${error}\n${stderr}`) ? { resetAt: resetAt(`${error}\n${stderr}`, events, windows) } : undefined
-  return { ok: !error, text: text.trim(), structured, error, sessionId, usage, model, provider, quota, windows, gatewayLost: gatewayLost && !quota ? true : undefined }
+  return { ok: !error, text: text.trim(), structured, error, sessionId, usage, model, provider, quota, windows, gatewayLost: gatewayLost && !quota ? true : undefined, routeUnknown }
 }
 
 // A run agent's skills are chosen by role and scope and inlined in its brief (run-skills.js). The user's skill-autoroute
@@ -412,20 +442,18 @@ export function cliAgentBackend(cfg = {}) {
       const { argv, stdin, files } = buildCommand({ program, route, effort, prompt, cwd, schema, readOnly: ro, exe: cfg.exe?.[program], scratch, gitDir, addDirs, audit })
       const childId = `${program}-${process.pid}-${Date.now().toString(36)}`
       onStart?.(childId, effort || null)
-      const r = await streamRun(argv, { cwd, stdin, signal, onLine, inherit: role !== 'tester',
-        timeoutMs: timeoutMs ?? cfg.timeoutMs, idleMs: idleMs ?? cfg.idleMs, env: { ...(role === 'tester' ? testerEnv(process.env, dataDir ?? scratch) : {}), ARDHAN_ROLE: role, ...NO_SKILL_HINTS, ...(cfg.env ?? {}), ...env, ...(audit ? AUDIT_GIT_ENV : noPushEnv({ ...process.env, ...(cfg.env ?? {}) })), ...noForgeEnv(audit ? join(scratch, 'no-forge') : undefined) } })
+      const childEnv = { ...(role === 'tester' ? testerEnv(process.env, dataDir ?? scratch) : {}), ARDHAN_ROLE: role, ...NO_SKILL_HINTS, ...(cfg.env ?? {}), ...env, ...(audit ? AUDIT_GIT_ENV : noPushEnv({ ...process.env, ...(cfg.env ?? {}) })), ...noForgeEnv(audit ? join(scratch, 'no-forge') : undefined) }
+      const r = await streamRun(argv, { cwd, stdin, signal, onLine, inherit: role !== 'tester', timeoutMs: timeoutMs ?? cfg.timeoutMs, idleMs: idleMs ?? cfg.idleMs, env: childEnv })
       const res = parseResult(program, { ...r, files, schema, route, allModels: audit })
       if (r.stalled) res.error = `${role} stalled: no output for ${Math.round((idleMs ?? cfg.idleMs ?? 600_000) / 60_000)} min, stopped`
       else if (r.timedOut) res.error = `${role} ran past its time limit, stopped`
       else if (r.aborted) res.error = `${role} stopped`
       const ok = !res.error && res.ok
       // A provider that silently switched (a fallback, another subscription) is never counted as the role's work.
-      if (ok && res.provider && route.provider && res.provider !== route.provider && res.provider !== HERMES_PROVIDER[route.provider]) {
-        return { ...res, ok: false, stopReason: 'error', childId, mismatch: true, error: `${role} ran on provider ${res.provider}, not ${route.provider}` }
-      }
-      if (ok && !sameModel(route.model, res.model)) {
-        return { ...res, ok: false, stopReason: 'error', childId, mismatch: true, error: `${role} ran on model ${res.model}, not ${route.model}` }
-      }
+      const off = ok && routeMismatch(route, res)
+      if (off) return { ...res, ok: false, stopReason: 'error', childId, mismatch: true, error: `${role} ran on ${off} ${res[off]}, not ${route[off]}` }
+      // only a tester's cut turn is kept from, so only that one pays for the read
+      if (role === 'tester' && res.routeUnknown && !(ok && res.structured) && await recordedRoute(route, r.stderr, childEnv)) res.routeUnknown = false
       return { ...res, ok, stopReason: ok ? 'completed' : r.stalled ? 'stalled' : r.timedOut ? 'timeout' : r.aborted ? 'cancelled' : 'error', childId, program }
     } finally {
       rmSync(scratch, { recursive: true, force: true })
