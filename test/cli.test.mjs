@@ -2190,14 +2190,18 @@ async function orcaBoard(t) {
   child.stdout.on('data', (d) => { out += d })
   assert.ok(await waitFor(() => /localhost:\d+\//.test(out)), out)
   const url = `http://127.0.0.1:${/localhost:(\d+)\//.exec(out)[1]}`
+  const offered = async (id) => (await (await fetch(`${url}/api/board`)).json()).runs.find((r) => r.id === id).wait?.decision
+  const send = async (body) => {
+    const res = await fetch(`${url}/api/decide`, { method: 'POST', headers: { origin: url, 'content-type': 'application/json', 'x-ardhan-secret': secret }, body: JSON.stringify(body) })
+    return [res.status, await res.json()]
+  }
   const click = async (id, text) => {
-    const d = (await (await fetch(`${url}/api/board`)).json()).runs.find((r) => r.id === id).wait.decision
-    const res = await fetch(`${url}/api/decide`, { method: 'POST', headers: { origin: url, 'content-type': 'application/json', 'x-ardhan-secret': secret }, body: JSON.stringify({ ...d, ...(text && { text }) }) })
-    const body = await res.json()
-    assert.equal(res.status, 200, body.error)
+    const d = await offered(id)
+    const [status, body] = await send({ ...d, ...(text && { text }) })
+    assert.equal(status, 200, body.error)
     return [d.action, body.text]
   }
-  return { child, click, secret }
+  return { child, offered, send, click, secret }
 }
 const CLICKED = 'Clicked in the Ardhan page in Orca'
 
@@ -2206,7 +2210,17 @@ test('a click approves through ardhan approve and start; a clicked answer keeps 
   await cli(['plan', '--repo', s.repo, '--spec-file', s.file, 'set a to 3'])
   const id = new Store().list(1)[0].id
   const ui = await orcaBoard(t)
+  // approve works and the start fails (something else holds the run): the error is said and the same click stays on offer
+  const lock = join(process.env.ARDHAN_HOME, 'locks', `${id}.lock`)
+  mkdirSync(join(lock, '..'), { recursive: true })
+  writeFileSync(lock, String(process.pid))
+  const d = await ui.offered(id)
+  const [status, body] = await ui.send(d)
+  assert.deepEqual([status, Boolean(body.error), s.get(id).approval.quote, s.get(id).executor], [409, true, CLICKED, undefined], body.error)
+  assert.deepEqual(await ui.offered(id), d)
+  rmSync(lock)
   assert.equal((await ui.click(id))[0], 'approve')
+  assert.equal((await ui.send(d))[0], 409, 'a second click on what was already started is refused')
   assert.ok(await waitFor(() => s.get(id).stage === 'ready', 60_000), s.get(id).stage)
   const run = s.get(id)
   assert.deepEqual([run.approval.quote, run.approval.note, run.approval.sha256, Boolean(run.executor.pid)], [CLICKED, undefined, run.spec.sha256, true])
