@@ -319,6 +319,11 @@ function draftOf(r, readers) {
   return typeof d?.markdown === 'string' && d.markdown && d.sha256 === r.review?.sha256 ? d : null
 }
 
+/** The thread ids a partial post chose with `--only`, when that left others out: `review-post` then refuses the whole draft. */
+function postedSubset(r, d) {
+  return Object.keys(r.posted ?? {}).length && r.postSelection?.length < d.rendered?.threads?.length ? r.postSelection : null
+}
+
 /** A decision read before the run changed is refused with this: on the page's request, and again by the command that claims the run. */
 export const CHANGED = 'This changed since you read it, so nothing was done. Read it again.'
 
@@ -333,7 +338,7 @@ export function decisionOf(r, gone = false, readers = {}) {
   const decision = (action, sha) => ({ action, run: r.id, sha })
   if (r.kind === 'review') {
     const d = r.stage === 'ready' && (r.reviewPreparedAt || r.reviewShownAt) ? draftOf(r, readers) : null
-    return d && decision('post', d.sha256)
+    return d && !postedSubset(r, d) ? decision('post', d.sha256) : null
   }
   if (r.kind) return null
   // a branch that diverged needs more than a click
@@ -372,9 +377,11 @@ function waitOf(r, { name, mr, you, panel }) {
   if (r.kind === 'resolve') return { ...base, kind: 'yes', ask: 'Push the merge?', does: 'Shows the merge; a yes after it pushes it to the MR branch.', message: `Ardhan, show me the merge of ${at}.` }
   if (r.kind === 'review') {
     const of = mr?.ref ?? 'the MR'
-    return { ...base, kind: 'yes', ask: `Post the review of ${of}?`, does: 'Posts one resolvable thread per finding on the MR. The verdict and summary stay in the local draft.',
-      // a yes needs a draft the board could read, that is the one the run recorded, and that the engine prepared
-      message: panel.draft?.prepared ? yesOr(r, `Ardhan, yes post the review of ${of} (${r.id}).`, `Ardhan, show me the review draft of ${of} (${r.id}).`) : `Ardhan, show me the review draft of ${of} (${r.id}).` }
+    const showMe = `Ardhan, show me the review draft of ${of} (${r.id}).`
+    const only = panel.draft?.only?.join(',') // a partial post of some findings: the chat posts the rest of that choice
+    // a yes needs a draft the board could read, that is the one the run recorded, and that the engine prepared
+    return { ...base, kind: 'yes', ask: `Post the review of ${of}?`, message: panel.draft?.prepared ? yesOr(r, `Ardhan, yes post the review of ${of} (${r.id})${only ? `, only ${only}` : ''}.`, showMe) : showMe,
+      does: only ? `Part of this review is on the MR already, posted with --only ${only}. A yes in the chat posts the rest of those findings; there is no button for it.` : 'Posts one resolvable thread per finding on the MR. The verdict and summary stay in the local draft.' }
   }
   const p = r.shipPreview
   const v = panel.preview
@@ -470,7 +477,8 @@ function panelOf(r, readers) {
   const withImages = Object.keys(images).length ? { images } : {}
   if (r.kind === 'review') {
     const d = draftOf(r, readers)
-    return d ? { draft: { markdown: d.markdown, verdict: r.review?.verdict, counts: r.review?.counts, prepared: Boolean(r.reviewPreparedAt) }, ...withImages } : {}
+    const only = d && postedSubset(r, d)
+    return d ? { draft: { markdown: d.markdown, verdict: r.review?.verdict, counts: r.review?.counts, prepared: Boolean(r.reviewPreparedAt), ...(only && { only }) }, ...withImages } : {}
   }
   const p = r.shipPreview
   if (r.kind || !p) return {}

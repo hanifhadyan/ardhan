@@ -887,7 +887,8 @@ the message to copy, and that the buttons are in Orca.
 - "Send answers" returns once the answer is accepted. The planning goes on by itself, also after the page and its board are gone;
   when it fails, the same questions wait again.
 - There is no button for a diverged branch, a run that waits on the main chat's test, a ship with no reviewer or a resolved merge.
-  Posting only some findings, naming a reviewer and merging stay in the chat. Your chat message and the Telegram buttons still work.
+  Posting only some findings, naming a reviewer and merging stay in the chat. So does the rest of a post of only some findings that
+  stopped half way: no button, and the message to copy names the same findings. Your chat message and the Telegram buttons still work.
 
 Agents on this machine can send any request to the board, `Origin` included. So `POST /api/decide` also needs the secret of the
 plugin's worker: 32 random bytes made when the worker starts, written to each board it starts as the first line of stdin, sent with
