@@ -911,7 +911,8 @@ test('runs: a card keeps its own height, so the list scrolls instead of squeezin
 
 const PANES = [[298, 370, -1], [298, 298, -1], [254, 392, -1], [254, 320, -1], [196, 422, -1], [196, 350, -1], [152, 444, -1], [152, 372, -1], [864, 306, 1], [864, 236, 1], [902, 324, 1], [902, 254, 1]]
 /** Every drop and star lies in the box of a window pane. */
-const inPanes = (marks) => marks.every(([x, y]) => PANES.some(([px, py, d]) => x >= (d < 0 ? px - 25 : px + 3) && x <= (d < 0 ? px - 3 : px + 25) && y >= py - 48 && y < py))
+// [196, 350] is behind the hanging plant: Live keeps off it
+const inPanes = (marks) => marks.every(([x, y]) => PANES.some(([px, py, d]) => !(px === 196 && py === 350) && x >= (d < 0 ? px - 25 : px + 3) && x <= (d < 0 ? px - 3 : px + 25) && y >= py - 48 && y < py))
 
 /**
  * The office with its art at a fixed local time in a time zone. `look(at)` moves the clock (when `at` is given), redraws as the
@@ -941,7 +942,7 @@ async function openSky(at, { timeZone = 'Asia/Jakarta', saved, storage } = {}) {
     const marks = (pick) => log.filter(pick).map((x) => [x[1], x[2], x[5]]) // where, and how bright
     return {
       picture: images[0], rail: images.find((x) => x.includes('rail')), tint: log.find((x) => x[0] !== 'image')[0], words: pg.$('light-live').textContent,
-      drops: marks((x) => x[0] === '#d7eeff80'), stars: marks((x) => x[0] === '#fff2da' && x[3] === 2 && x[4] === 2),
+      drops: marks((x) => x[0] === '#d7eeff80' || x[0] === '#3d5f8ab0'), dark: log.some((x) => x[0] === '#3d5f8ab0'), stars: marks((x) => x[0] === '#fff2da' && x[3] === 3 && x[4] === 3),
     }
   }
   return { pg, light, look, kept, frames: (n) => { for (let i = 0; i < n; i++) art.frame((frame += 50)) } }
@@ -997,6 +998,7 @@ test('atmosphere: a wet month in the six zones has showers, on the panes only; a
   const evening = sky.look(january(8, 20))
   assert.deepEqual([evening.words, evening.picture, evening.drops.length > 0, evening.stars], ['Live · rainy evening', 'office/rain.png', true, []])
   assert.ok(inPanes(noon.drops) && inPanes(evening.drops))
+  assert.deepEqual([noon.dark, evening.dark], [true, false]) // light drops do not show on the bright day glass
   assert.equal(sky.look(january(8, 20)).words, (await openSky(january(8, 20))).look().words) // a reload shows the same
   const dry = sky.look(july(22))
   assert.deepEqual([dry.words, dry.drops, dry.stars.length > 0, inPanes(dry.stars)], ['Live · night', [], true, true])
@@ -1040,5 +1042,6 @@ test('atmosphere: the five fixed looks keep their picture, tint and rain, whatev
     sky.light.value = look
     const seen = sky.look()
     assert.deepEqual([seen.picture, seen.tint, seen.drops.length > 0, seen.stars], [`office/${picture}.png`, tint, rain, []], look)
+    if (rain) assert.deepEqual([seen.drops.length, seen.dark], [PANES.length * 12, false]) // every pane, as before
   }
 })
