@@ -896,7 +896,8 @@ that one request, and kept in no argument, environment variable, file, log or pa
 without `--until-stdin-ends`, gets 403 and nothing runs. Whoever starts a board with that flag chooses its secret, so no agent may:
 the host hook refuses the command, and the CLI takes no secret from a run's own agent (`ARDHAN_ROLE`). The limit: a program that can
 control Orca's window or write to `~/.ardhan`, or that starts such a board past both checks (no hook, no `ARDHAN_ROLE`), can get
-around this. `~/.ardhan/passkey.json` from an older version is no longer used; you can delete it.
+around this. The hook reads the command text, so a script file that loads the worker is not seen; it stops mistakes and prompt
+injection, not a determined program. `~/.ardhan/passkey.json` from an older version is no longer used; you can delete it.
 
 **Pause and cancel on the page.** Open a run: "Pause" ends its agent and keeps the run open (`ardhan stop RUN --pause`), "Cancel run"
 ends the run (`ardhan stop RUN`). Both ask once and work in any browser, because they only end work and keep the worktree.

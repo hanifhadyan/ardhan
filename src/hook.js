@@ -30,6 +30,8 @@ const ARDHAN_WORD = /(?<![\w.-])ardhan(?:\.mjs)?(?=[\s'"]|$)/g
 const ANYWHERE = /(?<![\w-])(approve|ship|review-post|resolve-push|self-fix|proof)(?![\w-])/
 // `ui --until-stdin-ends` starts the board that takes decisions, and whoever starts it chooses its secret: never an agent
 const DECIDING = /(?<![\w-])--until-stdin-ends(?![\w-])/
+// interpreter code that loads the Orca worker gets a deciding board too, with a secret and a page of its own choosing
+const WORKER = /hosts[\\/]+orca[\\/]+worker\.mjs/
 const MAX_PROMPT = 2000 // stored prompt text: a yes is short (isApproval refuses over 400), the rest is not needed
 /** The ardhan subcommands a tool call may run only after the user's own message allows it. */
 const GUARDED_SUBS = new Set(['approve', 'ship', 'run', 'ticket', 'audit', 'resume', 'review-post', 'resolve', 'resolve-push', 'self-fix', 'proof'])
@@ -102,6 +104,7 @@ function shellCommands(text) {
       const hd = c === '<' && text[i + 1] === '<' && text[i + 2] !== '<' ? /^<<-?\s*(?:'([^']*)'|"([^"]*)")/.exec(text.slice(i)) : null
       // the body belongs to the command that wrote `<<`, not to the one open at the newline (`bash <<'E'; ardhan plan x`)
       if (hd) { endWord(); heredocs.push({ delim: hd[1] ?? hd[2], owner: cmd }); i += hd[0].length - 1; continue }
+      if (c === '<' && text[i + 1] === '<') cmd.inlineInput = true // an unquoted here-document or a here-string: its text stays in the command, not on it
       if (c === '\n') {
         endCmd()
         for (const { delim, owner } of heredocs.splice(0)) { // in the order written: each takes the lines up to the one that holds its delimiter
@@ -153,8 +156,12 @@ const baseName = (w) => String(w ?? '').split(/[\\/]/).at(-1)
 /** `resume` is guarded only when it may start an audit: every audit's id starts `A-audit-`, and an unread id may be one. */
 const guards = (sub, id) => GUARDED_SUBS.has(sub) && (sub !== 'resume' || (id !== undefined && !/^A-(?!audit-)[\w-]+$/.test(id)))
 
-/** The text match, for code the parser cannot read (`-c '…'`, text piped into a shell): every `ardhan …` in it. */
-function textCalls(text) {
+/**
+ * The text match, for code the parser cannot read (`-c '…'`, text piped into a shell): every `ardhan …` in it.
+ * `interpreted`: the text is an interpreter's code, where naming the Orca worker counts as the deciding board.
+ */
+function textCalls(text, interpreted = false) {
+  if (interpreted && WORKER.test(text)) return [{ sub: 'ui' }]
   const flat = text.replace(/\\\r?\n/g, '') // a backslash-newline continues the line
   return [...flat.matchAll(ARDHAN_WORD)].flatMap((m) => {
     const line = flat.slice(m.index + m[0].length).split('\n')[0].replace(/^["']/, '') // the quote that closes `"ardhan"`
@@ -217,22 +224,26 @@ function guardedIn(command, depth = 0, cmds = shellCommands(command)) {
       let flagged = false
       for (; words[j]?.startsWith('-'); j++) { // any flags, then the code of -c / -e
         if (shell ? /^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[j]) : /^(?:-[a-zA-Z]*[ceE]|-p|--eval|--print)$/.test(words[j])) { flagged = true; break }
+        if (!shell && /^--(?:eval|print)=/.test(words[j]) && WORKER.test(words[j])) calls.push({ sub: 'ui' })
       }
-      if (flagged) { calls.push(...(shell ? callsIn(words[j + 1] ?? '', depth) : textCalls(words[j + 1] ?? ''))); continue }
+      // `node -c file` checks the file's syntax and runs nothing, so its argument is not code
+      if (flagged) { calls.push(...(shell ? callsIn(words[j + 1] ?? '', depth) : textCalls(words[j + 1] ?? '', !(name.startsWith('node') && words[j] === '-c')))); continue }
       if ((name === 'node' || name === 'nodejs' || name === 'bun' || name === 'deno') && baseName(words[j]) === 'ardhan.mjs') {
         i = j; name = 'ardhan.mjs' // `node …/ardhan.mjs approve`: a script file, so a pipe or heredoc is its data
       } else {
         // no code argument: a shell or interpreter reads its script from a heredoc or a pipe
         const from = words.pipedFrom
         const via = [words.heredoc, from && `${from.join(' ')}\n${from.heredoc ?? ''}`].filter(Boolean)
-        for (const text of via) calls.push(...(shell ? callsIn(text, depth) : textCalls(text)))
+        for (const text of via) calls.push(...(shell ? callsIn(text, depth) : textCalls(text, true)))
+        if (!shell && words.inlineInput && WORKER.test(command)) calls.push({ sub: 'ui' })
         continue
       }
     }
     if (name === 'ardhan' || name === 'ardhan.mjs') {
-      const end = words.indexOf('--', i + 1) // after it every word is text
-      if (words.slice(i + 1, end < 0 ? words.length : end).some((w) => /^--until-stdin-ends(=|$)/.test(w))) { calls.push({ sub: 'ui' }); continue }
       const j = i + 1 + commandAt(words.slice(i + 1))
+      // after a `--` every word is text, except for `ui`: it takes none, and a flag before the `--` may take it as its value
+      const end = words[j] === 'ui' ? -1 : words.indexOf('--', i + 1)
+      if (words.slice(i + 1, end < 0 ? words.length : end).some((w) => /^--until-stdin-ends(=|$)/.test(w))) { calls.push({ sub: 'ui' }); continue }
       const rest = words.slice(j + 1)
       const fed = words.slice(0, i).some((w) => baseName(w) === 'xargs') // the id may come from stdin: unread, like `$RUN`
       if (guards(words[j], positional(rest) ?? (fed ? '$stdin' : undefined))) calls.push({ sub: words[j], id: positional(rest), noAuto: noAutoOf(rest) })

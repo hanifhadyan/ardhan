@@ -56,7 +56,7 @@ Sort a new page action by what it can start. One that only ends work and keeps t
 
 Proof: a throwaway `ARDHAN_HOME` and repository, `exe` entries that name no real program (the start is proven and no model runs), and the page with a stand-in for Orca's frame API in front of the real worker. A board started inside a run's agent answers 403 by design (`ARDHAN_ROLE`): there the test suite is the proof of the click, and the stand-in is run by the main chat. Report as unproven what this cannot show: the real Orca app and a successful ship to a forge.
 
-State the limit: a program that can control Orca's window or write `~/.ardhan`, or that starts its own deciding board past the hook and without `ARDHAN_ROLE`, can get around this; writing `~/.ardhan` gets around every approval, the chat one included.
+State the limit: a program that can control Orca's window or write `~/.ardhan`, or that starts its own deciding board past the hook and without `ARDHAN_ROLE`, can get around this; writing `~/.ardhan` gets around every approval, the chat one included. The hook reads the command text, so a script file that loads the worker is not seen; it stops mistakes and prompt injection, not a determined program.
 
 ## Pitfalls
 
