@@ -25,14 +25,14 @@ test('page is one file: no external request, no markup from data, two reads and 
 })
 
 /** A fake DOM just big enough for the page script. */
-function runPage({ localStorage, fetchImpl, clipboard, art, orca, execCommand } = {}) {
+function runPage({ localStorage, fetchImpl, clipboard, art, orca, execCommand, date = Date, timeZone } = {}) {
   class Node {
     constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this._text = ''; this.listeners = {}; this.parent = null; this.dataset = {}; this.style = {}; this.value = ''; this.open = false; this.scrollTop = 0; this.clientWidth = this.clientHeight = this.offsetWidth = this.offsetHeight = this.scrollHeight = 0 }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v) }
     getAttribute(k) { return this.attrs[k] }
     set className(v) { this.attrs.class = v }
     get classList() { return { toggle: (c, on) => { this.attrs.class = [...(this.attrs.class ?? '').split(' ').filter((x) => x && x !== c), ...(on ? [c] : [])].join(' ') } } }
-    get options() { return ['morning', 'afternoon'].map((value) => ({ value })) }
+    get options() { return ['live', 'morning', 'afternoon', 'sunset', 'rain', 'midnight'].map((value) => ({ value })) }
     append(...k) { for (const c of k) { const n = typeof c === 'object' ? c : Object.assign(new Node('#text'), { _text: String(c) }); n.parent = this; this.children.push(n) } }
     replaceChildren(...k) { for (const c of this.children) c.parent = null; this.children = []; this.append(...k) }
     addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn) }
@@ -64,15 +64,16 @@ function runPage({ localStorage, fetchImpl, clipboard, art, orca, execCommand } 
     getElementById: (id) => find(root, (n) => n.attrs.id === id)[0] ?? null, createElement: (t) => new Node(t), querySelector: () => main, querySelectorAll: (s) => root.querySelectorAll(s), activeElement: null, hidden: false,
     listeners: {}, addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn) }, execCommand,
   }
-  const timers = []
+  const timers = [], intervals = []
   vm.runInNewContext(PAGE.match(/<script>([\s\S]*)<\/script>/)[1], {
-    ...(localStorage && { localStorage }), ...(orca && { orca }), document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame: (fn) => { if (art) art.frame = fn }, devicePixelRatio: 1, Date, console,
+    ...(localStorage && { localStorage }), ...(orca && { orca }), document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval: (fn) => intervals.push(fn), requestAnimationFrame: (fn) => { if (art) art.frame = fn }, devicePixelRatio: 1, Date: date, console,
+    ...(timeZone && { Intl: { DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone }) }) } }),
     navigator: { clipboard }, TypeError, matchMedia: () => ({ matches: !art, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return art ? Promise.resolve() : Promise.reject(new Error('no art')) } },
   })
   const $ = doc.getElementById
   const child = (box, key) => $(box).children.find((n) => n.dataset.key === key)
   const button = (label, box = root) => find(box, (n) => n.tag === 'button' && n.textContent === label)[0]
-  return { doc, timers, find, cls, $, child, button, get panel() { return $('panel') }, run: (id) => child('runs', id).fire('click'), tab: (label) => { button(label, $('tabs')).fire('click'); return $('body').textContent },
+  return { doc, timers, intervals, find, cls, $, child, button, get panel() { return $('panel') }, run: (id) => child('runs', id).fire('click'), tab: (label) => { button(label, $('tabs')).fire('click'); return $('body').textContent },
     selected: () => $('tabs').children.find((b) => b.attrs['aria-pressed'] === 'true').textContent, keys: (box) => $(box).children.map((n) => n.dataset.key) }
 }
 const tick = () => new Promise((r) => setImmediate(r))
@@ -906,4 +907,138 @@ test('"Open workspace": only in Orca, and it says in plain words when there is n
 
 test('runs: a card keeps its own height, so the list scrolls instead of squeezing three rows', () => {
   assert.match(PAGE, /#runs \{[^}]*grid-auto-rows: max-content;[^}]*overflow: auto/)
+})
+
+const PANES = [[298, 370, -1], [298, 298, -1], [254, 392, -1], [254, 320, -1], [196, 422, -1], [196, 350, -1], [152, 444, -1], [152, 372, -1], [864, 306, 1], [864, 236, 1], [902, 324, 1], [902, 254, 1]]
+/** Every drop and star lies in the box of a window pane. */
+const inPanes = (marks) => marks.every(([x, y]) => PANES.some(([px, py, d]) => x >= (d < 0 ? px - 25 : px + 3) && x <= (d < 0 ? px - 3 : px + 25) && y >= py - 48 && y < py))
+
+/**
+ * The office with its art at a fixed local time in a time zone. `look(at)` moves the clock (when `at` is given), redraws as the
+ * page does every second, and tells what is drawn: the picture, its railing, the tint, the drops and stars, and the control's words.
+ */
+async function openSky(at, { timeZone = 'Asia/Jakarta', saved, storage } = {}) {
+  let time = at.getTime(), log = [], frame = 0
+  const date = class extends Date {
+    constructor(...a) { super(...(a.length ? a : [time])) }
+    static now() { return time }
+  }
+  const context = new Proxy({}, {
+    get: (t, k) => (k === 'fillRect' ? (...box) => log.push([t.fillStyle, ...box, t.globalAlpha]) : k === 'drawImage' ? (i) => log.push(['image', i.src]) : k in t ? t[k] : () => {}),
+    set: (t, k, v) => { t[k] = v; return true },
+  })
+  const art = { context }
+  const kept = { v: saved && JSON.stringify(saved) }
+  const localStorage = storage ?? { getItem: () => kept.v ?? null, setItem: (k, v) => { kept.v = v } }
+  const pg = await open({ art, date, timeZone, localStorage })
+  Object.assign(pg.$('room'), { clientWidth: 1280, clientHeight: 972 })
+  const light = pg.$('light')
+  const look = (next) => {
+    if (next) time = next.getTime()
+    log = []
+    pg.intervals[0]()
+    const images = log.filter((x) => x[0] === 'image').map((x) => x[1])
+    const marks = (pick) => log.filter(pick).map((x) => [x[1], x[2], x[5]]) // where, and how bright
+    return {
+      picture: images[0], rail: images.find((x) => x.includes('rail')), tint: log.find((x) => x[0] !== 'image')[0], words: pg.$('light-live').textContent,
+      drops: marks((x) => x[0] === '#d7eeff80'), stars: marks((x) => x[0] === '#fff2da' && x[3] === 2 && x[4] === 2),
+    }
+  }
+  return { pg, light, look, kept, frames: (n) => { for (let i = 0; i < n; i++) art.frame((frame += 50)) } }
+}
+const july = (h, m = 0) => new Date(2027, 6, 15, h, m)
+const january = (day, h, m = 0) => new Date(2027, 0, day, h, m) // the 8th has a shower at 15:00 and at 20:00, the 5th none at 15:00
+
+test('atmosphere: Live is first and the default, also with the old saved "afternoon"; a choice is kept in a new field', async () => {
+  assert.match(PAGE, /<select id="light" aria-label="Atmosphere"><option id="light-live" value="live">Live<\/option><option value="morning">/)
+  const sky = await openSky(july(6, 30), { saved: { light: 'afternoon', looks: [{ name: 'Nova', species: 3, scarf: 'Berry' }], sizes: { side: 40 } } })
+  assert.deepEqual([sky.light.value, sky.look().words], ['live', 'Live · morning'])
+  sky.light.value = 'sunset'
+  sky.light.fire('change')
+  const kept = JSON.parse(sky.kept.v)
+  assert.deepEqual([kept.atmosphere, 'light' in kept, kept.looks[0], kept.sizes], ['sunset', false, { name: 'Nova', species: 3, scarf: 'Berry' }, { side: 40 }])
+  assert.equal((await openSky(july(6, 30), { saved: kept })).light.value, 'sunset') // the reload keeps it
+  for (const saved of [{ atmosphere: 'noon' }, { atmosphere: 7 }, undefined]) assert.equal((await openSky(july(6), { saved })).light.value, 'live')
+  const blocked = () => { throw new Error('blocked') }
+  assert.equal((await openSky(july(6), { storage: { getItem: blocked, setItem: blocked } })).light.value, 'live')
+})
+
+test('atmosphere: Live follows the clock, with the night picture from 19:00 to 05:30', async () => {
+  const sky = await openSky(july(0))
+  for (const [h, m, words, picture, tint] of [
+    [5, 29, 'night', 'rain', '#ffffff00'], [5, 30, 'morning', 'day', '#fff2bb20'], [9, 0, 'day', 'day', '#ffffff00'], [12, 0, 'afternoon', 'day', '#ffffff00'],
+    [16, 30, 'golden hour', 'day', '#ffffff00'], [17, 45, 'sunset', 'day', null], [18, 0, 'sunset', 'day', '#ff6d292c'], [18, 59, 'sunset', 'day', null], [19, 0, 'night', 'rain', '#ffffff00'], [22, 0, 'night', 'rain', '#ffffff00'],
+  ]) {
+    const seen = sky.look(july(h, m))
+    assert.deepEqual([seen.words, seen.picture, seen.rail], [`Live · ${words}`, `office/${picture}.png`, `office/rail-${picture}.png`], `${h}:${m}`)
+    if (tint) assert.equal(seen.tint, tint, `${h}:${m}`)
+    assert.deepEqual(seen.drops, [], `${h}:${m}`)
+  }
+})
+
+test('atmosphere: from one minute to the next no channel of the tint moves more than 8, except at a picture change or a shower', async () => {
+  const sky = await openSky(july(0))
+  const channels = (hex) => [1, 3, 5, 7].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  for (const day of [july, (h, m) => january(8, h, m), (h, m) => january(5, h, m)]) {
+    let before = sky.look(day(0, 0))
+    for (let m = 1; m < 1440; m++) {
+      const seen = sky.look(day(0, m))
+      const jumps = m === 330 || m === 1140 || Boolean(seen.drops.length) !== Boolean(before.drops.length)
+      if (!jumps) channels(seen.tint).forEach((c, i) => assert.ok(Math.abs(c - channels(before.tint)[i]) <= 8, `minute ${m}: ${before.tint} → ${seen.tint}`))
+      before = seen
+    }
+  }
+})
+
+test('atmosphere: a wet month in the six zones has showers, on the panes only; a dry night has stars', async () => {
+  const sky = await openSky(january(8, 15))
+  const noon = sky.look()
+  assert.deepEqual([noon.words, noon.picture, noon.drops.length > 0, noon.stars], ['Live · rainy afternoon', 'office/day.png', true, []])
+  const evening = sky.look(january(8, 20))
+  assert.deepEqual([evening.words, evening.picture, evening.drops.length > 0, evening.stars], ['Live · rainy evening', 'office/rain.png', true, []])
+  assert.ok(inPanes(noon.drops) && inPanes(evening.drops))
+  assert.equal(sky.look(january(8, 20)).words, (await openSky(january(8, 20))).look().words) // a reload shows the same
+  const dry = sky.look(july(22))
+  assert.deepEqual([dry.words, dry.drops, dry.stars.length > 0, inPanes(dry.stars)], ['Live · night', [], true, true])
+  assert.deepEqual(sky.look(january(5, 15)).drops, [])
+  assert.deepEqual(sky.look(july(15)).stars, []) // no stars by day
+  for (const timeZone of ['Asia/Jakarta', 'Asia/Pontianak', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'Asia/Kuala_Lumpur'])
+    assert.equal((await openSky(january(8, 15), { timeZone })).look().words, 'Live · rainy afternoon', timeZone)
+  for (const timeZone of ['Europe/London', 'Asia/Bangkok']) {
+    const other = (await openSky(january(8, 15), { timeZone })).look()
+    assert.deepEqual([other.words, other.drops], ['Live · afternoon', []], timeZone)
+  }
+  const wet = [0, 0], dry_ = []
+  for (let day = new Date(2026, 10, 1); day < new Date(2027, 10, 1); day.setDate(day.getDate() + 1)) {
+    for (let h = 0; h < 24; h++) {
+      const rainy = sky.look(new Date(day.getFullYear(), day.getMonth(), day.getDate(), h)).words.includes('rainy')
+      const season = (day.getMonth() >= 10 || day.getMonth() <= 3) && h >= 13 && h < 22
+      if (season) { wet[0] += rainy; wet[1] += 1 } else if (rainy) dry_.push(`${day.toDateString()} ${h}`)
+    }
+  }
+  assert.deepEqual(dry_, [])
+  assert.ok(wet[0] / wet[1] > 0.4 && wet[0] / wet[1] < 0.6, `${wet[0]} of ${wet[1]}`)
+})
+
+test('atmosphere: with art paused the rain and stars stand still and the light still follows the clock', async () => {
+  for (const at of [january(8, 20), july(22)]) {
+    const sky = await openSky(at)
+    const moving = sky.look()
+    sky.frames(7)
+    assert.notDeepEqual(sky.look(), moving) // the rain falls, the stars twinkle
+    sky.pg.$('motion').fire('click') // pause
+    const still = sky.look()
+    sky.frames(100)
+    assert.deepEqual(sky.look(), still)
+    assert.deepEqual([sky.look(july(6, 30)).words, sky.look().picture], ['Live · morning', 'office/day.png'])
+  }
+})
+
+test('atmosphere: the five fixed looks keep their picture, tint and rain, whatever the clock says', async () => {
+  const sky = await openSky(july(22))
+  for (const [look, picture, tint, rain] of [['morning', 'day', '#fff2bb20', false], ['afternoon', 'day', '#ffffff00', false], ['sunset', 'day', '#ff6d292c', false], ['rain', 'rain', '#ffffff00', true], ['midnight', 'rain', '#1426504a', false]]) {
+    sky.light.value = look
+    const seen = sky.look()
+    assert.deepEqual([seen.picture, seen.tint, seen.drops.length > 0, seen.stars], [`office/${picture}.png`, tint, rain, []], look)
+  }
 })

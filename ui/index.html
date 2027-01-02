@@ -152,7 +152,7 @@
     <div id="tip" hidden></div>
     <div class="bar">
       <div class="group"><button id="out" aria-label="Zoom out">−</button><button id="fit" title="Fit the office">100%</button><button id="in" aria-label="Zoom in">+</button><button id="motion">Pause art</button></div>
-      <select id="light" aria-label="Atmosphere"><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="sunset">Sunset</option><option value="rain">Rainy evening</option><option value="midnight">Midnight</option></select>
+      <select id="light" aria-label="Atmosphere"><option id="light-live" value="live">Live</option><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="sunset">Sunset</option><option value="rain">Rainy evening</option><option value="midnight">Midnight</option></select>
     </div>
   </section>
   <div id="room-grip" class="grip" role="separator" aria-orientation="horizontal" aria-label="Height of the office" aria-valuemin="10" aria-valuemax="90" tabindex="0" title="Drag to resize, double-click to reset"></div>
@@ -191,10 +191,10 @@
     const saved = JSON.parse(localStorage.getItem(KEY)) ?? {}
     looks = looks.map((d, i) => { const s = saved.looks?.[i] ?? {}; return { name: typeof s.name === 'string' && s.name.trim() ? s.name.slice(0, 18) : d.name, species: SPECIES[s.species] ? s.species : d.species, scarf: Object.hasOwn(SCARVES, s.scarf) ? s.scarf : d.scarf } })
     for (const k of ['side', 'room']) if (saved.sizes?.[k] >= 10 && saved.sizes[k] <= 90) sizes[k] = Number(saved.sizes[k])
-    if ([...light.options].some((o) => o.value === saved.light)) light.value = saved.light
-    else light.value = 'afternoon'
-  } catch { light.value = 'afternoon' }
-  const remember = () => { try { localStorage.setItem(KEY, JSON.stringify({ looks, light: light.value, sizes })) } catch { /* private window: the looks last until the page closes */ } }
+    // a field of its own: the old `light` holds "afternoon" also for people who never chose
+    light.value = [...light.options].some((o) => o.value === saved.atmosphere) ? saved.atmosphere : 'live'
+  } catch { light.value = 'live' }
+  const remember = () => { try { localStorage.setItem(KEY, JSON.stringify({ looks, atmosphere: light.value, sizes })) } catch { /* private window: the looks last until the page closes */ } }
 
   // `skew`: this clock minus the board's, so elapsed times stay right between two polls
   const st = { runs: [], loaded: false, view: 'live', who: null, run: null, tab: null, project: '', query: '', plans: [], filter: 'all', folds: new Map(), typed: new Map(), paused: reduced.matches, skew: 0 }
@@ -1039,9 +1039,39 @@
   let busy = new Set()
   const PANES = [[298, 370, -1], [298, 298, -1], [254, 392, -1], [254, 320, -1], [196, 422, -1], [196, 350, -1], [152, 444, -1], [152, 372, -1], [864, 306, 1], [864, 236, 1], [902, 324, 1], [902, 254, 1]]
   const TINT = { morning: '#fff2bb20', afternoon: '#ffffff00', sunset: '#ff6d292c', rain: '#ffffff00', midnight: '#1426504a' }
+
+  // ---- Live: this computer's clock and the usual season of its time zone, not the real weather ----
+  const WET_ZONES = new Set(['Asia/Jakarta', 'Asia/Pontianak', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'Asia/Kuala_Lumpur'])
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  // the day picture's light, [minute of the day, tint]: blended from one mark to the next, so it never jumps
+  const DAYLIGHT = [[330, TINT.morning], [540, TINT.afternoon], [990, TINT.afternoon], [1080, TINT.sunset], [1140, TINT.midnight]]
+  const HOURS = [[1140, 'night'], [1050, 'sunset'], [990, 'golden hour'], [720, 'afternoon'], [540, 'day'], [330, 'morning'], [0, 'night']]
+  const mix = (a, b, t) => `#${[1, 3, 5, 7].map((i) => pad(Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16))).join('')}`
+  /** About half of all hours, picked from the date and the hour alone, so that a reload shows the same. */
+  function shower(d) {
+    let x = Math.imul(((d.getFullYear() * 12 + d.getMonth()) * 31 + d.getDate()) * 24 + d.getHours(), 0x9e3779b1)
+    x = Math.imul(x ^ (x >>> 16), 0x85ebca6b)
+    return (x ^ (x >>> 13)) < 0
+  }
+  /** What Live shows at `d` in time zone `tz`: the picture (`night`), its tint, rain, stars and the words for the control. */
+  function skyAt(d, tz) {
+    const m = d.getHours() * 60 + d.getMinutes(), night = m < 330 || m >= 1140
+    const rain = WET_ZONES.has(tz) && (d.getMonth() >= 10 || d.getMonth() <= 3) && m >= 780 && m < 1320 && shower(d)
+    let tint = TINT.rain
+    if (!night) {
+      const i = DAYLIGHT.findIndex(([at]) => m < at), [a, from] = DAYLIGHT[i - 1], [b, to] = DAYLIGHT[i]
+      tint = mix(from, to, (m - a) / (b - a))
+      if (rain) tint = mix(tint, TINT.midnight, 0.4) // clouds
+    }
+    const words = rain ? `rainy ${m < 990 ? 'afternoon' : 'evening'}` : HOURS.find(([from]) => m >= from)[1]
+    return { night, tint, rain, stars: night && !rain, words }
+  }
+
   function draw() {
     const W = room.clientWidth, H = room.clientHeight, f = frame()
     busy = new Set(jobs().map((j) => j.who))
+    const today = skyAt(new Date(), zone), choice = $('light-live'), words = `Live · ${today.words}`
+    if (choice.textContent !== words) choice.textContent = words // before the art: the control tells it also without any
     if (!drawn || !W) return
     const s = Math.min(W / W0, (H - 52) / H0) * cam.zoom // 52: the control bar stays clear of the art
     if (cam.follow !== null) { const [x, y] = place(cam.follow); cam.x = x; cam.y = y - 30 }
@@ -1050,13 +1080,19 @@
     const ratio = Math.min(2, devicePixelRatio), w = Math.round(W * ratio), h = Math.round(H * ratio)
     if (floor.width !== w || floor.height !== h) { floor.width = w; floor.height = h }
     g.setTransform(s * ratio, 0, 0, s * ratio, cam.ox * ratio, cam.oy * ratio)
-    const night = light.value === 'rain' || light.value === 'midnight', back = night ? art.rain : art.day
+    const sky = light.value === 'live' ? today : { night: light.value === 'rain' || light.value === 'midnight', tint: TINT[light.value], rain: light.value === 'rain' }
+    const { night } = sky, back = night ? art.rain : art.day
     const all = [-cam.ox / s - 1, -cam.oy / s - 1, W / s + 2, H / s + 2]
     g.drawImage(back, 0, 0, 1, 1, ...all) // the art's own backdrop colour, past its edges
     g.drawImage(back, 0, 0)
-    g.fillStyle = TINT[light.value]
+    g.fillStyle = sky.tint
     g.fillRect(...all)
-    if (light.value === 'rain') { g.fillStyle = '#d7eeff80'; for (const [x, y, d] of PANES) for (let i = 0; i < 12; i++) g.fillRect(x + d * (3 + i * 2), y - 48 + (((f * ((i % 3) + 2)) / FRAMES + i * 0.618) % 1) * 36 + i, 1, 4) }
+    if (sky.stars) { // on the upper pane of each window column, twinkling with the frame: paused art holds them still
+      g.fillStyle = '#fff2da'
+      PANES.forEach(([x, y, d], p) => { if (p % 2) for (let i = 0; i < 3; i++) { g.globalAlpha = 0.55 + 0.4 * Math.sin((f * Math.PI) / 40 + p * 2 + i * 2); g.fillRect(x + d * (5 + i * 7), y - 44 + ((p * 7 + i * 13) % 26), 2, 2) } })
+      g.globalAlpha = 1
+    }
+    if (sky.rain) { g.fillStyle = '#d7eeff80'; for (const [x, y, d] of PANES) for (let i = 0; i < 12; i++) g.fillRect(x + d * (3 + i * 2), y - 48 + (((f * ((i % 3) + 2)) / FRAMES + i * 0.618) % 1) * 36 + i, 1, 4) }
     if (st.loaded && (st.paused || !started)) { started = true; live(Infinity) }
     for (const i of life.map((_, n) => n).sort((a, b) => life[a].at[1] - life[b].at[1])) { // who stands further back is drawn first
       if (st.who === i) { g.strokeStyle = '#ffe8a1'; g.lineWidth = 3; g.beginPath(); g.ellipse(...place(i), 31, 11, 0, 0, 7); g.stroke() }
