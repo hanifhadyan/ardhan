@@ -1,7 +1,9 @@
 // The worker of the Ardhan plugin for Orca (orca-plugin.json). It starts the normal board (`ardhan ui`) and relays the page's
-// requests to it, because a plugin frame cannot reach a server. It relays no approval: approve, ship and resume stay in a
-// real browser. It also keeps the status bar count and opens a run's workspace.
+// requests to it, because a plugin frame cannot reach a server. It alone can send the user's decisions (approve, answer, ship,
+// resume, post): it gives each board it starts a secret on stdin and adds it to those requests only. It also keeps the status
+// bar count and opens a run's workspace.
 import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { request } from 'node:http'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +14,7 @@ const ENTRY = fileURLToPath(new URL('../../bin/ardhan.mjs', import.meta.url))
 const ROOT = fileURLToPath(new URL('../..', import.meta.url))
 const ANSWER_MAX = 1000 * 1024 // Orca refuses an answer over 1 MiB; the rest is room for its envelope
 const NO_WORKSPACE = 'No workspace for this run in Orca'
-const RELAYED = { GET: ['/api/board', '/api/settings'], POST: ['/api/stop', '/api/roles'] } // no approval path: those stay in a browser
+const RELAYED = { GET: ['/api/board', '/api/settings'], POST: ['/api/stop', '/api/roles', '/api/decide'] }
 
 /** The path to request for a call the page may make, else null. Only spaces and non-ASCII are escaped: a `%` escape stays. */
 function relayed(method, path) {
@@ -24,10 +26,10 @@ function relayed(method, path) {
 }
 
 /** One request, never repeated: `{ status, type, raw }`, `{ tooBig: true }` past `max` bytes, or `{ lost: true }` without a whole answer. */
-function send(port, method, path, { body, max = Infinity, timeoutMs }) {
+function send(port, method, path, { body, secret, max = Infinity, timeoutMs }) {
   return new Promise((resolve) => {
     const lost = () => resolve({ lost: true })
-    const headers = method === 'POST' ? { origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body) } : {}
+    const headers = method === 'POST' ? { origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...(secret && { 'x-ardhan-secret': secret }) } : {}
     const req = request({ host: '127.0.0.1', port, method, path, headers, agent: false }, (res) => { // node:http: fetch would normalise the path
       const chunks = []
       let size = 0
@@ -51,7 +53,7 @@ function reasonOf(stderr) {
 }
 
 /** The one `ardhan ui` of this worker. `port()` starts it when none runs; simultaneous calls share the start. */
-function boardProcess(entry, startMs) {
+function boardProcess(entry, startMs, secret) {
   let started = null // the promise of the port
   let child = null
   let stopped = false
@@ -64,6 +66,7 @@ function boardProcess(entry, startMs) {
     const fail = (message, ended = false) => { clearTimeout(timer); reject(Object.assign(new Error(message), { ended })) }
     const timer = setTimeout(() => { fail(`The board printed no address within ${startMs / 1000} seconds.`); proc.kill() }, deadline - Date.now())
     proc.stdin.on('error', () => {})
+    proc.stdin.write(`${secret}\n`) // never in argv or the environment, which other programs can read
     proc.stderr.on('data', (d) => { err = (err + d).slice(0, 4000) }) // from the start: a stack trace ends in nothing useful
     proc.stdout.on('data', (d) => {
       if (up) return
@@ -99,7 +102,8 @@ let stop = null
 
 /** The second argument is for the tests; Orca passes none. */
 export default function activate(orca, { entry = ENTRY, startMs = 20_000, pollMs = 30_000, relayMs = 110_000, readMs = 20_000 } = {}) {
-  const board = boardProcess(entry, startMs)
+  const secret = randomBytes(32).toString('hex')
+  const board = boardProcess(entry, startMs, secret)
 
   orca.panels.handle('board', async (input) => {
     const { method = 'GET', path, body } = input ?? {}
@@ -107,7 +111,7 @@ export default function activate(orca, { entry = ENTRY, startMs = 20_000, pollMs
     if (!target || (method === 'POST' && typeof body !== 'string')) return { error: 'The Orca plugin does not relay this request.', refused: true } // says nothing about the board
     let port
     try { port = await board.port() } catch (e) { return { error: e.message } }
-    const { status, type, raw, ...failed } = await send(port, method, target, { body, max: ANSWER_MAX, timeoutMs: relayMs })
+    const { status, type, raw, ...failed } = await send(port, method, target, { body, secret: target === '/api/decide' ? secret : undefined, max: ANSWER_MAX, timeoutMs: relayMs })
     // every answer names the port: a click must open a link at once, with no request before it
     if (!raw) return { port, ...failed }
     const answer = !target.startsWith('/proof/') ? { port, status, body: raw.toString('utf8') }

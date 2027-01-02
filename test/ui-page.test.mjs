@@ -15,7 +15,7 @@ test('page is one file: no external request, no markup from data, two reads and 
   assert.doesNotMatch(PAGE, /innerHTML|insertAdjacentHTML|document\.write|eval\(/)
   assert.doesNotMatch(PAGE, /<(link|img|iframe|script\s+src)\b/i)
   assert.equal([...PAGE.matchAll(/method:/g)].length, 1) // `post`
-  assert.deepEqual([...PAGE.matchAll(/(?:post|send)\('([^']+)'/g)].map((m) => m[1]).sort(), ['/api/ask', '/api/passkey', '/api/roles', '/api/stop', '/api/yes'])
+  assert.deepEqual([...PAGE.matchAll(/(?:post|send)\('([^']+)'/g)].map((m) => m[1]).sort(), ['/api/decide', '/api/roles', '/api/stop'])
   assert.deepEqual([...PAGE.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].split(',')[0]), ['path']) // `call`, the one way to the board
   assert.deepEqual([...PAGE.matchAll(/call\('([^']+)'/g)].map((m) => m[1]), ['/api/settings', '/api/board'])
   assert.match(PAGE, /target: '_blank', rel: 'noopener noreferrer'/)
@@ -25,7 +25,7 @@ test('page is one file: no external request, no markup from data, two reads and 
 })
 
 /** A fake DOM just big enough for the page script. */
-function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = 'localhost', art, orca, execCommand } = {}) {
+function runPage({ localStorage, fetchImpl, clipboard, art, orca, execCommand } = {}) {
   class Node {
     constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this._text = ''; this.listeners = {}; this.parent = null; this.dataset = {}; this.style = {}; this.value = ''; this.open = false; this.scrollTop = 0; this.clientWidth = this.clientHeight = this.offsetWidth = this.offsetHeight = this.scrollHeight = 0 }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v) }
@@ -67,7 +67,7 @@ function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = '
   const timers = []
   vm.runInNewContext(PAGE.match(/<script>([\s\S]*)<\/script>/)[1], {
     ...(localStorage && { localStorage }), ...(orca && { orca }), document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame: (fn) => { if (art) art.frame = fn }, devicePixelRatio: 1, Date, console,
-    navigator: { clipboard, credentials }, location: { hostname, port: '7311' }, btoa, atob, crypto, Uint8Array, TypeError, matchMedia: () => ({ matches: !art, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return art ? Promise.resolve() : Promise.reject(new Error('no art')) } },
+    navigator: { clipboard }, TypeError, matchMedia: () => ({ matches: !art, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return art ? Promise.resolve() : Promise.reject(new Error('no art')) } },
   })
   const $ = doc.getElementById
   const child = (box, key) => $(box).children.find((n) => n.dataset.key === key)
@@ -439,55 +439,6 @@ test('models: choosing the current model again is no change; a refused or lost s
 
 const SPEC_RUN = mk('A-spec', { stage: 'approve', column: 'approve', spec: '# Login\n## Acceptance criteria\n- [ ] AC1: works', wait: { ...YES, ask: 'Approve the spec', decision: { action: 'approve', run: 'A-spec', sha: 'abcdef0123456789' } } })
 
-/** The page with a spec to approve; `replies` answers each POST by its path. */
-async function openDecision(replies, over = {}) {
-  const sent = []
-  const pg = await open({ fetchImpl: async (url, o) => {
-    if (!o?.method) return { ok: true, json: async () => ({ ...BOARD, runs: [SPEC_RUN] }) }
-    sent.push([url, JSON.parse(o.body)])
-    const [okay, body] = replies[url]
-    return { ok: okay, json: async () => body }
-  }, ...over })
-  pg.$('needs').fire('click')
-  pg.button('Read and approve', pg.$('dialog')).fire('click')
-  return { pg, sent, dialog: pg.$('dialog'), yes: () => pg.button('Approve and start with Windows Hello', pg.$('dialog')) }
-}
-const buf = (s) => new TextEncoder().encode(s).buffer
-
-test('approve on the page: the whole spec is shown, and only a Windows Hello signature is sent as the yes', async () => {
-  const asked = []
-  const credentials = { get: async ({ publicKey }) => { asked.push(publicKey); return { response: { clientDataJSON: buf('c'), authenticatorData: buf('a'), signature: buf('s') } } } }
-  const { sent, dialog, yes } = await openDecision({ '/api/ask': [true, { key: 'aWQ=', challenge: 'YWJj' }], '/api/yes': [true, { text: 'A-spec started' }] }, { credentials })
-  assert.match(dialog.textContent, /Login.*AC1: works.*Spec version abcdef012345/s)
-  assert.deepEqual(sent, [])
-  await yes().fire('click')
-  assert.deepEqual(sent, [['/api/ask', SPEC_RUN.wait.decision], ['/api/yes', { clientData: 'Yw==', authData: 'YQ==', signature: 'cw==' }]])
-  assert.deepEqual([asked[0].userVerification, asked[0].rpId, Buffer.from(asked[0].challenge).toString()], ['required', 'localhost', 'abc'])
-  assert.match(dialog.textContent, /Approved.*A-spec started/)
-})
-
-test('approve on the page: a cancelled prompt or a changed spec does nothing and says so; 127.0.0.1 links to localhost', async () => {
-  const cancelled = await openDecision({ '/api/ask': [true, { key: 'aWQ=', challenge: 'YWJj' }] }, { credentials: { get: async () => { throw Object.assign(new Error('x'), { name: 'NotAllowedError' }) } } })
-  await cancelled.yes().fire('click')
-  assert.match(cancelled.dialog.textContent, /cancelled or timed out\. Nothing was done/)
-  assert.deepEqual(cancelled.sent.map(([u]) => u), ['/api/ask'])
-  const changed = await openDecision({ '/api/ask': [false, { error: 'This changed since you read it' }] })
-  await changed.yes().fire('click')
-  assert.match(changed.dialog.textContent, /This changed since you read it/)
-  const ip = await openDecision({}, { hostname: '127.0.0.1' })
-  assert.equal(ip.yes(), undefined)
-  assert.match(ip.dialog.outerHTML, /http:\/\/localhost:7311\//)
-})
-
-test('Windows Hello setup: the page offers the key and gives the chat message that confirms it', async () => {
-  const credentials = { create: async () => ({ rawId: buf('id'), response: { getPublicKey: () => buf('pk') } }) }
-  const { pg, sent, dialog, yes } = await openDecision({ '/api/ask': [true, { key: null }], '/api/passkey': [true, { code: '3f2a9c1b77de' }] }, { credentials })
-  await yes().fire('click')
-  await pg.button('Set up Windows Hello', dialog).fire('click')
-  assert.deepEqual(sent.at(-1), ['/api/passkey', { id: 'aWQ=', publicKey: 'cGs=' }])
-  assert.match(dialog.textContent, /Ardhan, yes: run ardhan passkey 3f2a9c1b77de/)
-})
-
 test('pause and cancel: one question, then exactly that run and action is sent; "keep it" sends nothing; a refusal is shown', async () => {
   const sent = []
   const replies = [[false, { error: 'it is not working now' }], [true, { text: 'Paused A-run' }]]
@@ -615,24 +566,134 @@ test('in Orca: why the board cannot be read is shown, and nobody is told to star
   }
 })
 
-test('in Orca: a decision shows the whole spec, and "Open in browser" instead of Windows Hello; a "no" to the link changes nothing', async () => {
-  let external = () => ({ opened: false, reason: 'cancelled' })
-  const o = await openInOrca({ runs: [SPEC_RUN], open: () => external() })
-  o.pg.$('needs').fire('click')
-  o.pg.button('Read and approve', o.dialog).fire('click')
-  const shown = o.dialog.textContent
-  assert.match(shown, /Login.*AC1: works.*Spec version abcdef012345/s)
-  assert.doesNotMatch(shown, /Windows Hello/)
-  const go = o.pg.button('Open in browser', o.dialog)
-  go.fire('click'); await tick()
-  assert.equal(o.dialog.textContent, shown)
-  go.fire('click'); await tick()
-  assert.deepEqual(o.opened, ['http://localhost:7399/', 'http://localhost:7399/'])
-  for (const refusal of [() => { throw new Error('not_permitted') }, () => ({ opened: false, reason: 'consent-unavailable' })]) {
-    external = refusal
-    go.fire('click'); await tick()
-    assert.match(o.dialog.textContent, /Orca could not open the browser\./)
+const waits = (id, decision, over = {}, wait = {}) => mk(id, { stage: 'ready', column: 'approve', ...over, wait: { ...YES, ask: `Decide ${id}`, ...wait, decision: { run: id, ...decision } } })
+const DECIDABLE = {
+  approve: waits('A-spec', { action: 'approve', sha: 'abcdef0123456789' }, { stage: 'approve', spec: SPEC_RUN.spec }),
+  answer: waits('A-ask', { action: 'answer', sha: 'q1' }, { stage: 'approve', column: 'answer' }, { kind: 'answer', questions: ['Which db?', 'Keep the API?'], does: 'Your words go to the planner.' }),
+  ship: waits('A-ship', { action: 'ship', sha: 'preview0123456789' }, SHIP),
+  resume: waits('A-paused', { action: 'resume', sha: 'stop1' }, { stage: 'paused' }),
+  needsInfo: waits('A-info', { action: 'resume', sha: 'stop2', note: true }, { stage: 'blocked', column: 'answer' }, { detail: 'Which of the two tables?' }),
+  post: waits('A-review-64', { action: 'post', sha: 'draft0123456789' }, { kind: 'review', draft: DRAFT }),
+}
+
+/** The page in Orca with the decision dialog of `run` open. `decided(body)` answers a POST; `sent` holds their paths and bodies. */
+async function decision(run, decided = () => [200, { text: `${run.id} done` }]) {
+  const sent = [], runs = [run]
+  const o = await openInOrca({ runs, reply: async (input) => {
+    if (input.method !== 'POST') return undefined
+    sent.push([input.path, JSON.parse(input.body)])
+    const out = await decided(JSON.parse(input.body))
+    return Array.isArray(out) ? { port: 7399, status: out[0], body: JSON.stringify(out[1]) } : out
+  } })
+  const reopen = () => { o.pg.$('needs').fire('click'); o.pg.find(o.dialog, (n) => n.tag === 'button' && n.attrs.class === 'main')[0].fire('click') }
+  reopen()
+  const field = () => o.pg.find(o.dialog, (n) => n.tag === 'textarea' && n.attrs.rows)[0]
+  const type = (words) => { const f = field(); f.value = words; f.fire('input') }
+  const click = async (word) => { await o.pg.button(word, o.dialog).fire('click'); await tick() }
+  const said = () => o.pg.find(o.dialog, (n) => n.attrs.role === 'alert').map((n) => n.textContent).join('')
+  const poll = async () => { o.pg.timers.at(-1).fn(); await tick() }
+  return { ...o, sent, runs, reopen, field, type, click, said, poll }
+}
+
+test('in Orca: each decision shows what is decided with its one button, sends exactly it once and shows the result', async () => {
+  for (const [run, word, title, shows, words] of [
+    [DECIDABLE.approve, 'Approve and start', 'Approved', /exactly this spec.*Login.*AC1: works.*Spec version abcdef012345/s],
+    [DECIDABLE.answer, 'Send answers', 'Answer accepted', /1\. Which db\?2\. Keep the API\?.*Your words go to the planner/s, 'SQLite'],
+    [DECIDABLE.ship, 'Mark ready', 'Marked ready', /PROJ-112: fix login.*Preview preview01234/s],
+    [DECIDABLE.resume, 'Resume', 'Resumed', /spec you approved/],
+    [DECIDABLE.post, 'Post review', 'Posted', /Verdict: approve.*finding one.*Draft draft0123456/s],
+  ]) {
+    let release
+    const o = await decision(run, () => new Promise((r) => { release = r }))
+    assert.match(o.dialog.textContent, shows, word)
+    assert.equal(o.pg.find(o.dialog, (n) => n.tag === 'button' && n.attrs.class === 'main').length, 1, word)
+    assert.deepEqual(o.sent, [])
+    if (words) o.type(words)
+    const button = o.pg.button(word, o.dialog)
+    const clicked = button.fire('click')
+    await tick()
+    assert.equal(button.disabled, true, word)
+    release([200, { text: `${run.id} done` }])
+    await clicked
+    await tick()
+    assert.deepEqual(o.sent, [['/api/decide', { run: run.id, action: run.wait.decision.action, sha: run.wait.decision.sha, ...(words && { text: words }) }]])
+    assert.match(o.dialog.textContent, new RegExp(`^${title}.*${run.id} done`), word)
   }
+})
+
+test('in Orca: a refused, failed or unanswered decision is said in the dialog, nothing is sent twice and the typed text stays', async () => {
+  let reply = [409, { error: 'This changed since you read it, so nothing was done. Read it again.' }]
+  const o = await decision(DECIDABLE.answer, () => reply)
+  o.type('SQLite')
+  await o.click('Send answers')
+  assert.equal(o.said(), 'This changed since you read it, so nothing was done. Read it again.')
+  assert.equal(o.pg.button('Send answers', o.dialog).disabled, false)
+  // the questions changed: the reopened dialog shows the new ones with the typed text
+  o.runs[0] = { ...DECIDABLE.answer, wait: { ...DECIDABLE.answer.wait, questions: ['Which cache?'], decision: { run: 'A-ask', action: 'answer', sha: 'q2' } } }
+  await o.poll()
+  o.dialog.close()
+  o.reopen()
+  assert.match(o.dialog.textContent, /1\. Which cache\?/)
+  assert.equal(o.field().value, 'SQLite')
+  reply = { port: 7399, lost: true }
+  await o.click('Send answers')
+  assert.equal(o.said(), 'No clear answer from Ardhan. Check the run before you try again.')
+  assert.equal(o.field().value, 'SQLite')
+  assert.deepEqual(o.sent.map(([, b]) => b.sha), ['q1', 'q2'])
+  o.runs[0] = mk('A-ask')
+  await o.poll()
+  o.dialog.close()
+  o.pg.$('needs').fire('click')
+  assert.match(o.dialog.textContent, /Nothing waits for you/)
+})
+
+test('in Orca: answers and notes go unchanged, are kept over refreshes, and are checked before anything is sent', async () => {
+  const o = await decision(DECIDABLE.needsInfo)
+  assert.match(o.dialog.textContent, /Which of the two tables\?.*Your note \(needed/s)
+  assert.equal(o.field().attrs.maxlength, undefined) // it would cut a pasted text without a word
+  for (const blank of ['', ' \n ']) {
+    o.type(blank)
+    await o.click('Resume')
+    assert.equal(o.said(), 'A note is needed: this run asked a question.')
+  }
+  o.type('x'.repeat(10_001))
+  await o.click('Resume')
+  assert.equal(o.said(), 'The text has 10001 characters; the limit is 10000. Shorten it.')
+  assert.deepEqual(o.sent, [])
+  const words = '--no "quotes" \'and\'\n  a second line'
+  o.type(words)
+  const field = o.field()
+  await o.poll()
+  await o.poll()
+  assert.equal(o.field(), field) // a refresh does not rebuild the dialog
+  assert.equal(field.value, words)
+  await o.click('Resume')
+  assert.equal(o.sent[0][1].text, words)
+  o.dialog.close()
+  o.reopen()
+  assert.equal(o.field().value, '') // sent: not offered again
+
+  const answer = await decision(DECIDABLE.answer)
+  await answer.click('Send answers')
+  assert.equal(answer.said(), 'Write your answers first.')
+  const optional = await decision(DECIDABLE.resume)
+  optional.type('  ')
+  await optional.click('Resume')
+  assert.deepEqual(optional.sent, [['/api/decide', { run: 'A-paused', action: 'resume', sha: 'stop1' }]])
+  assert.deepEqual(answer.sent, [])
+})
+
+test('in a plain browser there is no decision button: the message to copy, what can be read, and where the buttons are', async () => {
+  const words = Object.values(DECIDABLE).map((r) => r.wait.decision.action)
+  const pg = await open({ fetchImpl: ok({ ...BOARD, runs: Object.values(DECIDABLE) }) })
+  pg.$('needs').fire('click')
+  const dialog = pg.$('dialog')
+  for (const word of ['Read and approve', 'Approve and start', 'Answer', 'Send answers', 'Read and ship', 'Mark ready', 'Resume', 'Read and post', 'Post review']) assert.equal(pg.button(word, dialog), undefined, word)
+  assert.equal(dialog.textContent.match(/The buttons that decide this are in Orca/g).length, words.length)
+  assert.equal(pg.find(dialog, (n) => n.tag === 'button' && n.textContent === 'Copy message').length, words.length)
+  pg.button('Read the spec', dialog).fire('click')
+  assert.match(dialog.textContent, /Login.*AC1: works.*The buttons that decide this are in Orca.*Ardhan, yes ship/s)
+  assert.deepEqual(pg.find(dialog, (n) => n.tag === 'textarea' || (n.tag === 'button' && n.attrs.class === 'main')), [])
 })
 
 test('in Orca: links, proof pages and videos open in the browser with full addresses, and Copy message uses the frame', async () => {
@@ -677,10 +738,7 @@ test('in Orca: a lost board takes its port with it; no local link opens until an
   const click = async (node) => { node.fire('click'); await tick() }
   o.pg.run('A-build')
   o.pg.tab('Proof')
-  const proofPage = o.a('Open the full proof page', o.pg.panel)
-  o.pg.$('needs').fire('click')
-  o.pg.button('Read and approve', o.dialog).fire('click')
-  const go = o.pg.button('Open in browser', o.dialog)
+  const go = o.a('Open the full proof page', o.pg.panel)
   const gone = Promise.reject(new Error('timeout'))
   gone.catch(() => {})
   for (const failed of [{ error: 'The board could not start: it ended with code 2' }, { port: 7399, lost: true }, gone]) {
@@ -689,16 +747,13 @@ test('in Orca: a lost board takes its port with it; no local link opens until an
     reply = () => failed
     await poll()
     await click(go)
-    assert.match(o.dialog.textContent, /The board is not reachable\. Try again in a moment\./)
-    await click(proofPage)
+    assert.equal(o.pg.$('status').textContent, 'The board is not reachable. Try again in a moment.')
     assert.deepEqual(o.opened, [])
   }
   reply = () => ({ port: 7400, status: 200, body: JSON.stringify({ ...BOARD, runs }) })
   await poll()
   await click(go)
-  await click(proofPage)
-  assert.deepEqual(o.opened, ['http://localhost:7400/', 'http://localhost:7400/proof/A-build/index.html'])
-  assert.doesNotMatch(o.dialog.textContent, /not reachable/)
+  assert.deepEqual(o.opened, ['http://localhost:7400/proof/A-build/index.html'])
 })
 
 test('in Orca: a refused proof image keeps the port, so its link opens; a board that could not start takes it', async () => {

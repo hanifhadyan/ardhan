@@ -3,7 +3,7 @@
 import './own-temp.mjs' // first: `clean` and `_exec` delete old temporary files
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, cpSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, chmodSync, cpSync, readFileSync, existsSync, readdirSync, rmSync, utimesSync } from 'node:fs'
 import { spawn, spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { dirname, join, basename, relative, isAbsolute } from 'node:path'
@@ -2142,9 +2142,6 @@ function gatedPlanner(t) {
   let result = 'done', structured`))
   return (word = '') => writeFileSync(go, word)
 }
-const until = async (what) => {
-  for (const end = Date.now() + 30_000; !what(); await new Promise((r) => setTimeout(r, 50))) if (Date.now() > end) throw new Error(`never: ${what}`)
-}
 
 test('run --answer --background returns once the words are claimed, before the planning ends; a later failure leaves the same questions waiting', async () => {
   const t = await runSetup(specFile('none', '- Which module?'))
@@ -2160,12 +2157,12 @@ test('run --answer --background returns once the words are claimed, before the p
   assert.match(first.stdout, /Answer accepted/)
   assert.equal(t.get(id).stage, 'plan', 'the planner still works')
   release('fail')
-  await until(() => t.get(id).stage === 'approve')
+  assert.ok(await waitFor(() => t.get(id).stage === 'approve'))
   assert.deepEqual([t.get(id).goal, t.get(id).questions, t.get(id).questionsShownAt], [before.goal, ['Which module?'], before.questionsShownAt])
   rmSync(join(t.bin, 'go'))
   assert.equal(answer().status, 0)
   release()
-  await until(() => t.get(id).questions.length === 0 && !t.get(id).answering)
+  assert.ok(await waitFor(() => t.get(id).questions.length === 0 && !t.get(id).answering))
   assert.ok(t.get(id).goal.endsWith(`Their words:\n${words}`), t.get(id).goal)
 })
 
@@ -2181,6 +2178,85 @@ test('run --answer --background gives the refusal of the process it started, and
   await assert.rejects(cli(['run', '--answer', id, '--background', '--', 'the app one']), /ticket|issue|no ticket here/i)
   assert.deepEqual(t.get(id).goal, before.goal)
   assert.equal(t.get(id).stage, 'approve')
+})
+
+/** `ardhan ui` as the Orca worker starts it, over the test's home. `click(run, text)` sends the decision the board offers, as the page does. */
+async function orcaBoard(t) {
+  const secret = 'f0'.repeat(32)
+  const child = spawn(process.execPath, [CLI, 'ui', '--port', '0', '--until-stdin-ends'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  t.after(() => child.kill('SIGKILL'))
+  child.stdin.write(`${secret}\n`)
+  let out = ''
+  child.stdout.on('data', (d) => { out += d })
+  assert.ok(await waitFor(() => /localhost:\d+\//.test(out)), out)
+  const url = `http://127.0.0.1:${/localhost:(\d+)\//.exec(out)[1]}`
+  const click = async (id, text) => {
+    const d = (await (await fetch(`${url}/api/board`)).json()).runs.find((r) => r.id === id).wait.decision
+    const res = await fetch(`${url}/api/decide`, { method: 'POST', headers: { origin: url, 'content-type': 'application/json', 'x-ardhan-secret': secret }, body: JSON.stringify({ ...d, ...(text && { text }) }) })
+    const body = await res.json()
+    assert.equal(res.status, 200, body.error)
+    return [d.action, body.text]
+  }
+  return { child, click, secret }
+}
+const CLICKED = 'Clicked in the Ardhan page in Orca'
+
+test('a click approves through ardhan approve and start; a clicked answer keeps its words and its planning outlives a killed board', async (t) => {
+  const s = await runSetup(specFile('none'))
+  await cli(['plan', '--repo', s.repo, '--spec-file', s.file, 'set a to 3'])
+  const id = new Store().list(1)[0].id
+  const ui = await orcaBoard(t)
+  assert.equal((await ui.click(id))[0], 'approve')
+  assert.ok(await waitFor(() => s.get(id).stage === 'ready', 60_000), s.get(id).stage)
+  const run = s.get(id)
+  assert.deepEqual([run.approval.quote, run.approval.note, run.approval.sha256, Boolean(run.executor.pid)], [CLICKED, undefined, run.spec.sha256, true])
+
+  writeFileSync(s.file, specFile('none', '- Which module?'))
+  await cli(['run', '--repo', s.repo, '--spec-file', s.file, 'set a to 3 again'])
+  const asked = new Store().list(1)[0].id
+  const release = gatedPlanner(s)
+  const words = '--no-auto "quotes" \'and\'\n  `x` $HOME \\ end'
+  const [action, said] = await ui.click(asked, words)
+  assert.deepEqual([action, /Answer accepted/.test(said), s.get(asked).stage], ['answer', true, 'plan'], said)
+  ui.child.kill('SIGKILL')
+  release()
+  assert.ok(await waitFor(() => s.get(asked).stage === 'ready', 60_000), s.get(asked).stage)
+  assert.ok(s.get(asked).goal.endsWith(`Their words:\n${words}`), s.get(asked).goal)
+  // the secret was given on stdin and is kept nowhere
+  const files = readdirSync(process.env.ARDHAN_HOME, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
+  assert.ok(files.length > 0)
+  for (const f of files) assert.ok(!readFileSync(join(f.parentPath, f.name), 'utf8').includes(ui.secret), f.name)
+})
+
+test('a click resumes with the note unchanged, then marks the MR ready without a merge', async (t) => {
+  const s = await readyFixture({ forge: true })
+  try {
+    s.store.update(s.id, (x) => { Object.assign(x, { stage: 'paused', stageAt: Date.now(), paused: { reason: 'user', at: Date.now() } }) })
+    const ui = await orcaBoard(t)
+    const note = '--keep "a" under 100\n  and = `b` \'c\''
+    assert.equal((await ui.click(s.id, note))[0], 'resume')
+    assert.equal(s.get().corrections.at(-1).text, note)
+    assert.ok(await waitFor(() => s.get().stage === 'ready' && s.get().executor.endedAt, 60_000), s.get().stage)
+    await cli(['ship-preview', s.id, '--no-reviewer'])
+    s.store.update(s.id, (x) => { x.shipPreparedAt = Date.now() })
+    const [action, said] = await ui.click(s.id)
+    assert.deepEqual([action, /MR ready/.test(said)], ['ship', true], said)
+    assert.deepEqual([s.get().stage, s.get().ship.quote], ['done', CLICKED])
+    assert.match(s.mrCalls(), /^mr update .*--ready/m)
+    assert.doesNotMatch(s.mrCalls(), /^mr (merge|accept)\b|\/merge(\s|$)/m)
+  } finally { s.restore() }
+})
+
+test('a click posts the whole review draft through ardhan review-post, with no review-preview first', async (t) => {
+  const fx = await reviewFixture()
+  try {
+    const done = await cli(['review', '!7', '--repo', fx.api.dir, '--foreground'])
+    const id = /Run (A-\S+)/.exec(done.text)[1]
+    const ui = await orcaBoard(t)
+    assert.equal((await ui.click(id))[0], 'post')
+    const run = new Store().get(id)
+    assert.deepEqual([run.stage, run.review.posted.quote, fx.posts().length], ['done', CLICKED, 3])
+  } finally { fx.restore() }
 })
 
 test('run --answer: asks again when the re-plan still has an open question; stays at approve, nothing approved', async () => {

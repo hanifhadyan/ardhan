@@ -13,6 +13,7 @@ import { isApproval, isNamedYes } from './approval.js'
 import { tokenSummary } from './usage.js'
 import { BLOCKED, pauseText, realTestCases, todoItem } from './store.js'
 import { isQueued } from './queue.js'
+import { sha256 } from './review.js'
 
 const FINISHED = ['done', 'cancelled']
 const WAITING = ['approve', 'ready', 'ship', 'blocked', 'paused']
@@ -312,18 +313,39 @@ function mrOf(r) {
  */
 const yesOr = (r, yes, showMe) => (isNamedYes(yes, r.id) && isApproval(yes.replace(new RegExp(`(?<![\\w-])${r.id}(?![\\w-])`, 'g'), '')) ? yes : showMe)
 
+/** The review draft a yes would post: readable, and the one this run recorded (a file that changed since is not). Else null. */
+function draftOf(r, readers) {
+  const d = read(readers.draft, r.id)
+  return typeof d?.markdown === 'string' && d.markdown && d.sha256 === r.review?.sha256 ? d : null
+}
+
 /**
- * What the user can decide on the page for a run: `{ action: 'approve'|'ship'|'resume', run, sha }`, or null. `gone`: its engine died (queue.js engineGone). `sha` names exactly what they read (the
- * spec's sha256, the preview's id). Ship needs what `ardhan ship` needs: a prepared preview, a reviewer or none by choice, no local path in the proof.
+ * The one decision the page offers for a run: `{ action: 'approve'|'answer'|'ship'|'resume'|'post', run, sha, note? }`, or null.
+ * `gone`: its engine died (queue.js engineGone). `sha` names exactly what the user read: the spec's sha256, the question list, the
+ * preview's id, the draft's sha256, or for a resume the approved spec and this stop. `note`: a resume that needs the user's words.
+ * Ship needs what `ardhan ship` needs: a prepared preview, a reviewer or none by choice, no local path in the proof.
  */
-export function decisionOf(r, gone = false) {
-  if (!r || r.kind || waitsOnMainChat(r)) return null
-  // a block that asks something, and a branch that diverged, need more than a yes
-  const canGoOn = gone || (r.stage === 'paused' && r.paused?.reason !== 'remote_diverged') || (r.stage === 'blocked' && r.blocked?.reason !== 'needs_info')
-  if (canGoOn) return r.approval && r.approval.sha256 === r.spec?.sha256 ? { action: 'resume', run: r.id, sha: r.spec.sha256 } : null
-  if (r.stage === 'approve') return r.spec?.sha256 && !r.questions?.length ? { action: 'approve', run: r.id, sha: r.spec.sha256 } : null
+export function decisionOf(r, gone = false, readers = {}) {
+  if (!r || waitsOnMainChat(r) || isQueued(r)) return null
+  const decision = (action, sha) => ({ action, run: r.id, sha })
+  if (r.kind === 'review') {
+    const d = r.stage === 'ready' && (r.reviewPreparedAt || r.reviewShownAt) ? draftOf(r, readers) : null
+    return d && decision('post', d.sha256)
+  }
+  if (r.kind) return null
+  // a branch that diverged needs more than a click
+  const canGoOn = gone || (r.stage === 'paused' && r.paused?.reason !== 'remote_diverged') || r.stage === 'blocked'
+  if (canGoOn) {
+    if (!r.approval || r.approval.sha256 !== r.spec?.sha256) return null
+    const stop = [r.spec.sha256, r.stage, r.stageAt, r.paused?.reason, r.paused?.at, r.blocked?.reason, r.blocked?.detail]
+    return { ...decision('resume', sha256(JSON.stringify(stop))), ...(r.stage === 'blocked' && r.blocked?.reason === 'needs_info' && { note: true }) }
+  }
+  if (r.stage === 'approve') {
+    if (!r.questions?.length) return r.spec?.sha256 ? decision('approve', r.spec.sha256) : null
+    return asking(r) && r.questionsShownAt ? decision('answer', sha256(JSON.stringify(r.questions))) : null
+  }
   const p = r.shipPreview
-  return ['ready', 'ship'].includes(r.stage) && r.shipPreparedAt && p?.id && (p.reviewer || p.noReviewer) && !proofWarning(p, 'mr-section.md') ? { action: 'ship', run: r.id, sha: p.id } : null
+  return ['ready', 'ship'].includes(r.stage) && r.shipPreparedAt && p?.id && (p.reviewer || p.noReviewer) && !proofWarning(p, 'mr-section.md') ? decision('ship', p.id) : null
 }
 
 /** What the user says to Ardhan about a waiting run, and what it does: `{ kind: answer|yes, ask, questions, message, does }`. */
@@ -337,8 +359,12 @@ function waitOf(r, { name, mr, you, panel }) {
   }
   if (waitsOnMainChat(r)) return { ...base, kind: 'yes', ask: why(r), does: you.replace(/^You: /, ''), message: `Ardhan, ${r.mainChat.movedTo ? 'resume with a note to check the new commits of' : `${[testerCounts(r)['not-run'] && 'run the not-run real-test cases', testerCounts(r).fail && 'fix the failed ones'].filter(Boolean).join(', then ')} of`} ${at}.` }
   if (r.stage === 'approve') return { ...base, kind: 'yes', ask: 'Approve the spec', does: 'Shows the spec to read; approving it starts the run.', message: `Ardhan, show me the spec of ${at}.` }
-  if (r.stage === 'blocked') return { ...base, kind: 'answer', ask: `Blocked: ${BLOCKED[r.blocked?.reason] ?? r.blocked?.reason ?? 'unknown'}`, detail: blockedText({ detail: r.blocked?.detail }, worktrees(r)),
-    does: decisionOf(r) ? 'Resume tries again from the last saved step. To change something first, tell Ardhan in the chat.' : 'Tell Ardhan in the chat what to do.', message: `Ardhan, my decision for ${name} (${r.id}):\n` }
+  if (r.stage === 'blocked') {
+    const d = decisionOf(r)
+    // a question is shown whole: the note answers it
+    return { ...base, kind: 'answer', ask: `Blocked: ${BLOCKED[r.blocked?.reason] ?? r.blocked?.reason ?? 'unknown'}`, detail: blockedText({ detail: r.blocked?.detail }, worktrees(r), r.blocked?.reason === 'needs_info' ? Infinity : undefined),
+      does: !d ? 'Tell Ardhan in the chat what to do.' : d.note ? 'Resume goes on from the last saved step with your note as the answer.' : 'Resume tries again from the last saved step, with your note when you add one.', message: `Ardhan, my decision for ${name} (${r.id}):\n` }
+  }
   if (r.stage === 'paused') return { ...base, kind: 'yes', ask: why(r), does: you.replace(/^You: /, ''), message: `Ardhan, resume ${at}.` }
   if (r.kind === 'resolve') return { ...base, kind: 'yes', ask: 'Push the merge?', does: 'Shows the merge; a yes after it pushes it to the MR branch.', message: `Ardhan, show me the merge of ${at}.` }
   if (r.kind === 'review') {
@@ -440,9 +466,8 @@ function panelOf(r, readers) {
   const images = imagesOf(r.id, readers)
   const withImages = Object.keys(images).length ? { images } : {}
   if (r.kind === 'review') {
-    const d = read(readers.draft, r.id)
-    // only the draft this run recorded (by its sha256): a file that changed since is not what a yes would post
-    return typeof d?.markdown === 'string' && d.markdown && d.sha256 === r.review?.sha256 ? { draft: { markdown: d.markdown, verdict: r.review?.verdict, counts: r.review?.counts, prepared: Boolean(r.reviewPreparedAt) }, ...withImages } : {}
+    const d = draftOf(r, readers)
+    return d ? { draft: { markdown: d.markdown, verdict: r.review?.verdict, counts: r.review?.counts, prepared: Boolean(r.reviewPreparedAt) }, ...withImages } : {}
   }
   const p = r.shipPreview
   if (r.kind || !p) return {}
@@ -466,7 +491,10 @@ const MEDIA = /\.(?:png|jpe?g|gif|webp|webm|mp4)$/i // what the page can show
 const workName = (id) => { const n = /^A-(?!\d)[\w-]*?-(\d+)(?:-\d+)?$/.exec(id)?.[1]; return n ? `Work ${n}` : 'Work' }
 
 function runEntry(r, { lines, runs, readers, now, baseline }) {
-  const panel = panelOf(r, readers)
+  // one read of a waiting draft: the panel and the decision speak of the same text
+  const draft = r.kind === 'review' && (r.stage === 'ready' || r.stage === 'ship') ? read(readers.draft, r.id) : undefined
+  const once = { ...readers, draft: () => draft }
+  const panel = panelOf(r, once)
   const name = r.kind === 'audit' ? 'Audit' : r.ticket?.ref || KEY.exec(runTitle(r))?.[0] || workName(r.id)
   const mr = mrOf(r)
   const you = lines.at(-1)
@@ -474,6 +502,7 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
   // its engine died without ending the run (a crash, a restart): its steps and agents still read "running", but nobody works on it
   const stopped = !waiting && r.stage !== 'done' && Boolean(r.executor?.pid) && !r.executor.endedAt && read(readers.alive, r.executor.pid) === false
   const usage = usageEntry(r, now, baseline)
+  const decision = waiting || stopped ? decisionOf(r, stopped, once) : null
   const guide = new Map((Array.isArray(r.reviewGuide) ? r.reviewGuide : []).map((g) => [g?.file, quote(g?.check, worktrees(r))])) // what the reviewer says to look at
   // the engine's rule: an earlier finished review (it saved a draft) of the same MR, whichever clone it ran from (mrKey: host, project, number)
   const key = r.kind === 'review' ? mrKey(r.mr?.url) : null
@@ -488,8 +517,8 @@ function runEntry(r, { lines, runs, readers, now, baseline }) {
     repairs: repairsOf(r),
     live: stopped ? 'Stopped: its engine is gone' : lines[0].replace(/^▶ NOW\s+/, ''),
     you,
-    ...(waiting && { at: r.ready?.at ?? r.paused?.at ?? r.stageAt ?? r.updatedAt, why: why(r), wait: { ...waitOf(r, { name, mr, you, panel }), ...(decisionOf(r) && { decision: decisionOf(r) }) } }),
-    ...(stopped && { at: r.updatedAt, wait: { kind: 'yes', ask: 'Stopped: its engine is gone', questions: [], does: 'Continues the run from its last saved step.', message: `Ardhan, resume ${name} (${r.id}${mr ? `, ${mr.word} ${mr.ref}` : ''}).`, ...(decisionOf(r, true) && { decision: decisionOf(r, true) }) } }),
+    ...(waiting && { at: r.ready?.at ?? r.paused?.at ?? r.stageAt ?? r.updatedAt, why: why(r), wait: { ...waitOf(r, { name, mr, you, panel }), ...(decision && { decision }) } }),
+    ...(stopped && { at: r.updatedAt, wait: { kind: 'yes', ask: 'Stopped: its engine is gone', questions: [], does: 'Continues the run from its last saved step.', message: `Ardhan, resume ${name} (${r.id}${mr ? `, ${mr.word} ${mr.ref}` : ''}).`, ...(decision && { decision }) } }),
     can: r.stage === 'done' ? [] : [...(!r.kind && !waiting && !stopped && r.executor?.pid && !r.executor.endedAt ? ['pause'] : []), 'cancel'], // what the page can stop
     timeline: timelineOf(r, { stopped }),
     proof: proofOf(r, readers),

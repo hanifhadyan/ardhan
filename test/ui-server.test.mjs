@@ -9,8 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Store } from '../src/store.js'
-import { createHash, generateKeyPairSync, sign } from 'node:crypto'
-import { confirmPasskey } from '../src/passkey.js'
+import { createHash } from 'node:crypto'
 import { startUi } from '../src/ui-server.js'
 import { SCRIPT_SHA256 } from '../src/proof-report.js'
 import { main } from '../bin/ardhan.mjs'
@@ -439,74 +438,158 @@ test('POST /api/roles: only this page can save, only offered models; the rest of
   })
 })
 
-test('a signed yes: runs only for the exact spec or preview that was read, and for nothing the board does not offer', async () => {
+const SECRET = 'a'.repeat(64)
+
+/** A server that can act, with the worker's secret unless `secret` is given. `decide` posts to /api/decide as the worker does. */
+async function withActing(store, fn, { act, secret = SECRET } = {}) {
+  const acted = []
+  const server = await startUi({ store, port: 0, secret, act: act ?? (async (d) => { acted.push(d); return { ok: true, text: 'done it' } }) })
+  const { port } = server.address()
+  const own = `http://127.0.0.1:${port}`
+  const post = async (body, { path = '/api/decide', origin = own, key = SECRET } = {}) => {
+    const r = await fetch(own + path, { method: 'POST', headers: { origin, 'content-type': 'application/json', ...(key !== null && { 'x-ardhan-secret': key }) }, body: typeof body === 'string' ? body : JSON.stringify(body) })
+    const text = await r.text()
+    try { return [r.status, JSON.parse(text)] } catch { return [r.status, text] }
+  }
+  const decisions = async () => Object.fromEntries(JSON.parse((await get(port, { path: '/api/board' })).body).runs.map((r) => [r.id, r.wait?.decision]))
+  try { await fn({ port, post, acted, decisions }) } finally { server.close(); server.closeAllConnections() }
+}
+
+const SPEC_SHA = 'a'.repeat(64)
+const spec = { title: 't', text: '# t', sha256: SPEC_SHA }
+/** One waiting run for each decision, and one of each kind that has none. */
+function waitingRuns(home) {
+  const store = new Store(home)
+  const put = (id, over) => store.save({ id, goal: 'g', repo: '/r', createdAt: 1, updatedAt: 1, steps: [], history: [], agents: [], notes: [], ...over })
+  const preview = { id: 'p1', head: 'h', reviewer: 'sam', title: 't', body: 'b', commits: '', stat: '' }
+  const approval = { sha256: SPEC_SHA }
+  put('A-spec', { stage: 'approve', spec })
+  put('A-ask', { stage: 'approve', questions: ['q?'], questionsShownAt: 2, spec })
+  put('A-ship', { stage: 'ready', shipPreparedAt: 1, shipPreview: preview })
+  put('A-paused', { stage: 'paused', stageAt: 5, paused: { reason: 'user', at: 5 }, spec, approval })
+  put('A-info', { stage: 'blocked', stageAt: 5, blocked: { reason: 'needs_info', detail: 'which one?' }, spec, approval })
+  const draft = '# Review of !1\n\n- one'
+  mkdirSync(join(home, 'reviews'), { recursive: true })
+  writeFileSync(join(home, 'reviews', 'A-review.md'), draft)
+  writeFileSync(join(home, 'reviews', 'A-review.json'), '{}')
+  put('A-review', { kind: 'review', stage: 'ready', reviewPreparedAt: 2, review: { verdict: 'approve', counts: {}, sha256: createHash('sha256').update(draft).digest('hex') } })
+  put('A-lone', { stage: 'ready', shipPreparedAt: 1, shipPreview: { ...preview, reviewer: undefined } })
+  put('A-diverged', { stage: 'paused', paused: { reason: 'remote_diverged', at: 5 }, spec, approval })
+  put('A-main', { stage: 'review', mainChat: { cases: [], head: 'h' }, spec, approval })
+  put('A-merge', { kind: 'resolve', stage: 'ready', ready: { head: 'h', at: 1 } })
+  return store
+}
+
+test('/api/decide takes a decision only with the worker\'s secret: 403 without it, with a wrong one and on a board started without one', async () => {
   await withHome(async ({ home }) => {
-    const store = new Store(home)
-    const base = { goal: 'g', repo: '/r', createdAt: 1, updatedAt: 1 }
-    const put = (id, over) => { store.save({ steps: [], history: [], agents: [], ...base, id, ...over }); return id }
-    put('A-spec', { stage: 'approve', spec: { title: 't', text: '# t', sha256: 'a'.repeat(64) } })
-    put('A-ask', { stage: 'approve', questions: ['q?'], spec: { title: 't', text: '# t', sha256: 'a'.repeat(64) } })
-    const preview = { id: 'p1', head: 'h', reviewer: 'sam', title: 't', body: 'b', commits: '', stat: '' }
-    put('A-ship', { stage: 'ready', shipPreparedAt: 1, shipPreview: preview })
-    put('A-lone', { stage: 'ready', shipPreparedAt: 1, shipPreview: { ...preview, reviewer: undefined } })
-    put('A-done', { stage: 'done', shipPreparedAt: 1, shipPreview: preview })
-    const acted = []
-    const act = async (d) => { acted.push(d); return d.action === 'ship' ? { ok: false, text: 'the branch changed' } : { ok: true, text: 'started' } }
-    const server = await startUi({ store, port: 0, act })
-    try {
-      const { port } = server.address()
-      const origin = `http://localhost:${port}`
-      const post = async (path, body, from = origin) => { const r = await fetch(`${origin.replace('localhost', '127.0.0.1')}${path}`, { method: 'POST', headers: { origin: from, 'content-type': 'application/json' }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) } }
-      const own = `http://127.0.0.1:${port}` // fetch sends this Host; a signature still has to come from the localhost page
-      const spec = { action: 'approve', run: 'A-spec', sha: 'a'.repeat(64) }
-      assert.equal((await post('/api/ask', spec, 'https://evil.example')).status, 403)
-      assert.equal((await post('/api/ask', spec, own)).key, null)
-      const k = generateKeyPairSync('ec', { namedCurve: 'P-256' })
-      const { code } = await post('/api/passkey', { id: 'aWQ=', publicKey: k.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }, own)
-      assert.equal((await post('/api/ask', spec, own)).key, null) // offered only
-      confirmPasskey(home, code)
-      const answer = ({ challenge }) => {
-        const clientData = Buffer.from(JSON.stringify({ type: 'webauthn.get', challenge: Buffer.from(challenge, 'base64').toString('base64url'), origin }))
-        const authData = Buffer.concat([createHash('sha256').update('localhost').digest(), Buffer.from([5, 0, 0, 0, 0])])
-        return post('/api/yes', { clientData: clientData.toString('base64'), authData: authData.toString('base64'), signature: sign('sha256', Buffer.concat([authData, createHash('sha256').update(clientData).digest()]), k.privateKey).toString('base64') }, own)
-      }
-      for (const bad of [{ ...spec, sha: 'b'.repeat(64) }, { ...spec, action: 'ship' }, { ...spec, run: 'A-ask' }, { action: 'ship', run: 'A-lone', sha: 'p1' }, { action: 'ship', run: 'A-done', sha: 'p1' }, { ...spec, run: '../x' }, {}]) assert.equal((await post('/api/ask', bad, own)).status, 409, JSON.stringify(bad))
-      assert.equal((await post('/api/yes', { ...spec }, own)).status, 403)
-      const early = await post('/api/ask', spec, own)
-      store.update('A-spec', (r) => { r.spec.sha256 = 'c'.repeat(64) })
-      assert.equal((await answer(early)).status, 409) // the spec changed after it was read
+    const store = waitingRuns(home)
+    const record = () => readFileSync(store.path('A-spec'), 'utf8')
+    const before = record()
+    const body = { run: 'A-spec', action: 'approve', sha: SPEC_SHA }
+    await withActing(store, async ({ post, acted }) => {
+      for (const key of [null, '', 'b'.repeat(64), SECRET.slice(1), `${SECRET}a`]) assert.equal((await post(body, { key }))[0], 403, String(key))
+      for (const origin of ['https://evil.example', 'null']) assert.equal((await post(body, { origin }))[0], 403, origin) // the Origin check stays
+      for (const path of ['/api/ask', '/api/yes', '/api/passkey']) assert.equal((await post(body, { path }))[0], 405, path)
       assert.deepEqual(acted, [])
-      const now = { ...spec, sha: 'c'.repeat(64) }
-      const yes = await answer(await post('/api/ask', { ...now, extra: 1 }, own))
-      assert.deepEqual([yes.status, yes.text, acted], [200, 'started', [now]])
-      const refused = await answer(await post('/api/ask', { action: 'ship', run: 'A-ship', sha: 'p1' }, own))
-      assert.deepEqual([refused.status, refused.error], [409, 'the branch changed'])
-      const { runs } = JSON.parse((await get(port, { path: '/api/board' })).body)
-      const of = (id) => runs.find((r) => r.id === id)
-      assert.deepEqual([of('A-spec').wait.decision, of('A-spec').spec, of('A-ask').wait.decision, of('A-ask').spec, of('A-ship').wait.decision.sha, of('A-lone').wait.decision], [now, '# t', undefined, undefined, 'p1', undefined])
-    } finally { server.close(); server.closeAllConnections() }
-    await withServer(store, async (port) => assert.equal((await get(port, { method: 'POST', path: '/api/ask' })).status, 405)) // nothing to act with: no route
+      assert.equal(record(), before)
+      assert.deepEqual(await post(body), [200, { text: 'done it' }])
+      assert.deepEqual(acted, [body])
+    })
+    // no secret at all, and one that never arrived on stdin
+    for (const secret of [null, Promise.resolve(undefined)]) await withActing(store, async ({ post, acted }) => {
+      for (const key of [SECRET, '', 'undefined', 'null']) assert.equal((await post(body, { key }))[0], 403, key)
+      assert.deepEqual(acted, [])
+    }, { secret })
+    assert.equal(record(), before)
+    await withServer(store, async (port) => assert.equal((await get(port, { method: 'POST', path: '/api/decide' })).status, 405)) // nothing to act with: no route
   })
 })
 
-test('/api/stop: only this page, only pause or cancel of a run that exists; a resume needs the signature', async () => {
+test('the board offers one decision for each waiting run, and none where a click cannot take it', async () => {
   await withHome(async ({ home }) => {
-    const store = new Store(home)
-    store.save({ id: 'A-run', goal: 'g', repo: '/r', createdAt: 1, updatedAt: 1, steps: [], history: [], agents: [], stage: 'paused', paused: { reason: 'user', at: 1 }, spec: { title: 't', text: 't', sha256: 'a'.repeat(64) }, approval: { sha256: 'a'.repeat(64) } })
-    const acted = []
-    const server = await startUi({ store, port: 0, act: async (d) => { acted.push(d); return { ok: d.action === 'cancel', text: 'said' } } })
-    try {
-      const { port } = server.address()
-      const own = `http://127.0.0.1:${port}`
-      const post = async (path, body, origin = own) => { const r = await fetch(own + path, { method: 'POST', headers: { origin, 'content-type': 'application/json' }, body: JSON.stringify(body) }); return [r.status, await r.json()] }
-      assert.equal((await post('/api/stop', { run: 'A-run', action: 'cancel' }, 'https://evil.example'))[0], 403)
-      for (const bad of [{ run: 'A-run', action: 'resume' }, { run: 'A-run', action: 'ship' }, { run: 'A-no', action: 'cancel' }, { run: ['A-run'], action: 'cancel' }, { run: '../A-run', action: 'cancel' }, {}]) assert.equal((await post('/api/stop', bad))[0], 400, JSON.stringify(bad))
+    await withActing(waitingRuns(home), async ({ decisions }) => {
+      const of = await decisions()
+      assert.deepEqual(Object.fromEntries(Object.entries(of).map(([id, d]) => [id, d && [d.action, Boolean(d.note)]])), {
+        'A-spec': ['approve', false], 'A-ask': ['answer', false], 'A-ship': ['ship', false], 'A-paused': ['resume', false], 'A-info': ['resume', true], 'A-review': ['post', false],
+        'A-lone': undefined, 'A-diverged': undefined, 'A-main': undefined, 'A-merge': undefined })
+    })
+  })
+})
+
+test('a decision is refused as changed, and runs nothing, once the spec, preview, draft, questions or stop is not the one shown', async () => {
+  await withHome(async ({ home }) => {
+    const store = waitingRuns(home)
+    await withActing(store, async ({ post, acted, decisions }) => {
+      const of = await decisions()
+      store.update('A-spec', (r) => { r.spec.sha256 = 'c'.repeat(64) })
+      store.update('A-ship', (r) => { r.shipPreview.id = 'p2' })
+      store.update('A-ask', (r) => { r.questions = ['another?'] })
+      store.update('A-paused', (r) => { r.stageAt = 6 })
+      store.update('A-info', (r) => { r.blocked.detail = 'and the other one?' })
+      writeFileSync(join(home, 'reviews', 'A-review.md'), '# another draft')
+      for (const d of [of['A-spec'], of['A-ship'], of['A-ask'], of['A-paused'], of['A-info'], of['A-review']]) {
+        const [code, out] = await post({ ...d, text: 'x' })
+        assert.deepEqual([code, /^This changed since you read it/.test(out.error)], [409, true], d.action)
+      }
+      for (const bad of [{ run: 'A-lone', action: 'ship', sha: 'p1' }, { ...of['A-spec'], run: '../x' }, { ...of['A-spec'], action: 'ship' }, {}]) assert.equal((await post(bad))[0], 409, JSON.stringify(bad))
       assert.deepEqual(acted, [])
-      assert.deepEqual(await post('/api/stop', { run: 'A-run', action: 'cancel', extra: 1 }), [200, { text: 'said' }])
-      assert.deepEqual(await post('/api/stop', { run: 'A-run', action: 'pause' }), [409, { error: 'said' }])
-      assert.deepEqual(acted, [{ action: 'cancel', run: 'A-run' }, { action: 'pause', run: 'A-run' }])
-      assert.deepEqual(await post('/api/ask', { action: 'resume', run: 'A-run', sha: 'a'.repeat(64) }), [200, { key: null }])
-      assert.equal((await post('/api/yes', { action: 'resume', run: 'A-run', sha: 'a'.repeat(64) }))[0], 403)
-    } finally { server.close(); server.closeAllConnections() }
+    })
+  })
+})
+
+test('the text of a decision: required for answers and needs_info, passed on unchanged, never cut', async () => {
+  await withHome(async ({ home }) => {
+    await withActing(waitingRuns(home), async ({ post, acted, decisions }) => {
+      const of = await decisions()
+      for (const id of ['A-ask', 'A-info']) for (const text of [undefined, '', ' \n\t']) assert.equal((await post({ ...of[id], text }))[0], 400, `${id} ${JSON.stringify(text)}`)
+      for (const text of [5, ['x'], 'a\0b']) assert.equal((await post({ ...of['A-ask'], text }))[0], 400, JSON.stringify(text))
+      const [code, long] = await post({ ...of['A-ask'], text: 'x'.repeat(10_001) })
+      assert.deepEqual([code, long.error], [400, 'The text has 10001 characters; the limit is 10000. Nothing was done.'])
+      assert.deepEqual(acted, [])
+      const words = `--no-auto "a" 'b'\n  ${'é'.repeat(9900)}` // over 4096 bytes: only this route takes them
+      assert.equal((await post({ ...of['A-ask'], text: words, extra: 1 }))[0], 200)
+      assert.equal((await post({ ...of['A-paused'], text: '  ' }))[0], 200) // blank: no note
+      assert.deepEqual(acted, [{ action: 'answer', run: 'A-ask', sha: of['A-ask'].sha, text: words }, { action: 'resume', run: 'A-paused', sha: of['A-paused'].sha }])
+      assert.equal((await post({ ...of['A-ask'], text: 'y'.repeat(70_000) }))[0], 400)
+      assert.equal((await post('{"x":"' + 'y'.repeat(5000) + '"}', { path: '/api/stop' }))[0], 400)
+      assert.equal(acted.length, 2)
+    })
+  })
+})
+
+test('two clicks on one run: one is carried out, the other refused; a failed one says why and can be clicked again', async () => {
+  await withHome(async ({ home }) => {
+    let release, ran = 0
+    const act = () => new Promise((resolve) => { ran++; release = resolve })
+    await withActing(waitingRuns(home), async ({ post, decisions }) => {
+      const d = (await decisions())['A-spec']
+      const first = post(d)
+      while (!release) await new Promise((r) => setTimeout(r, 10))
+      const [code, second] = await post(d)
+      assert.deepEqual([code, second.error, ran], [409, 'Another click on this run is being carried out, so nothing was done.', 1])
+      release({ ok: false, text: 'the start failed' })
+      assert.deepEqual(await first, [409, { error: 'the start failed' }])
+      release = null
+      const again = post(d)
+      while (!release) await new Promise((r) => setTimeout(r, 10))
+      release({ ok: true, text: 'started' })
+      assert.deepEqual(await again, [200, { text: 'started' }])
+    }, { act })
+  })
+})
+
+test('/api/stop: only this page, only pause or cancel of a run that exists; it needs no secret', async () => {
+  await withHome(async ({ home }) => {
+    const store = waitingRuns(home)
+    const acted = []
+    await withActing(store, async ({ post }) => {
+      const stop = (body, o) => post(body, { path: '/api/stop', key: null, ...o })
+      assert.equal((await stop({ run: 'A-paused', action: 'cancel' }, { origin: 'https://evil.example' }))[0], 403)
+      for (const bad of [{ run: 'A-paused', action: 'resume' }, { run: 'A-paused', action: 'ship' }, { run: 'A-no', action: 'cancel' }, { run: ['A-paused'], action: 'cancel' }, { run: '../A-paused', action: 'cancel' }, {}]) assert.equal((await stop(bad))[0], 400, JSON.stringify(bad))
+      assert.deepEqual(acted, [])
+      assert.deepEqual(await stop({ run: 'A-paused', action: 'cancel', extra: 1 }), [200, { text: 'said' }])
+      assert.deepEqual(await stop({ run: 'A-paused', action: 'pause' }), [409, { error: 'said' }])
+      assert.deepEqual(acted, [{ action: 'cancel', run: 'A-paused' }, { action: 'pause', run: 'A-paused' }])
+    }, { act: async (d) => { acted.push(d); return { ok: d.action === 'cancel', text: 'said' } } })
   })
 })

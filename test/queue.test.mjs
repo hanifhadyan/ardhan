@@ -66,14 +66,16 @@ test('queueTask: quotes survive in the task, a refusal is told, other systems ge
   assert.equal(await queueTask(null, 'x', 'linux').isOn(), false)
 })
 
-test('board: a working run can be paused, any unfinished one cancelled; a resume is offered only with an approved spec and nothing left to decide', () => {
+test('board: a working run can be paused, any unfinished one cancelled; a resume is offered only with an approved spec and on a run a click can take on', () => {
   const alive = { alive: (pid) => pid === 7 }
   const of = (r) => board({ list: () => [r] }, { now: NOW, readers: alive }).runs[0]
   assert.deepEqual([of(live('A1')).can, of(run('A1')).can, of(dead('A1', { queue: undefined })).can, of(live('A1', { kind: 'review' })).can], [['pause', 'cancel'], ['cancel'], ['cancel'], ['cancel']])
   assert.deepEqual(of(run('A1', { stage: 'done' })).can, [])
   const paused = (reason) => run('A1', { queue: undefined, stage: 'paused', paused: { reason, at: 1 } })
   assert.equal(of(paused('user')).why, 'Paused by you')
-  assert.deepEqual(of(paused('user')).wait.decision, { action: 'resume', run: 'A1', sha: 'x' })
-  assert.deepEqual(of(dead('A1', { queue: undefined })).wait.decision, { action: 'resume', run: 'A1', sha: 'x' })
-  for (const r of [paused('remote_diverged'), { ...paused('user'), approval: null }, { ...paused('user'), kind: 'review' }, run('A1', { stage: 'blocked', blocked: { reason: 'needs_info' } }), live('A1'), run('A1', { stage: 'cancelled' })]) assert.notEqual(decisionOf(r)?.action, 'resume')
+  const resume = { action: 'resume', run: 'A1' }
+  for (const { sha, ...d } of [of(paused('user')).wait.decision, of(dead('A1', { queue: undefined })).wait.decision]) assert.deepEqual([d, /^[0-9a-f]{64}$/.test(sha)], [resume, true])
+  assert.equal(decisionOf(run('A1', { queue: undefined, stage: 'blocked', blocked: { reason: 'needs_info' } })).note, true) // the question needs words
+  assert.equal(decisionOf(run('A1')), null) // queued: it starts by itself, so a late click must not take it again
+  for (const r of [paused('remote_diverged'), { ...paused('user'), approval: null }, { ...paused('user'), kind: 'review' }, live('A1'), run('A1', { stage: 'cancelled' })]) assert.notEqual(decisionOf(r)?.action, 'resume')
 })

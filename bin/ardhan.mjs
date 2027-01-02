@@ -18,7 +18,8 @@
 //   ardhan board --json                                 every run at a glance: needs you, running, recent (JSON)
 //   ardhan usage [--days N]                             new, cached and output tokens, model calls and agents over all runs, by project, role and model
 //   ardhan ui [--port N] [--until-stdin-ends]           the same as a local web page on 127.0.0.1 (default 7311)
-//                                                       --until-stdin-ends: stop when stdin closes, for a program that starts it (the Orca plugin)
+//                                                       --until-stdin-ends: stop when stdin closes, for a program that starts it (the Orca plugin). Its first line on
+//                                                       stdin is the secret a decision on the page must carry; without one the page decides nothing
 //   ardhan passkey CODE                                 let the Windows Hello key with this code say yes on that page (only after the user's own message names it)
 //   ardhan queue [RUN]                                  start an approved run as soon as one of two slots and its repo are free (also goes on after a usage limit); no RUN: list the queue
 //   ardhan queue on | off                               the Windows background task that moves the queue every minute (`queue tick` is one step)
@@ -663,23 +664,45 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       const port = a.flags.port === undefined ? 7311 : Number(a.flags.port)
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`bad --port ${a.flags.port}`)
       const { startUi } = await import('../src/ui-server.js') // on 127.0.0.1 only
-      // a yes the user signed on the page runs the same commands as a yes in the chat, with all their checks
-      const cli = (...args) => h.run([process.execPath, SELF, ...args, '--host', h.host], { timeoutMs: 1_800_000 })
-      const act = async ({ action, run, sha }) => {
-        const quote = ['--quote', 'Dashboard: confirmed with Windows Hello']
-        const queue = action === 'approve' && await queueTask(h.run, SELF).isOn()
-        let r = action === 'pause' ? await cli('stop', run, '--pause') : action === 'cancel' ? await cli('stop', run) : action === 'resume' ? await cli('resume', run)
-          : action === 'approve' ? await cli('approve', run, '--sha', sha, ...quote) : await cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote)
-        if (action === 'approve' && r.code === 0) r = await cli(queue ? 'queue' : 'start', run)
+      // a click on the page runs the same commands as a yes in the chat, with all their checks. `--host` goes first: all after `--` is text
+      const cli = (...args) => h.run([process.execPath, SELF, '--host', h.host, ...args], { timeoutMs: 1_800_000 })
+      const quote = ['--quote', 'Clicked in the Ardhan page in Orca']
+      const command = {
+        pause: ({ run }) => cli('stop', run, '--pause'),
+        cancel: ({ run }) => cli('stop', run),
+        resume: ({ run, text }) => cli('resume', run, ...(text ? [`--note=${text}`] : [])), // `=`: a note may start with `--`
+        answer: ({ run, text }) => cli('run', '--answer', run, '--background', '--', text),
+        post: ({ run, sha }) => cli('review-post', run, '--sha', sha, ...quote),
+        ship: ({ run, sha }) => cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote),
+        approve: async ({ run, sha }) => {
+          const queue = await queueTask(h.run, SELF).isOn()
+          h.store.update(run, (x) => { delete x.approvalFrom }) // an unused chat yes must not be recorded as the words of this click
+          const r = await cli('approve', run, '--sha', sha, ...quote)
+          return r.code === 0 ? cli(queue ? 'queue' : 'start', run) : r
+        },
+      }
+      const act = async (decision) => {
+        const r = await command[decision.action](decision)
         return { ok: r.code === 0, text: ((r.code !== 0 && r.stderr.trim()) || r.stdout.trim()).slice(-600) }
       }
+      // the worker writes its secret as the first line of stdin: read beside the start, never before it
+      let told
+      const secret = a.flags['until-stdin-ends'] ? new Promise((resolve) => { told = resolve }) : undefined
       try {
-        const server = await startUi({ store: h.store, port, act, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
+        const server = await startUi({ store: h.store, port, act, secret, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
         out(`Ardhan board: http://localhost:${server.address().port}/ (Ctrl-C to stop)`)
         // only once it listens: a port that is taken must still exit. An end that came earlier is still delivered.
         if (a.flags['until-stdin-ends']) {
           const end = () => process.exit(0)
-          process.stdin.on('end', end).on('error', end).resume()
+          let first = ''
+          process.stdin.on('end', end).on('error', end).on('data', (d) => {
+            if (first === null) return
+            first += d
+            const at = first.indexOf('\n')
+            if (at < 0 && first.length <= 200) return
+            told(at < 0 ? undefined : first.slice(0, at).trim())
+            first = null
+          })
         }
       } catch (e) {
         if (e.code !== 'EADDRINUSE') throw e
