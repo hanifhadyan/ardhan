@@ -930,6 +930,26 @@ What it shows:
   first; when the file changed since it was read, nothing is saved. Runs started or resumed later use it, a run in progress keeps its models.
   Shown only: the next cross-check's model and why, each project's `maxRounds`, `crossCheck` and `lessons`. Names, animals, scarves and the light are looks, saved in the browser.
 
+**In Orca.** The same page can be a full-width page in the Orca desktop app (1.4.330 or newer), through the plugin in this repository
+(`orca-plugin.json`). Load it from your checkout; Orca prints what it grants and a fingerprint, and you approve it once:
+
+```bash
+orca plugin dev load <checkout>                          # lists the access and prints the fingerprint
+orca plugin dev load <checkout> --approve <fingerprint>  # after you read that list
+```
+
+Know what you approve. The plugin's worker is a Node.js process with your user account's access to the machine, not a sandbox; `workspace:read` and
+`workspace:write` only limit what it asks Orca for. In a development folder, later code changes (a `git pull` too) run without a new approval;
+only new access needs one. `orca plugin dev unload <checkout>` removes it.
+
+- The worker starts `ardhan ui` with `node` from the PATH Orca runs with, on port 7311 or on a free port when 7311 is taken, and that board ends
+  with the worker. Orca passes a worker only part of the environment: a custom `ARDHAN_HOME` may not arrive, and the board then reads `~/.ardhan`.
+- The page reads the board and the settings, and can pause, cancel and change a role's model. It cannot approve, ship or resume: "Open in
+  browser" on a decision opens `http://localhost:<port>/`, where Windows Hello works.
+- Links, proof pages and videos open in your browser (Orca asks first). A proof image too big for the plugin (about 750 KB) is a link too.
+- The status bar reads "Ardhan: 2 need you" and the like, checked every 30 s, and says when the board cannot be read.
+- "Open workspace" on a run opens the Orca workspace at the run's worktree.
+
 The Hermes plugin also adds a read-only **Ardhan** tab to the Hermes dashboard (`hosts/hermes/ardhan/dashboard`): it runs
 `ardhan board --json` and shows what needs you, what runs and what finished.
 
@@ -1041,6 +1061,7 @@ python3 -m unittest discover -s hosts/hermes -p test_dashboard.py    # Hermes da
 | `lib/client.js` | the Ardhan sidebar tab (DSH) |
 | `hosts/hermes/ardhan/` | Hermes plugin: `/ardhan`, the hooks, Telegram buttons (`telegram.py`), the dashboard tab (`dashboard/`) |
 | `hosts/claude-code/commands/ardhan.md` | the Claude Code `/ardhan` command |
+| `orca-plugin.json`, `hosts/orca/worker.mjs` | Orca plugin: the run board as a page, its status bar count and "Open workspace" |
 | `skills/ardhan/SKILL.md` | the global skill (+ `references/local-real-test-recipes.md`) |
 | `skills/run/` | skills inlined in run briefs: `core/`, `stack/`, `design/`, `review/` |
 

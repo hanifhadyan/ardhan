@@ -106,7 +106,7 @@ node bin/ardhan.mjs install all --uninstall
 | `ardhan follow <RUN>` | Watch a run |
 | `/ardhan stop` | Stop a run |
 | `/ardhan ship` | Preview, then mark ready on your yes |
-| `ardhan ui` | Open the run board |
+| `ardhan ui` | Open the run board (also [a page in Orca](docs/reference.md#run-board)) |
 | `/ardhan resume RUN` | Continue a paused or stopped run |
 
 Slash commands go in the chat, the others in a terminal. See [all commands](docs/reference.md#commands).
