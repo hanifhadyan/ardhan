@@ -627,9 +627,11 @@ test('in Orca: a decision shows the whole spec, and "Open in browser" instead of
   assert.equal(o.dialog.textContent, shown)
   go.fire('click'); await tick()
   assert.deepEqual(o.opened, ['http://localhost:7399/', 'http://localhost:7399/'])
-  external = () => { throw new Error('not_permitted') }
-  go.fire('click'); await tick()
-  assert.match(o.dialog.textContent, /Orca could not open the browser\./)
+  for (const refusal of [() => { throw new Error('not_permitted') }, () => ({ opened: false, reason: 'consent-unavailable' })]) {
+    external = refusal
+    go.fire('click'); await tick()
+    assert.match(o.dialog.textContent, /Orca could not open the browser\./)
+  }
 })
 
 test('in Orca: links, proof pages and videos open in the browser with full addresses, and Copy message uses the frame', async () => {
@@ -692,6 +694,11 @@ test('"Open workspace": only in Orca, and it says in plain words when there is n
   await o.pg.button('Open workspace', o.pg.panel).fire('click')
   await tick()
   assert.equal(o.dialog.open, false)
+  reply = Promise.reject(new Error('timeout'))
+  reply.catch(() => {})
+  await o.pg.button('Open workspace', o.pg.panel).fire('click')
+  await tick()
+  assert.match(o.dialog.textContent, /No answer from the Orca plugin\./)
   const browser = await open()
   browser.run('A-ship')
   assert.equal(browser.button('Open workspace'), undefined)

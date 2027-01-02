@@ -222,11 +222,11 @@
   }
   /** Open a link in the user's browser. Orca asks them first; their "no" leaves the page as it is. */
   async function outside(href, say = $('status')) {
-    try {
-      // a path of the board gets its address; only spaces and non-ASCII are escaped, as the worker does
-      const { opened, reason } = await orca.shell.openExternal(href.startsWith('/') ? inBrowser(href.replace(/[^\x21-\x7e]+/g, encodeURIComponent)) : href)
-      if (!opened && reason !== 'cancelled') say.textContent = 'Orca could not open the browser.'
-    } catch { say.textContent = 'Orca could not open the browser.' }
+    let answer = {}
+    try { // a path of the board gets its address; only spaces and non-ASCII are escaped, as the worker does
+      answer = await orca.shell.openExternal(href.startsWith('/') ? inBrowser(href.replace(/[^\x21-\x7e]+/g, encodeURIComponent)) : href)
+    } catch { /* said below */ }
+    if (!answer.opened && answer.reason !== 'cancelled') say.textContent = 'Orca could not open the browser.'
   }
   const pictures = new Map() // proof path → a promise of its data URL, '' for none
   function pictureOf(path) {

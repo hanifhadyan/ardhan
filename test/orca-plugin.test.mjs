@@ -32,13 +32,13 @@ const refused = (port) => new Promise((resolve) => {
 const lines = (file) => (existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
 
 /** The worker in this process; `bar` collects the status bar, `calls` every other host call. Stopped after the test. */
-function plugin(t, { options, host = async () => ({}) } = {}) {
+function plugin(t, { options, host = async () => ({}), update = async () => ({}) } = {}) {
   const handlers = {}
   const bar = []
   const calls = []
   activate({
     panels: { handle: (name, fn) => { handlers[name] = fn } },
-    host: { call: async (method, params) => { if (method === 'statusBar.update') return bar.push(params); calls.push([method, params]); return host(method, params) } },
+    host: { call: async (method, params) => { if (method === 'statusBar.update') { bar.push(params); return update() } calls.push([method, params]); return host(method, params) } },
     log() {},
   }, options)
   t.after(deactivate)
@@ -227,7 +227,8 @@ test('status bar: counts the waiting runs of a real board, without a command to 
 test('status bar: a board that cannot be read is said, and no old number stays; polls never overlap', async (t) => {
   const stub = standIn(100)
   stub.answers(JSON.stringify({ runs: [{ column: 'approve', wait: {} }, { column: 'done', wait: {} }, { column: 'build' }] }))
-  const p = plugin(t, { options: { entry: stub.file, pollMs: 5 } })
+  let refusals = 1
+  const p = plugin(t, { options: { entry: stub.file, pollMs: 5 }, update: async () => { if (refusals-- > 0) throw new Error('not yet') } }) // a refused update does not end the polls
   await p.status('Ardhan: 1 needs you')
   stub.answers('{"error":"board unavailable"}')
   await p.status('Ardhan: the board cannot be read')
