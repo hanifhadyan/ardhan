@@ -1103,9 +1103,14 @@
       coworker(i, f, night)
     }
     g.drawImage(night ? art['rail-rain'] : art['rail-day'], 0, 0)
+    let above = null // "Needs you" comes first: a bubble that would cover it goes under it
     for (const n of tags.children) {
       const [x, y] = n.place(), px = cam.ox + x * s, py = cam.oy + y * s, half = n.offsetWidth / 2 + 3, tall = Math.max(18, n.offsetHeight / 2 + 3) // a sentence wraps onto more lines
-      n.style.transform = `translate(${clamp(px, half, Math.max(half, W - half))}px, ${clamp(py, tall, Math.max(tall, H - 52 - tall))}px) translate(-50%, -50%)`
+      const left = clamp(px, half, Math.max(half, W - half))
+      let top = clamp(py, tall, Math.max(tall, H - 52 - tall))
+      if (above && Math.abs(left - above.left) < half + above.half) top = Math.max(top, above.bottom + n.offsetHeight / 2 + 2)
+      above = { left, half, bottom: top + n.offsetHeight / 2 }
+      n.style.transform = `translate(${left}px, ${top}px) translate(-50%, -50%)`
     }
     $('fit').textContent = `${Math.round(cam.zoom * 100)}%`
   }

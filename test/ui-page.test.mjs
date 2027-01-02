@@ -1045,3 +1045,13 @@ test('atmosphere: the five fixed looks keep their picture, tint and rain, whatev
     if (rain) assert.deepEqual([seen.drops.length, seen.dark], [PANES.length * 12, false]) // every pane, as before
   }
 })
+
+test('office: a tall bubble goes under "Needs you", never over it', async () => {
+  const o = await openArt([RUNS[2], mk('A-w', { stage: 'plan', now: [{ label: 'Plan', phase: 'Planning', does: 'Reading the project and writing the plan', agent: 'p', role: 'planner', verb: 'reading', target: '', log: [], items: [] }] })])
+  const [needs, talk] = o.pg.$('tags').children
+  needs.offsetWidth = 94; needs.offsetHeight = 29; talk.offsetWidth = 270; talk.offsetHeight = 47
+  o.pg.$('room').clientHeight = 560 // a small office: the two signs would meet
+  o.frames(1)
+  const top = (n) => Number(/translate\(\S+ ([\d.]+)px\)/.exec(n.style.transform)[1])
+  assert.ok(top(talk) - 47 / 2 >= top(needs) + 29 / 2, `${needs.style.transform} | ${talk.style.transform}`)
+})
