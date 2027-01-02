@@ -59,10 +59,10 @@
   #floor { width: 100%; height: 100%; display: block; cursor: grab; touch-action: none; }
   .bar { position: absolute; inset: auto 12px 10px; display: flex; justify-content: space-between; gap: 6px; pointer-events: none; } .bar > * { pointer-events: auto; } .bar :is(button, select):not(:hover) { background: #2b2327f5; }
   .tag, #tip { position: absolute; background: var(--wood); border: 1px solid var(--brass); border-radius: 6px; box-shadow: 0 4px 10px #100b1266; font-size: 12px; padding: 5px 9px; min-height: 28px; max-width: 270px; }
-  .tag { top: 0; left: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; transition: transform .08s linear, background-color .15s; } .tag b { color: var(--gold); }
+  .tag { top: 0; left: 0; transition: transform .08s linear, background-color .15s; } .tag b { color: var(--gold); }
   #tip { pointer-events: none; z-index: 3; color: #ffe0aa; }
 
-  #runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 8px; padding: 10px 12px; align-content: start; grid-area: runs; overflow: auto; }
+  #runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); grid-auto-rows: max-content; gap: 8px; padding: 10px 12px; align-content: start; grid-area: runs; overflow: auto; }
   .run, .card { display: block; width: 100%; text-align: left; font-weight: 400; background: var(--s2); border: 1px solid var(--edge); border-radius: 9px; padding: 8px 11px; min-height: 0; } .run:hover, .card:hover { background: #372d33; border-color: var(--brass); }
   .run[aria-pressed="true"] { background: var(--s3); color: inherit; border-color: var(--gold); } .need { border-color: #8a5a40; } .card.need { background: #412e2b; } .card.need:hover { background: #4d3632; }
   .run > span, .run small, .card > span { display: block; } .run .row { display: flex; flex-wrap: nowrap; font-weight: 600; } .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
@@ -72,10 +72,10 @@
   aside, #runs, dialog, main { scrollbar-color: #655159 transparent; overscroll-behavior: contain; }
   .sum { display: flex; gap: 12px; flex-wrap: wrap; margin: 4px 0 10px; font-size: 13px; color: var(--mute); } .sum b { color: var(--tx); }
   aside > * { animation: in .18s var(--ease); } .list > * { margin-bottom: 7px; }
-  .card .top { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: center; } .card b { font-size: 15px; } .card small { display: block; } .since { font: 12px var(--mono); color: var(--mute); align-self: start; }
+  .card .top { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; gap: 10px; align-items: start; } .card b { font-size: 15px; } .card small, .card .say { display: block; } .since { font: 12px var(--mono); color: var(--mute); align-self: start; }
   .project { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 18px 0 7px; } .project:first-child { margin-top: 0; }
   .portrait { width: 44px; height: 49px; image-rendering: pixelated; flex: none; }
-  .card .now, .now { display: flex; gap: 7px; align-items: baseline; margin-top: 5px; min-width: 0; } .now code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .card .now, .now { display: flex; gap: 7px; align-items: baseline; margin-top: 5px; min-width: 0; font-size: 13px; } .now code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
   .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--violet); align-self: center; } .dot.still { background: #7b6b74; }
   .v-edit { color: var(--teal); } .v-test { color: var(--gold); } .v-read { color: #d3c6cd; }
   .card .foot, .foot { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin-top: 3px; font-size: 13px; color: var(--mute); } .foot > :first-child { flex: 1; } .item { font: 600 12px var(--mono); color: var(--tx); margin-right: 6px; }
@@ -152,7 +152,7 @@
     <div id="tip" hidden></div>
     <div class="bar">
       <div class="group"><button id="out" aria-label="Zoom out">−</button><button id="fit" title="Fit the office">100%</button><button id="in" aria-label="Zoom in">+</button><button id="motion">Pause art</button></div>
-      <select id="light" aria-label="Atmosphere"><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="sunset">Sunset</option><option value="rain">Rainy evening</option><option value="midnight">Midnight</option></select>
+      <select id="light" aria-label="Atmosphere"><option id="light-live" value="live">Live</option><option value="morning">Morning</option><option value="afternoon">Afternoon</option><option value="sunset">Sunset</option><option value="rain">Rainy evening</option><option value="midnight">Midnight</option></select>
     </div>
   </section>
   <div id="room-grip" class="grip" role="separator" aria-orientation="horizontal" aria-label="Height of the office" aria-valuemin="10" aria-valuemax="90" tabindex="0" title="Drag to resize, double-click to reset"></div>
@@ -191,10 +191,10 @@
     const saved = JSON.parse(localStorage.getItem(KEY)) ?? {}
     looks = looks.map((d, i) => { const s = saved.looks?.[i] ?? {}; return { name: typeof s.name === 'string' && s.name.trim() ? s.name.slice(0, 18) : d.name, species: SPECIES[s.species] ? s.species : d.species, scarf: Object.hasOwn(SCARVES, s.scarf) ? s.scarf : d.scarf } })
     for (const k of ['side', 'room']) if (saved.sizes?.[k] >= 10 && saved.sizes[k] <= 90) sizes[k] = Number(saved.sizes[k])
-    if ([...light.options].some((o) => o.value === saved.light)) light.value = saved.light
-    else light.value = 'afternoon'
-  } catch { light.value = 'afternoon' }
-  const remember = () => { try { localStorage.setItem(KEY, JSON.stringify({ looks, light: light.value, sizes })) } catch { /* private window: the looks last until the page closes */ } }
+    // a field of its own: the old `light` holds "afternoon" also for people who never chose
+    light.value = [...light.options].some((o) => o.value === saved.atmosphere) ? saved.atmosphere : 'live'
+  } catch { light.value = 'live' }
+  const remember = () => { try { localStorage.setItem(KEY, JSON.stringify({ looks, atmosphere: light.value, sizes })) } catch { /* private window: the looks last until the page closes */ } }
 
   // `skew`: this clock minus the board's, so elapsed times stay right between two polls
   const st = { runs: [], loaded: false, view: 'live', who: null, run: null, tab: null, project: '', query: '', plans: [], filter: 'all', folds: new Map(), typed: new Map(), paused: reduced.matches, skew: 0 }
@@ -308,6 +308,8 @@
   const VERB = { reading: 'read', searching: 'read', editing: 'edit', writing: 'edit', testing: 'test', running: 'test' }
   const verb = (v) => el('span', { class: `v-${VERB[v] ?? 'read'}` }, v)
   const portrait = (i) => el('canvas', { class: 'portrait', width: 80, height: 90, 'data-pet': i, 'aria-hidden': 'true' })
+  /** A step's phase and sentence on one line; an older board sends neither, only the label. */
+  const said = (row) => [row.phase, row.does ?? row.label].filter(Boolean).join(' · ')
   const nowLine = (row) => el('span', { class: 'now' }, el('i', { class: `dot${quiet(row) ? ' still' : ''}` }), verb(row.verb), row.target && el('code', null, row.target))
   const WORD = { todo: 'to do', doing: 'now', claimed: 'claimed', met: 'proved', open: 'not met' }
   const mark = (state) => el('i', { class: `st ${state}`, 'aria-hidden': 'true' }, state === 'met' ? '✓' : state === 'open' ? '!' : '')
@@ -324,8 +326,9 @@
   function fillCard({ run, row, who }) {
     const item = doing(row)
     return [
-      el('span', { class: 'top' }, portrait(who), el('span', null, el('b', null, looks[who].name), el('small', null, `${run.name} · ${row.label} · ${row.model ?? 'no model'}`)), el('span', { class: 'since' }, since(row.startedAt))),
-      nowLine(row),
+      el('span', { class: 'top' }, portrait(who), el('span', null, el('b', null, row.phase ?? row.label), row.does && el('span', { class: 'say' }, row.does), el('small', { class: 'clip' }, run.title),
+        el('small', null, [looks[who].name, run.name, row.task, row.role ? row.model : 'Ardhan itself'].filter(Boolean).join(' · '))), el('span', { class: 'since' }, since(row.startedAt))),
+      row.role && nowLine(row),
       el('span', { class: 'foot' }, el('span', { class: 'clip' }, quietNote(row) || (item && [el('span', { class: 'item' }, item.id), item.text])), progress(row)),
     ]
   }
@@ -333,12 +336,12 @@
   const STAGES = [['plan'], ['build'], ['review'], ['answer', 'approve'], ['done']]
   function fillRun(r) {
     const at = STAGES.findIndex((s) => s.includes(r.column))
-    const labels = (r.now ?? []).map((x) => x.label).join(', ')
+    const [first, ...more] = r.now ?? []
     return [
       el('span', { class: 'row' }, el('span', { class: 'clip' }, r.project), el('span', { class: 'mono' }, r.name)),
       el('small', { class: 'clip' }, r.title),
       el('span', { class: 'pips', role: 'img', 'aria-label': `Stage ${at + 1} of 5` }, STAGES.map((_, i) => el('i', { class: i < at ? 'on' : i === at ? 'cur' : '' }))),
-      el('small', { class: r.wait ? 'warn' : '' }, r.wait ? r.wait.ask : labels || r.stage),
+      el('small', { class: r.wait ? 'warn' : '' }, r.wait ? r.wait.ask : first ? `${said(first)}${more.length ? ` +${more.length} more` : ''}` : r.stage),
     ]
   }
 
@@ -403,8 +406,8 @@
   }
   function fillJob(box, { run, row }) {
     sync(box.head, [row], () => 'head', () => el('div'), () => [
-      el('div', { class: 'mono' }, `${run.project} · ${run.name} · ${row.label}`), nowLine(row),
-      el('div', { class: 'foot' }, el('span', null, quietNote(row) || `${row.role ? 'last action' : 'started'} ${since(lastAt(row))} ago`), el('span', null, row.role ? `${row.model} · ${row.effort}${row.rate == null ? '' : ` · ${amount(row.rate)}/min`}` : 'Ardhan itself, no model')),
+      el('div', { class: 'mono' }, `${run.project} · ${run.name} · ${row.label}`), row.phase && el('b', null, row.phase), row.does && el('div', { class: 'say' }, row.does), row.role && nowLine(row),
+      el('div', { class: 'foot' }, el('span', null, quietNote(row) || `${row.role ? 'last action' : 'started'} ${since(lastAt(row))} ago`), el('span', null, row.role ? `${row.model} · ${row.effort}${row.rate == null ? '' : ` · ${amount(row.rate)}/min`}` : 'Ardhan itself')),
     ])
     const items = row.items ?? []
     box.itemsTitle.textContent = row.role === 'tester' ? 'Real-test cases' : /^T\d/.test(items[0]?.id ?? '') ? 'Done-when lines' : 'Acceptance criteria'
@@ -713,8 +716,8 @@
     })
     const talk = newest(st.who === null ? all : all.filter((j) => j.who === st.who))
     const list = [asks.length && { key: 'needs', at: [481, 170], go: needsYou, kids: [el('span', { class: 'warn' }, `Needs you · ${asks.length}`)] },
-      talk && { key: 'talk', who: talk.who, go: () => pickWho((st.who === null ? newest(jobs())?.who : st.who) ?? null), kids: [el('b', null, looks[talk.who].name), ` ${talk.row.verb} ${(talk.row.target ?? '').split('/').pop()}`] }].filter(Boolean)
-    sync(tags, list, (t) => t.key, (t) => el('button', { class: 'tag', click: t.go }), (t, n) => { n.place = () => t.at ?? [place(t.who)[0], place(t.who)[1] - 92]; return t.kids })
+      talk && { key: 'talk', who: talk.who, go: () => pickWho((st.who === null ? newest(jobs())?.who : st.who) ?? null), kids: [el('b', null, looks[talk.who].name), ` ${said(talk.row)}`] }].filter(Boolean)
+    sync(tags, list, (t) => t.key, (t) => el('button', { class: 'tag', click: t.go }), (t, n) => { n.place = () => t.at ?? [place(t.who)[0], place(t.who)[1] - 80]; n.lift = t.at ? 0 : 0.5; return t.kids }) // 80: above the head
     draw()
   }
   function pickWho(i) { st.who = i; if (st.view === 'ambient') st.view = 'live'; cam.follow = i; cam.zoom = i === null ? 1 : 1.85; if (i === null) fit(); render() }
@@ -1035,10 +1038,42 @@
   }
   let busy = new Set()
   const PANES = [[298, 370, -1], [298, 298, -1], [254, 392, -1], [254, 320, -1], [196, 422, -1], [196, 350, -1], [152, 444, -1], [152, 372, -1], [864, 306, 1], [864, 236, 1], [902, 324, 1], [902, 254, 1]]
+  const PLANT_PANE = 5, UPPER = new Set(PANES.filter((_, p) => p % 2))
+  const LAMP = [234, 270, 10] // left, top, size: the one hanging bulb of the art that is in the way of the drops
   const TINT = { morning: '#fff2bb20', afternoon: '#ffffff00', sunset: '#ff6d292c', rain: '#ffffff00', midnight: '#1426504a' }
+
+  // ---- Live: this computer's clock and the usual season of its time zone, not the real weather ----
+  const WET_ZONES = new Set(['Asia/Jakarta', 'Asia/Pontianak', 'Asia/Makassar', 'Asia/Jayapura', 'Asia/Singapore', 'Asia/Kuala_Lumpur'])
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  // the day picture's light, [minute of the day, tint]: blended from one mark to the next, so it never jumps
+  const DAYLIGHT = [[330, TINT.morning], [540, TINT.afternoon], [990, TINT.afternoon], [1080, TINT.sunset], [1140, TINT.midnight]]
+  const HOURS = [[1140, 'night'], [1050, 'sunset'], [990, 'golden hour'], [720, 'afternoon'], [540, 'day'], [330, 'morning'], [0, 'night']]
+  const mix = (a, b, t) => `#${[1, 3, 5, 7].map((i) => pad(Math.round(parseInt(a.slice(i, i + 2), 16) * (1 - t) + parseInt(b.slice(i, i + 2), 16) * t).toString(16))).join('')}`
+  /** About half of all hours, picked from the date and the hour alone, so that a reload shows the same. */
+  function shower(d) {
+    let x = Math.imul(((d.getFullYear() * 12 + d.getMonth()) * 31 + d.getDate()) * 24 + d.getHours(), 0x9e3779b1)
+    x = Math.imul(x ^ (x >>> 16), 0x85ebca6b)
+    return (x ^ (x >>> 13)) < 0
+  }
+  /** What Live shows at `d` in time zone `tz`: the picture (`night`), its tint, rain, stars and the words for the control. */
+  function skyAt(d, tz) {
+    const m = d.getHours() * 60 + d.getMinutes(), night = m < 330 || m >= 1140
+    const rain = WET_ZONES.has(tz) && (d.getMonth() >= 10 || d.getMonth() <= 3) && m >= 780 && m < 1320 && shower(d)
+    let tint = TINT.rain
+    if (!night) {
+      const i = DAYLIGHT.findIndex(([at]) => m < at), [a, from] = DAYLIGHT[i - 1], [b, to] = DAYLIGHT[i]
+      tint = mix(from, to, (m - a) / (b - a))
+      if (rain) tint = mix(tint, TINT.midnight, 0.4) // clouds
+    }
+    const words = rain ? `rainy ${m < 990 ? 'afternoon' : 'evening'}` : HOURS.find(([from]) => m >= from)[1]
+    return { night, tint, rain, stars: night && !rain, words }
+  }
+
   function draw() {
     const W = room.clientWidth, H = room.clientHeight, f = frame()
     busy = new Set(jobs().map((j) => j.who))
+    const today = skyAt(new Date(), zone), choice = $('light-live'), words = `Live · ${today.words}`
+    if (choice.textContent !== words) choice.textContent = words // before the art: the control tells it also without any
     if (!drawn || !W) return
     const s = Math.min(W / W0, (H - 52) / H0) * cam.zoom // 52: the control bar stays clear of the art
     if (cam.follow !== null) { const [x, y] = place(cam.follow); cam.x = x; cam.y = y - 30 }
@@ -1047,22 +1082,56 @@
     const ratio = Math.min(2, devicePixelRatio), w = Math.round(W * ratio), h = Math.round(H * ratio)
     if (floor.width !== w || floor.height !== h) { floor.width = w; floor.height = h }
     g.setTransform(s * ratio, 0, 0, s * ratio, cam.ox * ratio, cam.oy * ratio)
-    const night = light.value === 'rain' || light.value === 'midnight', back = night ? art.rain : art.day
+    const sky = light.value === 'live' ? today : { night: light.value === 'rain' || light.value === 'midnight', tint: TINT[light.value], rain: light.value === 'rain' }
+    const { night } = sky, back = night ? art.rain : art.day
     const all = [-cam.ox / s - 1, -cam.oy / s - 1, W / s + 2, H / s + 2]
     g.drawImage(back, 0, 0, 1, 1, ...all) // the art's own backdrop colour, past its edges
     g.drawImage(back, 0, 0)
-    g.fillStyle = TINT[light.value]
+    g.fillStyle = sky.tint
     g.fillRect(...all)
-    if (light.value === 'rain') { g.fillStyle = '#d7eeff80'; for (const [x, y, d] of PANES) for (let i = 0; i < 12; i++) g.fillRect(x + d * (3 + i * 2), y - 48 + (((f * ((i % 3) + 2)) / FRAMES + i * 0.618) % 1) * 36 + i, 1, 4) }
+    // Live keeps off the pane the hanging plant covers and off the bulb; the fixed rainy evening stays as it always was
+    const follows = light.value === 'live', panes = follows ? PANES.filter((_, p) => p !== PLANT_PANE) : PANES
+    const [lampX, lampY, lamp] = LAMP, onLamp = (x, y) => x >= lampX && x < lampX + lamp && y + 4 > lampY && y < lampY + lamp // a drop is 1 by 4
+    if (sky.stars) { // on the upper pane of each window column, twinkling with the frame: paused art holds them still
+      g.fillStyle = '#fff2da'
+      panes.filter((p) => UPPER.has(p)).forEach(([x, y, d], p) => { for (let i = 0; i < 3; i++) { g.globalAlpha = 0.6 + 0.35 * Math.sin((f * Math.PI) / 40 + p * 2 + i * 2); g.fillRect(x + d * (6 + i * 7), y - 44 + ((p * 7 + i * 13) % 26), 3, 3) } })
+      g.globalAlpha = 1
+    }
+    // dark drops on the bright day glass, as light ones do not show there
+    if (sky.rain) {
+      g.fillStyle = night ? '#d7eeff80' : '#3d5f8ab0'
+      for (const [x, y, d] of panes) for (let i = 0; i < 12; i++) {
+        const left = x + d * (3 + i * 2), top = y - 48 + (((f * ((i % 3) + 2)) / FRAMES + i * 0.618) % 1) * 36 + i
+        if (!follows || !onLamp(left, top)) g.fillRect(left, top, 1, 4)
+      }
+    }
     if (st.loaded && (st.paused || !started)) { started = true; live(Infinity) }
     for (const i of life.map((_, n) => n).sort((a, b) => life[a].at[1] - life[b].at[1])) { // who stands further back is drawn first
       if (st.who === i) { g.strokeStyle = '#ffe8a1'; g.lineWidth = 3; g.beginPath(); g.ellipse(...place(i), 31, 11, 0, 0, 7); g.stroke() }
       coworker(i, f, night)
     }
     g.drawImage(night ? art['rail-rain'] : art['rail-day'], 0, 0)
+    // "Needs you" comes first: a bubble that would cover it goes under it, else over it or beside it
+    // shortcut: a bubble taller than the room less that sign (6 lines on a phone) still meets it; cap its lines if one ever does
+    const low = H - 52 // the control bar
+    const put = (t) => { t.n.style.transform = `translate(${t.left}px, ${t.top}px) translate(-50%, -50%)` }
+    let first = null
     for (const n of tags.children) {
-      const [x, y] = n.place(), px = cam.ox + x * s, py = cam.oy + y * s, half = n.offsetWidth / 2 + 3
-      n.style.transform = `translate(${clamp(px, half, Math.max(half, W - half))}px, ${clamp(py, 18, H - 70)}px) translate(-50%, -50%)`
+      const [x, y] = n.place(), tag = { n, high: n.offsetHeight, half: n.offsetWidth / 2 + 3, tall: Math.max(18, n.offsetHeight / 2 + 3) } // a sentence wraps onto more lines
+      const across = (v) => clamp(v, tag.half, Math.max(tag.half, W - tag.half)), down = (v) => clamp(v, tag.tall, Math.max(tag.tall, low - tag.tall))
+      tag.left = across(cam.ox + x * s)
+      tag.top = down(cam.oy + y * s - tag.high * n.lift) // a talk bubble stands on its point and grows upward
+      const gap = first && (first.high + tag.high) / 2 + 2
+      if (first && Math.abs(tag.left - first.left) < tag.half + first.half && Math.abs(tag.top - first.top) < gap) {
+        const under = first.top + gap, over = first.top - gap
+        const beside = [first.left - first.half - tag.half, first.left + first.half + tag.half].find((v) => across(v) === v)
+        if (down(under) === under) tag.top = under
+        else if (down(over) === over) tag.top = over
+        else if (beside !== undefined) tag.left = beside
+        else { first.top = first.tall; put(first); tag.top = down(first.top + gap) } // no room around it: it moves to the top edge
+      }
+      put(tag)
+      first ??= tag
     }
     $('fit').textContent = `${Math.round(cam.zoom * 100)}%`
   }
@@ -1077,7 +1146,7 @@
 
   /** What is under a point of the art: a coworker, your desk or the bookshelf. */
   function hit(px, py) {
-    const spots = [...CREW.map((_, i) => { const mine = jobs().filter((j) => j.who === i); return { at: [place(i)[0], place(i)[1] - 32], r: 36, go: () => pickWho(i), title: `${looks[i].name} · ${mine.length ? mine.map((j) => `${j.run.name} · ${j.row.verb} ${j.row.target}`).join(' / ') : idling(i)}` } }),
+    const spots = [...CREW.map((_, i) => { const mine = jobs().filter((j) => j.who === i); return { at: [place(i)[0], place(i)[1] - 32], r: 36, go: () => pickWho(i), title: `${looks[i].name} · ${mine.length ? mine.map((j) => `${j.run.name} · ${said(j.row)}`).join(' / ') : idling(i)}` } }),
       { at: [585, 218], r: 59, go: needsYou, title: `Your desk · ${needy().length} waiting` }, { at: [1057, 290], r: 59, go: shelf, title: 'Bookshelf · finished runs' }]
     return spots.map((s) => ({ ...s, d: Math.hypot(px - cam.ox - s.at[0] * cam.scale, py - cam.oy - s.at[1] * cam.scale) })).filter((s) => s.d <= Math.max(16, s.r * cam.scale)).sort((a, b) => a.d - b.d)[0]
   }
@@ -1182,7 +1251,7 @@
     }
   }
   async function tick() { await load(); setTimeout(tick, 3000) } // after the answer, so slow replies never pile up
-  setInterval(() => { if (st.loaded && !document.hidden) render() }, 1000) // the elapsed times
+  setInterval(() => { if (!document.hidden) (st.loaded ? render : draw)() }, 1000) // the elapsed times; before the first board, the Live light
   render()
   tick()
 })()

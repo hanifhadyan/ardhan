@@ -246,20 +246,76 @@ function itemsOf(r, a) {
 
 /** The agent of a step, as `ardhan follow` finds it, and the implementer of a conflict resolution (follow does not know that step). */
 const agentOfStep = (r, s) => (s.key === 'resolve' ? [...(r.agents ?? [])].reverse().find((a) => a.role === 'implementer' && a.startedAt >= (s.startedAt ?? 0) - 2000) : stepAgent(r, s))
-/** One row per running step of a run (team tasks too): label, who runs it, rate, and a verb with a safe target. A run planning has no step (`ardhan follow` shows none), so its running planner gives the Plan row. */
+// What the page says a step does, by its key: phase, sentence, and the sentence in an MR review when that one differs.
+const DOES = {
+  plan: ['Planning', 'Reading the project and writing the plan'], // the planner has no step: nowRows makes its row
+  worktree: ['Setting up', 'Making a separate copy of the project and installing its packages'],
+  worktrees: ['Setting up', 'Making separate copies of the old and the new code and installing their packages'],
+  clone: ['Setting up', 'Making a separate copy of the project'],
+  read: ['Setting up', 'Reading the merge request', 'Reading the merge request, its notes and its ticket'],
+  conflicts: ['Setting up', 'Finding the files that conflict'],
+  implement: ['Building', 'Writing the code for the spec'],
+  baseline: ['Testing', 'Running the checks on the old code, to know what already failed'],
+  regression: ['Testing', 'Running the new test on the old code, where it must fail, and on the new code'],
+  tester: ['Testing', 'Trying the change in the real app, case by case'],
+  'checks-base': ['Testing', 'Running the checks on the code before the merge request'],
+  'checks-head': ['Testing', 'Running the checks on the merge request'],
+  'checks-security': ['Testing', 'Scanning the merge request for known security problems'],
+  checks: ['Testing', 'Running the checks on the merged code'],
+  guard: ['Testing', 'Making sure no conflict is left', 'Making sure the merge request did not change during the review'],
+  review: ['Reviewing', 'Reading the new code for mistakes and comparing it with the spec', 'Reading the merge request for mistakes'],
+  'review-security': ['Reviewing', 'Looking for security problems in the new code', 'Looking for security problems in the merge request'],
+  'cross-check': ['Reviewing', 'Letting a second model check the new code', 'Letting a second model check the merge request'],
+  'review-ui': ['Reviewing', 'Checking how the changed screens look'],
+  'review-ux': ['Reviewing', 'Checking how easy the changed screens are to use'],
+  audit: ['Reviewing', 'Reading the whole project to find problems'],
+  repair: ['Fixing', 'Fixing what the review, tests or checks found'],
+  resolve: ['Fixing', 'Resolving the merge conflicts'],
+  debugger: ['Finding the cause', 'Finding out why the last fix did not work'],
+}
+const AGAIN = new Set(['review', 'review-security', 'cross-check', 'review-ui', 'review-ux', 'regression', 'tester'])
+const PHASE_OF_STAGE = { plan: 'Planning', approve: 'Planning', checks: 'Testing', review: 'Reviewing', repair: 'Fixing' } // for a key DOES does not know
+
+/** `{ phase, does }` of a step: from its key, round and task and the run's kind, never from its label. */
+function saidOf(r, s) {
+  // "again" names a repair only when this unit's round had one that finished: a re-check after a resume had none
+  const again = !(s.round >= 1) ? '' : (r.steps ?? []).some((x) => x.key === 'repair' && x.state === 'done' && x.round === s.round && x.task === s.task) ? `again after repair round ${s.round}` : s.round > 1 ? `again (round ${s.round})` : ''
+  if (s.key.startsWith('check:')) {
+    const name = s.key.slice('check:'.length)
+    const rest = name.startsWith('final') ? name.slice('final'.length) : ''
+    // the engine records a whole-suite check under its plain name with stage `final`. `check:finalize` is the key of the check
+    // `finalize` and of the whole suite's `ize`, and records stay after a round: only the one running now says which it is
+    const checks = (s.task ? (r.tasks ?? []).find((t) => t.id === s.task) : r)?.checks
+    const running = (n) => Object.hasOwn(checks ?? {}, n) && checks[n]?.status === 'RUNNING'
+    const whole = running(rest) && checks[rest].stage === 'final' && !running(name)
+    const what = whole ? rest : name
+    const subject = what !== 'unit' ? `the check "${what}"` : whole ? 'the whole unit test suite' : 'the unit tests'
+    return { phase: 'Testing', does: `Running ${subject} ${again || 'on the new code'}` }
+  }
+  if (!Object.hasOwn(DOES, s.key)) return { phase: PHASE_OF_STAGE[r.stage] ?? 'Building', does: `Running the step "${s.key}"` }
+  const [phase, plain, mrReview] = DOES[s.key]
+  const words = (r.kind === 'review' && mrReview) || plain
+  if (s.key === 'implement' && s.task) return { phase, does: `Writing the code for task ${s.task}` }
+  if (s.key === 'repair') return { phase, does: s.round ? `${words} (round ${s.round})` : words }
+  return { phase, does: AGAIN.has(s.key) && again ? `${words}, ${again}` : words }
+}
+
+/** One row per running step of a run (team tasks too): label, phase, what it does in words, who runs it, rate and, with an agent, a verb with a safe target. A run planning has no step (`ardhan follow` shows none), so its running planner gives the Plan row. */
 function nowRows(r, now) {
-  const row = (label, startedAt, a) => {
-    const base = { label, startedAt: startedAt ?? null }
-    if (!a) return { ...base, model: null, effort: null, rate: null, verb: 'running', target: label }
+  const row = (step, label, a) => {
+    const base = { label, ...saidOf(r, step), ...(step.task && { task: step.task }), startedAt: step.startedAt ?? null }
+    if (!a) return { ...base, model: null, effort: null, rate: null }
     const live = a.status === 'running'
     const log = live ? a.log ?? [] : [] // already safe: host.js stores it that way
     const { verb, target } = log.at(-1) ?? doingOf(live ? a.activity : '', rootsOf(r, a))
     return { ...base, agent: a.id, role: a.role, model: shortModel(a.model), effort: a.effort ?? 'default', rate: rateOf(a, now), verb, target, log, items: itemsOf(r, a) }
   }
-  const running = (r.steps ?? []).filter((s) => s.state === 'running')
-  const rows = running.map((s) => row(`${s.task ? `${s.task} ` : ''}${s.label}`, s.startedAt, agentOfStep(r, s)))
+  const active = (r.steps ?? []).filter((s) => s.state === 'running')
+  // parallel repair: the engine wraps its lanes in a repair step of no task and no agent, which is not one more repairer
+  const running = active.filter((s) => s.key !== 'repair' || s.task || agentOfStep(r, s) || !active.some((x) => x.key === 'repair' && x.task && x.round === s.round))
+  const rows = running.map((s) => row(s, `${s.task ? `${s.task} ` : ''}${s.label}`, agentOfStep(r, s)))
   const planner = r.stage === 'plan' && !running.length && [...(r.agents ?? [])].reverse().find((a) => a.role === 'planner' && a.status === 'running')
-  return planner ? [row('Plan', planner.startedAt, planner)] : rows
+  return planner ? [row({ key: 'plan', startedAt: planner.startedAt }, 'Plan', planner)] : rows
 }
 
 /** The quota windows the file holds for a provider, as `{ windows, at }`; nothing for a missing or malformed entry. A window that has reset since is left out: its number is about the time before. */
