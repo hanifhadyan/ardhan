@@ -576,11 +576,14 @@ const DECIDABLE = {
   post: waits('A-review-64', { action: 'post', sha: 'draft0123456789' }, { kind: 'review', draft: DRAFT }),
 }
 
-/** The page in Orca with the decision dialog of `run` open. `decided(body)` answers a POST; `sent` holds their paths and bodies. */
-async function decision(run, decided = () => [200, { text: `${run.id} done` }]) {
+/**
+ * The page in Orca with the decision dialog of `run` open. `decided(body)` answers a POST; `sent` holds their paths and bodies.
+ * A board read waits for `read()` first.
+ */
+async function decision(run, decided = () => [200, { text: `${run.id} done` }], read) {
   const sent = [], runs = [run]
   const o = await openInOrca({ runs, reply: async (input) => {
-    if (input.method !== 'POST') return undefined
+    if (input.method !== 'POST') return read?.()
     sent.push([input.path, JSON.parse(input.body)])
     const out = await decided(JSON.parse(input.body))
     return Array.isArray(out) ? { port: 7399, status: out[0], body: JSON.stringify(out[1]) } : out
@@ -645,6 +648,30 @@ test('in Orca: a refused, failed or unanswered decision is said in the dialog, n
   o.dialog.close()
   o.pg.$('needs').fire('click')
   assert.match(o.dialog.textContent, /Nothing waits for you/)
+})
+
+test('in Orca: after a refusal the decision is not offered again until the board is read anew, with no poll in between', async () => {
+  let release, held
+  const o = await decision(DECIDABLE.answer, () => {
+    // the questions changed before the click: the board has the new ones, and answers the next read only after `release`
+    o.runs[0] = { ...DECIDABLE.answer, wait: { ...DECIDABLE.answer.wait, questions: ['Which cache?'], decision: { run: 'A-ask', action: 'answer', sha: 'q2' } } }
+    held = new Promise((r) => { release = r })
+    return [409, { error: 'This changed since you read it, so nothing was done. Read it again.' }]
+  }, () => held)
+  o.type('SQLite')
+  const clicked = o.pg.button('Send answers', o.dialog).fire('click')
+  await tick()
+  await tick()
+  o.dialog.close()
+  o.pg.$('needs').fire('click')
+  assert.equal(o.pg.button('Answer', o.dialog), undefined, 'the old questions cannot be opened')
+  o.dialog.close()
+  release()
+  await clicked
+  await tick()
+  o.reopen()
+  assert.match(o.dialog.textContent, /1\. Which cache\?/)
+  assert.equal(o.field().value, 'SQLite')
 })
 
 test('in Orca: answers and notes go unchanged, are kept over refreshes, and are checked before anything is sent', async () => {

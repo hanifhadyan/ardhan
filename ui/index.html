@@ -729,7 +729,7 @@
     loadImages(dialog)
   }
   const post = (path, body) => call(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  const send = async (path, body) => { const res = await post(path, body), out = await res.json(); if (!res.ok) throw new Error(out.error); return out }
+  const send = async (path, body) => { const res = await post(path, body), out = await res.json(); if (!res.ok) throw Object.assign(new Error(out.error), { status: res.status }); return out }
   const YES = { // what each decision says: its button in the list, on the dialog, while it runs, the title after it, and in a plain browser what can still be read
     approve: { open: 'Read and approve', word: 'Approve and start', busy: 'Starting the run…', done: 'Approved', read: 'Read the spec' },
     answer: { open: 'Answer', word: 'Send answers', busy: 'Sending your answers…', done: 'Answer accepted' },
@@ -759,7 +759,14 @@
         st.typed.delete(id)
         await load()
         return show(say.done, el('p', { role: 'status' }, text))
-      } catch (e) { err.textContent = e.name === 'TypeError' ? 'No clear answer from Ardhan. Check the run before you try again.' : e.message }
+      } catch (e) {
+        err.textContent = e.name === 'TypeError' ? 'No clear answer from Ardhan. Check the run before you try again.' : e.message
+        if (e.status === 409) { // the run may not offer this any more: not openable again until the board is read anew
+          const w = st.runs.find((x) => x.id === id)?.wait
+          if (w) delete w.decision
+          await load()
+        }
+      }
       yes.disabled = false
     } }, say.word)
     const VERSION = { approve: 'Spec version ', ship: 'Preview ', post: 'Draft ' }
