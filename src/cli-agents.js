@@ -76,6 +76,9 @@ async function pushRefusal({ run, platform, cwd, env, scrub, signal }) {
   // the home folder, so that a `git.exe` committed to the agent's folder is not the one run.
   const ask = ['remote', 'get-url', '--push', '--all', 'origin']
   const answers = [await git(run, cwd, ask, opts)]
+  // Git ignored the block and has no address to give for `origin`: with no url set either, there is none to push to. A missing
+  // remote is exit 2, and 128 before Git 2.30. `git remote` cannot tell: a global `prune` setting lists an origin too.
+  if (own.code === 1 && !failed(answers[0], 2, 128) && !failed(await git(run, cwd, ['config', '--get-all', 'remote.origin.url'], opts), 1)) return null
   if (platform === 'win32') answers.push(await git((argv, o) => run(['git.exe', ...argv.slice(1)], o), homedir(), ['-C', cwd, ...ask], opts))
   for (const r of answers) {
     if (failed(r, 0)) return unchecked(r)

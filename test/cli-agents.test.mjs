@@ -729,17 +729,47 @@ test('backend: exit 128 of the first push check starts an agent only outside a r
   assert.equal(res.ok, true, res.error)
 })
 
+/** The real Git as one before 2.31 sees it: GIT_CONFIG_COUNT, and so the block, is not read. */
+function gitBefore231() {
+  const real = nodeRunner()
+  return (argv, o) => real(argv, { ...o, env: { ...o.env, GIT_CONFIG_COUNT: undefined } })
+}
+
 test('backend: exit 1 of the first push check in a repository says Git ignored the block, so the real address is refused', async () => {
   const { work } = repoWithOrigin()
   const ran = join(work, 'ran')
-  const real = nodeRunner()
-  const run = (argv, o) => real(argv, { ...o, env: { ...o.env, GIT_CONFIG_COUNT: undefined } }) // a Git before 2.31 does not read it
+  const run = gitBefore231()
   const refused = await pushingAgent(work, ran, { run })()
-  assert.match(refused.error ?? '', CANNOT_BLOCK)
+  assert.match(refused.error ?? '', /the agent's push cannot be blocked.*this Git version ignores the push block\. Update Git\./)
+  assert.doesNotMatch(refused.error, /pushurl/) // none is set, so there is none to remove
   assert.equal(existsSync(ran), false)
   const plain = mkdtempSync(join(tmpdir(), 'ardhan-plain-'))
   const res = await pushingAgent(plain, join(plain, 'ran'), { run })()
   assert.equal(res.ok, true, res.error)
+})
+
+test('backend: a Git before 2.31 starts the agent in a repository without an origin', async () => {
+  const { work, git } = repoWithOrigin()
+  git(work, 'remote', 'remove', 'origin')
+  const old = gitBefore231()
+  // A missing remote is exit 2 from Git 2.30 on, exit 128 before.
+  const older = async (argv, o) => { const r = await old(argv, o); return argv.includes('get-url') ? { ...r, code: 128 } : r }
+  for (const [platform, run] of [['win32', old], ['linux', old], ['linux', older]]) {
+    const ran = join(mkdtempSync(join(tmpdir(), 'ardhan-ran-')), 'ran')
+    const res = await pushingAgent(work, ran, { platform, run })()
+    assert.equal(res.ok, true, res.error)
+    assert.equal(existsSync(ran), true)
+  }
+})
+
+test('backend: a Git before 2.31 that cannot say where an origin points starts no agent', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const old = gitBefore231()
+  const run = async (argv, o) => { const r = await old(argv, o); return argv.includes('get-url') ? { ...r, code: 128 } : r }
+  const res = await pushingAgent(work, ran, { run })()
+  assert.match(res.error ?? '', /could not check where the agent's push would go.*git failed \(exit 128\)/)
+  assert.equal(existsSync(ran), false)
 })
 
 test('backend: the tester\'s push check does not see the parent\'s git settings, which the tester does not get', async () => {
