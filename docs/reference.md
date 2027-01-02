@@ -944,6 +944,7 @@ only new access needs one. `orca plugin dev unload <checkout>` removes it.
 
 - The worker starts `ardhan ui` with `node` from the PATH Orca runs with, on port 7311 or on a free port when 7311 is taken, and that board ends
   with the worker. Orca passes a worker only part of the environment: a custom `ARDHAN_HOME` may not arrive, and the board then reads `~/.ardhan`.
+  Runs approved or resumed on this board inherit that reduced environment: use your own `ardhan ui` when a run needs variables such as `GH_TOKEN`.
 - The page reads the board and the settings, and can pause, cancel and change a role's model. It cannot approve, ship or resume: "Open in
   browser" on a decision opens `http://localhost:<port>/`, where Windows Hello works.
 - Links, proof pages and videos open in your browser (Orca asks first). A proof image too big for the plugin (about 750 KB) is a link too.
