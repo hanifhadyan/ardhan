@@ -16,8 +16,8 @@ const RELAYED = { GET: ['/api/board', '/api/settings'], POST: ['/api/stop', '/ap
 
 /** The path to request for a call the page may make, else null. Only spaces and non-ASCII are escaped: a `%` escape stays. */
 function relayed(method, path) {
-  if (typeof path !== 'string') return null
-  if (RELAYED[method]?.includes(path)) return path
+  if (typeof method !== 'string' || typeof path !== 'string') return null
+  if (Object.hasOwn(RELAYED, method) && RELAYED[method].includes(path)) return path
   if (method !== 'GET' || !path.startsWith('/proof/') || !/\.(png|jpe?g|gif|webp)$/i.test(path)) return null
   if (/[\\?#]|%2e|%5c|(^|\/)\.\.?(\/|$)/i.test(path)) return null
   try { return path.replace(/[^\x21-\x7e]+/g, encodeURIComponent) } catch { return null } // half a surrogate pair

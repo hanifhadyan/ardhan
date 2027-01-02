@@ -145,7 +145,8 @@ test('worker: refused calls never reach the board; the allowed ones carry its Ho
   const p = plugin(t, { options: { entry: stub.file, pollMs: 3_600_000 } })
   await p.status('Ardhan')
   const before = stub.asked().length
-  for (const [method, path, body] of [['GET', '/api/ask'], ['POST', '/api/ask', '{}'], ['POST', '/api/yes', '{}'], ['POST', '/api/passkey', '{}'], ['GET', '/office'], ['GET', '/'],
+  for (const [method, path, body] of [['constructor', '/api/board'], ['toString', '/api/board'], ['__proto__', '/api/board'], [['GET'], '/api/board'], [5, '/api/board'],
+    ['GET', '/api/ask'], ['POST', '/api/ask', '{}'], ['POST', '/api/yes', '{}'], ['POST', '/api/passkey', '{}'], ['GET', '/office'], ['GET', '/'],
     ['GET', 'http://127.0.0.1:7311/api/board'], ['GET', '/proof/A-x/%2e%2e/%2e%2e/api/ask.png'], ['GET', '/proof/A-x/../../api/ask.png'], ['GET', '/proof/A-x/a%5cb.png'], ['GET', '/proof/A-x/index.html'],
     ['GET', '/proof/A-x/a.png?x=1'], ['POST', '/proof/A-x/a.png', '{}'], ['POST', '/api/board', '{}'], ['DELETE', '/api/stop'], ['POST', '/api/stop'], ['GET', undefined], ['GET', '/proof/A-x/\ud800.png']]) {
     assert.deepEqual(await p.board(method, path, body), { error: 'The Orca plugin does not relay this request.' }, `${method} ${path}`)
