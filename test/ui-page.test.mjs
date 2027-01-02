@@ -4,6 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import vm from 'node:vm'
 import { readFileSync } from 'node:fs'
+import { inflateSync } from 'node:zlib'
 import { renderMrSection } from '../src/proof-report.js'
 
 const PAGE = readFileSync(new URL('../ui/index.html', import.meta.url), 'utf8')
@@ -1036,6 +1037,38 @@ test('atmosphere: with art paused the rain and stars stand still and the light s
     sky.frames(100)
     assert.deepEqual(sky.look(), still)
     assert.deepEqual([sky.look(july(6, 30)).words, sky.look().picture], ['Live · morning', 'office/day.png'])
+  }
+})
+
+/** The art's own pixels (8-bit RGB, not interlaced, as the office pictures are): `at(x, y)` is `rrggbb`. */
+function pixels(name) {
+  const file = readFileSync(new URL(`../ui/office/${name}`, import.meta.url)), data = []
+  for (let i = 8; i < file.length; i += 12 + file.readUInt32BE(i)) if (file.toString('latin1', i + 4, i + 8) === 'IDAT') data.push(file.subarray(i + 8, i + 8 + file.readUInt32BE(i)))
+  assert.deepEqual([...file.subarray(24, 29)], [8, 2, 0, 0, 0])
+  const raw = inflateSync(Buffer.concat(data)), row = file.readUInt32BE(16) * 3, out = Buffer.alloc(row * file.readUInt32BE(20))
+  for (let y = 0; y * row < out.length; y++) for (let x = 0; x < row; x++) {
+    const filter = raw[y * (row + 1)], i = y * row + x, a = x >= 3 ? out[i - 3] : 0, b = y ? out[i - row] : 0, c = y && x >= 3 ? out[i - row - 3] : 0
+    const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c)
+    out[i] = raw[y * (row + 1) + 1 + x] + [0, a, b, (a + b) >> 1, pa <= pb && pa <= pc ? a : pb <= pc ? b : c][filter]
+  }
+  return (x, y) => out.toString('hex', y * row + x * 3, y * row + x * 3 + 3)
+}
+
+test('atmosphere: over a whole animation cycle no Live drop or star covers a light or a window frame', async () => {
+  const at = pixels('day.png') // the night picture has the same geometry
+  /** A hanging bulb, or the brown wood of a frame. */
+  const solid = (x, y) => { const c = at(x, y); return c === 'ffd773' || (parseInt(c.slice(2, 4), 16) < 150 && parseInt(c.slice(4), 16) < 120) }
+  assert.deepEqual([solid(239, 278), solid(239, 290)], [true, false]) // the bulb of the left window, and the glass under it
+  for (const [when, w, h] of [[january(8, 15), 1, 4], [january(8, 20), 1, 4], [july(22), 3, 3]]) {
+    const sky = await openSky(when), hit = new Set()
+    for (let f = 0; f < 240; f++) {
+      const seen = sky.look()
+      for (const [x, y] of seen.drops.length ? seen.drops : seen.stars) {
+        for (let py = Math.floor(y); py < y + h; py++) for (let px = x; px < x + w; px++) if (solid(px, py)) hit.add(`${px},${py}`)
+      }
+      sky.frames(1)
+    }
+    assert.deepEqual([...hit], [], `${when}`)
   }
 })
 
