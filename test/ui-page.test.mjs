@@ -903,3 +903,7 @@ test('"Open workspace": only in Orca, and it says in plain words when there is n
   browser.run('A-ship')
   assert.equal(browser.button('Open workspace'), undefined)
 })
+
+test('runs: a card keeps its own height, so the list scrolls instead of squeezing three rows', () => {
+  assert.match(PAGE, /#runs \{[^}]*grid-auto-rows: max-content;[^}]*overflow: auto/)
+})

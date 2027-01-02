@@ -62,7 +62,7 @@
   .tag { top: 0; left: 0; transition: transform .08s linear, background-color .15s; } .tag b { color: var(--gold); }
   #tip { pointer-events: none; z-index: 3; color: #ffe0aa; }
 
-  #runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); gap: 8px; padding: 10px 12px; align-content: start; grid-area: runs; overflow: auto; }
+  #runs { display: grid; grid-template-columns: repeat(auto-fill, minmax(215px, 1fr)); grid-auto-rows: max-content; gap: 8px; padding: 10px 12px; align-content: start; grid-area: runs; overflow: auto; }
   .run, .card { display: block; width: 100%; text-align: left; font-weight: 400; background: var(--s2); border: 1px solid var(--edge); border-radius: 9px; padding: 8px 11px; min-height: 0; } .run:hover, .card:hover { background: #372d33; border-color: var(--brass); }
   .run[aria-pressed="true"] { background: var(--s3); color: inherit; border-color: var(--gold); } .need { border-color: #8a5a40; } .card.need { background: #412e2b; } .card.need:hover { background: #4d3632; }
   .run > span, .run small, .card > span { display: block; } .run .row { display: flex; flex-wrap: nowrap; font-weight: 600; } .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
