@@ -49,14 +49,14 @@ function boardProcess(entry, startMs) {
   let started = null // the promise of the port
   let child = null
   let stopped = false
-  const boot = (port) => new Promise((resolve, reject) => {
+  const boot = (port, deadline) => new Promise((resolve, reject) => {
     // stdin stays open for as long as this worker lives: the board ends when it closes, also when the worker is killed
     const proc = child = spawn('node', [entry, 'ui', '--port', port, '--until-stdin-ends'], { cwd: ROOT, stdio: 'pipe', windowsHide: true })
     let out = ''
     let err = ''
     let up = false
     const fail = (message, ended = false) => { clearTimeout(timer); reject(Object.assign(new Error(message), { ended })) }
-    const timer = setTimeout(() => { fail(`The board printed no address within ${startMs / 1000} seconds.`); proc.kill() }, startMs)
+    const timer = setTimeout(() => { fail(`The board printed no address within ${startMs / 1000} seconds.`); proc.kill() }, deadline - Date.now())
     proc.stdin.on('error', () => {})
     proc.stderr.on('data', (d) => { err = (err + d).slice(-400) })
     proc.stdout.on('data', (d) => {
@@ -72,9 +72,12 @@ function boardProcess(entry, startMs) {
   return {
     port() {
       if (stopped) return Promise.reject(new Error('The Ardhan plugin is stopping.'))
-      started ??= boot('7311')
-        .catch((e) => { if (!e.ended || stopped) throw e; return boot('0') }) // it ended at once: 7311 is taken
-        .catch((e) => { started = null; throw e })
+      if (!started) {
+        const deadline = Date.now() + startMs // for both attempts: the page gives a request 30 s
+        started = boot('7311', deadline)
+          .catch((e) => { if (!e.ended || stopped) throw e; return boot('0', deadline) }) // it ended at once: 7311 is taken
+          .catch((e) => { started = null; throw e })
+      }
       return started
     },
     stop() { stopped = true; child?.kill() },

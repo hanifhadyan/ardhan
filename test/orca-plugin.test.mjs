@@ -196,6 +196,17 @@ test('worker: a board that prints no address in time is ended, and the next requ
   assert.equal(mute.starts().length, 2)
 })
 
+test('worker: a late first exit and a silent fallback share one deadline, so the reason arrives before Orca gives up', async (t) => {
+  const slow = entry(`if (process.argv.includes('7311')) setTimeout(() => process.exit(2), 3000)
+else setInterval(() => {}, 1000)`)
+  const from = Date.now()
+  const p = plugin(t, { options: { entry: slow.file, startMs: 5000, pollMs: 3_600_000 } })
+  assert.match((await p.board('GET', '/api/board')).error, /printed no address within 5 seconds/)
+  assert.ok(Date.now() - from < 7000, `${Date.now() - from} ms`) // a fresh timer for the fallback: 8000 ms or more
+  assert.equal(slow.starts().length, 2)
+  await until(() => !alive(slow.starts()[1].pid))
+})
+
 test('worker: stopped while the board starts, that process ends and no second start follows', async (t) => {
   const mute = entry('setInterval(() => {}, 1000)')
   const p = plugin(t, { options: { entry: mute.file } })
