@@ -802,13 +802,102 @@ test('now: one row per running step, team tasks too, with a safe verb and target
   const b = board(storeWith([r]), { now: NOW })
   const rows = byId(b)['A-N'].now
   assert.deepEqual(rows.map((x) => [x.label, x.verb, x.target]), [
-    ['Review', 'running', 'curl'], ['Real test', 'reading', 'src/a.js'], ['T2 Implement', 'searching', ''], ['unit', 'running', 'unit'],
+    ['Review', 'running', 'curl'], ['Real test', 'reading', 'src/a.js'], ['T2 Implement', 'searching', ''], ['unit', undefined, undefined], // no agent: no "right now"
   ])
   assert.deepEqual([rows[0].model, rows[0].effort, rows[0].startedAt, rows[0].rate], ['Sonnet 5.5', 'high', NOW - 90 * S, 1200]) // 1780 new tokens in 89 s
   assert.deepEqual([rows[1].model, rows[1].effort, rows[1].rate], ['Sonnet 5.5', 'low', null]) // no live count: a dash
   assert.deepEqual([rows[3].model, rows[3].rate], [null, null])
   const text = JSON.stringify(b)
   assert.ok(!text.includes('abc123') && !text.includes('Authorization'), 'no argument leaves the board')
+})
+
+/** `[phase, sentence]` of the one step `key` running in a run. */
+const saidFor = (key, extra = {}, over = {}, done = []) => {
+  const r = run('A-D', { stage: 'review', steps: [...done, step(key, 'a label the sentence never reads', 'running', 5, undefined, extra)], ...over })
+  const [row] = byId(board(storeWith([r]), { now: NOW }))['A-D'].now
+  return [row.phase, row.does]
+}
+const repaired = (extra = {}, state = 'done') => [step('repair', 'Repair', state, 60, 30, { round: 5, ...extra })]
+
+test('now: every step key says its phase and one sentence', () => {
+  for (const [key, phase, does] of [
+    ['worktree', 'Setting up', 'Making a separate copy of the project and installing its packages'],
+    ['worktrees', 'Setting up', 'Making separate copies of the old and the new code and installing their packages'],
+    ['clone', 'Setting up', 'Making a separate copy of the project'],
+    ['read', 'Setting up', 'Reading the merge request'],
+    ['conflicts', 'Setting up', 'Finding the files that conflict'],
+    ['implement', 'Building', 'Writing the code for the spec'],
+    ['check:unit', 'Testing', 'Running the unit tests on the new code'],
+    ['check:lint', 'Testing', 'Running the check "lint" on the new code'],
+    ['baseline', 'Testing', 'Running the checks on the old code, to know what already failed'],
+    ['regression', 'Testing', 'Running the new test on the old code, where it must fail, and on the new code'],
+    ['tester', 'Testing', 'Trying the change in the real app, case by case'],
+    ['checks-base', 'Testing', 'Running the checks on the code before the merge request'],
+    ['checks-head', 'Testing', 'Running the checks on the merge request'],
+    ['checks-security', 'Testing', 'Scanning the merge request for known security problems'],
+    ['checks', 'Testing', 'Running the checks on the merged code'],
+    ['guard', 'Testing', 'Making sure no conflict is left'],
+    ['review', 'Reviewing', 'Reading the new code for mistakes and comparing it with the spec'],
+    ['review-security', 'Reviewing', 'Looking for security problems in the new code'],
+    ['cross-check', 'Reviewing', 'Letting a second model check the new code'],
+    ['review-ui', 'Reviewing', 'Checking how the changed screens look'],
+    ['review-ux', 'Reviewing', 'Checking how easy the changed screens are to use'],
+    ['audit', 'Reviewing', 'Reading the whole project to find problems'],
+    ['repair', 'Fixing', 'Fixing what the review, tests or checks found'],
+    ['resolve', 'Fixing', 'Resolving the merge conflicts'],
+    ['debugger', 'Finding the cause', 'Finding out why the last fix did not work'],
+  ]) assert.deepEqual(saidFor(key), [phase, does], key)
+  const planning = run('A-PL', { stage: 'plan', agents: [agent({ id: 'planner-x', role: 'planner' })] })
+  const [row] = byId(board(storeWith([planning]), { now: NOW }))['A-PL'].now
+  assert.deepEqual([row.phase, row.does], ['Planning', 'Reading the project and writing the plan'])
+})
+
+test('now: an MR review names the merge request, not the new code or the spec', () => {
+  for (const [key, does] of [
+    ['read', 'Reading the merge request, its notes and its ticket'],
+    ['guard', 'Making sure the merge request did not change during the review'],
+    ['review', 'Reading the merge request for mistakes'],
+    ['review-security', 'Looking for security problems in the merge request'],
+    ['cross-check', 'Letting a second model check the merge request'],
+  ]) assert.equal(saidFor(key, {}, { kind: 'review' })[1], does, key)
+})
+
+test('now: after a repair a check and a review say "again"; a later round with no repair says only its round', () => {
+  const round = { round: 5 }
+  assert.equal(saidFor('check:unit', { round: 1 })[1], 'Running the unit tests on the new code')
+  assert.equal(saidFor('check:unit', round, {}, repaired())[1], 'Running the unit tests again after repair round 5')
+  assert.equal(saidFor('check:lint', round, {}, repaired())[1], 'Running the check "lint" again after repair round 5')
+  for (const key of ['review', 'review-security', 'cross-check', 'review-ui', 'review-ux', 'regression', 'tester']) {
+    assert.match(saidFor(key, round, {}, repaired())[1], /, again after repair round 5$/, key)
+    assert.match(saidFor(key, { round: 3 })[1], /, again \(round 3\)$/, key)
+    assert.doesNotMatch(saidFor(key, { round: 1 })[1], /again/, key)
+  }
+  assert.equal(saidFor('check:unit', { round: 3 })[1], 'Running the unit tests again (round 3)')
+  assert.equal(saidFor('check:unit', round, {}, repaired({}, 'failed'))[1], 'Running the unit tests again (round 5)') // that repair did not happen
+  assert.equal(saidFor('check:unit', round, {}, repaired({ task: 'T1' }))[1], 'Running the unit tests again (round 5)') // another unit's repair
+  assert.equal(saidFor('check:unit', { round: 1 }, {}, repaired({ round: 1 }))[1], 'Running the unit tests again after repair round 1') // a team's integration round
+  assert.equal(saidFor('repair', { round: 5 })[1], 'Fixing what the review, tests or checks found (round 5)')
+  assert.equal(saidFor('debugger', { round: 5 }, {}, repaired())[1], 'Finding out why the last fix did not work')
+})
+
+test('now: a team task writes its own task, and its checks follow its own repair', () => {
+  const task = { task: 'T1', round: 5 }
+  assert.equal(saidFor('implement', task)[1], 'Writing the code for task T1')
+  assert.equal(saidFor('check:unit', task, {}, repaired({ task: 'T1' }))[1], 'Running the unit tests again after repair round 5')
+  const r = run('A-D', { steps: [step('check:unit', 'unit', 'running', 5, undefined, { task: 'T2' })] })
+  assert.equal(byId(board(storeWith([r]), { now: NOW }))['A-D'].now[0].task, 'T2')
+})
+
+test('now: a whole-suite check is told apart from a check whose name starts with "final"', () => {
+  const ran = { checks: { unit: { status: 'RUNNING', stage: 'final' }, finalize: { status: 'RUNNING' } } }
+  assert.equal(saidFor('check:finalunit', {}, ran)[1], 'Running the whole unit test suite on the new code')
+  assert.equal(saidFor('check:finalize', {}, ran)[1], 'Running the check "finalize" on the new code')
+  assert.equal(saidFor('check:finalunit', { task: 'T1' }, { tasks: [{ id: 'T1', ...ran }] })[1], 'Running the whole unit test suite on the new code')
+})
+
+test('now: a step key the board does not know takes its phase from the stage and is named', () => {
+  assert.deepEqual(saidFor('lock-deps', {}, { stage: 'implement' }), ['Building', 'Running the step "lock-deps"'])
+  assert.deepEqual(saidFor('constructor', {}, { stage: 'checks' }), ['Testing', 'Running the step "constructor"'])
 })
 
 test('now: a waiting or finished run has none, an agent with no activity yet is working', () => {

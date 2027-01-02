@@ -476,6 +476,8 @@ async function openArt(runs) {
     work: async (next) => { board.runs = next; pg.timers.at(-1).fn(); await tick() } }
 }
 
+const WORKTREE = 'Making a separate copy of the project and installing its packages'
+
 test('office: idle coworkers live away from every desk; work brings one back to its own and keeps it there; a pause puts everyone in place', async () => {
   const DESKS = [[496, 304], [396, 574], [478, 616], [536, 700], [618, 742], [880, 640], [924, 549], [308, 525], [535, 333]]
   const far = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1])
@@ -496,11 +498,11 @@ test('office: idle coworkers live away from every desk; work brings one back to 
     assert.ok(far(o.crew()[5], DESKS[5]) < 4) // Prism stays at work
     for (const i of [0, 1, 2, 3, 4, 6, 7, 8]) assert.ok(far(o.crew()[i], [890, 652]) > 4 , 'nobody sleeps beside working Prism')
   }
-  await o.work([mk('A-w', { now: [{ label: 'Worktree + deps', startedAt: NOW, model: null, verb: 'running', target: 'Worktree + deps' }] })])
+  await o.work([mk('A-w', { now: [{ label: 'Worktree + deps', phase: 'Setting up', does: WORKTREE, startedAt: NOW, model: null }] })])
   o.frames(1500)
   assert.ok(far(o.crew()[7], DESKS[7]) < 4) // a step of Ardhan's own is Echo's work, so a run that moves never shows an office where nobody works
-  assert.match(o.says(7), /A-w · running Worktree \+ deps/)
-  assert.match(o.pg.child('cards', 'A-w/Worktree + deps').textContent, /Echo.*Worktree \+ deps · no model/)
+  assert.equal(o.says(7), `Echo · A-w · Setting up · ${WORKTREE}`)
+  assert.match(o.pg.child('cards', 'A-w/Worktree + deps').textContent, /^Setting up.*Echo · A-w · Ardhan itself/)
   o.pg.$('motion').fire('click') // pause
   await o.work(working('implementer'))
   o.frames(1)
@@ -509,6 +511,46 @@ test('office: idle coworkers live away from every desk; work brings one back to 
   const still = o.crew().map(String)
   o.frames(100); o.pg.$('light').fire('change')
   assert.deepEqual(o.crew().map(String).filter((p, i) => p !== still[i]), [])
+})
+
+const UNIT = 'Running the unit tests on the new code'
+const LIVE_ROWS = [
+  { label: 'unit', phase: 'Testing', does: UNIT, startedAt: NOW - 35e3, model: null, effort: null, rate: null },
+  { label: 'T2 Implement', phase: 'Building', does: 'Writing the code for task T2', task: 'T2', agent: 'i', role: 'implementer', model: 'Sonnet 5.5', effort: 'high', rate: null, verb: 'editing', target: 'src/a.js', log: [], items: [], startedAt: NOW - 90e3 },
+  { label: 'Review', phase: 'Reviewing', does: 'Checking how the changed screens look', agent: 'r', role: 'reviewer', model: 'Opus 5.5', effort: 'high', rate: null, verb: 'working', target: '', log: [], items: [], startedAt: NOW - 20e3 },
+]
+
+test('now: card, run list, details and bubble say the same sentence; a step with no agent has no "right now" line', async () => {
+  const o = await openArt([mk('A-w', { now: [LIVE_ROWS[0]] })])
+  o.frames(1)
+  const card = o.pg.child('cards', 'A-w/unit')
+  assert.match(card.textContent, /^TestingRunning the unit tests on the new codeTitle of wEcho · A-w · Ardhan itself/)
+  assert.deepEqual(o.pg.find(card, (n) => n.attrs.class === 'now'), [])
+  assert.match(o.pg.child('runs', 'A-w').textContent, new RegExp(`Testing · ${UNIT}$`))
+  assert.equal(o.pg.$('tags').children[0].textContent, `Echo Testing · ${UNIT}`)
+  card.fire('click')
+  const details = o.pg.$('jobs').textContent
+  assert.match(details, /A-w · unitTestingRunning the unit tests on the new code/)
+  assert.match(details, /Ardhan itself/)
+  assert.deepEqual(o.pg.find(o.pg.$('jobs'), (n) => n.attrs.class === 'now'), [])
+})
+
+test('now: an agent step keeps its smaller "right now" line; several steps show the first and how many more', async () => {
+  const pg = await open({ fetchImpl: ok({ ...BOARD, runs: [mk('A-w', { now: LIVE_ROWS })] }) })
+  const card = pg.child('cards', 'A-w/i')
+  assert.match(card.textContent, /^BuildingWriting the code for task T2Title of wBolt · A-w · T2 · Sonnet 5\.5.*editingsrc\/a\.js/)
+  assert.equal(pg.find(card, (n) => n.attrs.class === 'now').length, 1)
+  assert.match(pg.child('runs', 'A-w').textContent, new RegExp(`Testing · ${UNIT} \\+2 more$`))
+})
+
+test('now: an older board with no phase and sentence still shows the step label, never "undefined"', async () => {
+  const old = { label: 'Worktree + deps', startedAt: NOW, model: null, effort: null, rate: null, verb: 'running', target: 'Worktree + deps' }
+  const o = await openArt([mk('A-w', { now: [old] })])
+  o.frames(1)
+  const seen = [o.pg.child('cards', 'A-w/Worktree + deps').textContent, o.pg.child('runs', 'A-w').textContent, o.pg.$('tags').textContent, o.says(7)]
+  o.pg.child('cards', 'A-w/Worktree + deps').fire('click')
+  seen.push(o.pg.$('jobs').textContent)
+  for (const text of seen) { assert.match(text, /Worktree \+ deps/); assert.doesNotMatch(text, /undefined|running/) }
 })
 
 /** The page in Orca: `window.orca` with a worker that answers `reply(input)`, or the board; `asked` and `opened` collect. */
