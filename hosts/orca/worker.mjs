@@ -44,6 +44,12 @@ function send(port, method, path, { body, max = Infinity, timeoutMs }) {
   })
 }
 
+/** Why a board ended, from its stderr: the line that names the error, else the first line with text; `''` without one. */
+function reasonOf(stderr) {
+  const lines = stderr.split(/\r?\n/).map((l) => l.replace(/^Uncaught /, ''))
+  return (lines.find((l) => /^(ardhan: |\w*Error( \[\w+\])?: .)/.test(l)) ?? lines.find((l) => l.trim()) ?? '').trim()
+}
+
 /** The one `ardhan ui` of this worker. `port()` starts it when none runs; simultaneous calls share the start. */
 function boardProcess(entry, startMs) {
   let started = null // the promise of the port
@@ -58,7 +64,7 @@ function boardProcess(entry, startMs) {
     const fail = (message, ended = false) => { clearTimeout(timer); reject(Object.assign(new Error(message), { ended })) }
     const timer = setTimeout(() => { fail(`The board printed no address within ${startMs / 1000} seconds.`); proc.kill() }, deadline - Date.now())
     proc.stdin.on('error', () => {})
-    proc.stderr.on('data', (d) => { err = (err + d).slice(-400) })
+    proc.stderr.on('data', (d) => { err = (err + d).slice(0, 4000) }) // from the start: a stack trace ends in nothing useful
     proc.stdout.on('data', (d) => {
       if (up) return
       out = (out + d).slice(-400)
@@ -67,7 +73,7 @@ function boardProcess(entry, startMs) {
     })
     proc.on('error', (e) => fail(e.code === 'ENOENT' ? 'Node.js was not found. Install it, or put `node` on the PATH that Orca runs with.' : `The board could not start: ${e.message}`))
     proc.on('exit', () => { if (up && child === proc) started = null })
-    proc.on('close', (code) => fail(`The board could not start: ${err.trim() || out.trim() || `it ended with code ${code}`}`, true))
+    proc.on('close', (code) => fail(`The board could not start: ${(reasonOf(err) || out.trim() || `it ended with code ${code}`).slice(0, 200)}`, true))
   })
   return {
     port() {

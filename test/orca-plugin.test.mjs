@@ -208,6 +208,24 @@ test('worker: a board that cannot start is tried once more on a free port, and t
   assert.match((await p.board('GET', '/api/board')).error, /the store is broken/)
 })
 
+test('worker: a board that dies tells the line of stderr that names the error, not the tail of its trace', async (t) => {
+  const reason = async (code) => {
+    const p = plugin(t, { options: { entry: entry(code).file, pollMs: 3_600_000 } })
+    const { error } = await p.board('GET', '/api/board')
+    deactivate()
+    return error.replace('The board could not start: ', '')
+  }
+  const says = (text) => `process.stderr.write(${JSON.stringify(text)}); process.exit(1)`
+  // a real trace of Node's own: source line and caret first, the stack and `Node.js v…` last
+  assert.equal(await reason(`import { createRequire } from 'node:module'\ncreateRequire(import.meta.url)('./nope')`), "Error: Cannot find module './nope'")
+  assert.equal(await reason(says("(node:1) ExperimentalWarning: x\r\nardhan: EEXIST: file already exists, mkdir 'x'\r\n    at mkdirSync\r\n")), "ardhan: EEXIST: file already exists, mkdir 'x'")
+  assert.equal(await reason(says('file:1\n\nUncaught TypeError [ERR_X]: bad\n')), 'TypeError [ERR_X]: bad')
+  assert.equal(await reason(says(`\n\nsomething broke\n${'x\n'.repeat(3000)}`)), 'something broke')
+  assert.equal(await reason(says(`ardhan: ${'y'.repeat(300)}\n`)), `ardhan: ${'y'.repeat(192)}`)
+  assert.equal(await reason(`console.log('half a line'); process.exit(3)`), 'half a line')
+  assert.equal(await reason('process.exit(3)'), 'it ended with code 3')
+})
+
 test('worker: a board that prints no address in time is ended, and the next request tries again', async (t) => {
   const mute = entry('setInterval(() => {}, 1000)')
   const p = plugin(t, { options: { entry: mute.file, startMs: 1000, pollMs: 3_600_000 } })
