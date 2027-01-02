@@ -542,6 +542,9 @@ test('now: an agent step keeps its smaller "right now" line; several steps show 
   assert.match(card.textContent, /^BuildingWriting the code for task T2Title of wBolt · A-w · T2 · Sonnet 5\.5.*editingsrc\/a\.js/)
   assert.equal(pg.find(card, (n) => n.attrs.class === 'now').length, 1)
   assert.match(pg.child('runs', 'A-w').textContent, new RegExp(`Testing · ${UNIT} \\+2 more$`))
+  assert.deepEqual(pg.keys('cards'), ['project Shop', 'A-w/unit', 'A-w/i', 'A-w/r']) // one card each
+  const between = await open({ fetchImpl: ok({ ...BOARD, runs: [mk('A-b', { now: [] })] }) })
+  assert.match(between.child('runs', 'A-b').textContent, /implement$/) // between two steps: the stage, as before
 })
 
 test('now: an older board with no phase and sentence still shows the step label, never "undefined"', async () => {
