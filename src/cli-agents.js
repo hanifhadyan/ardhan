@@ -82,7 +82,7 @@ async function pushRefusal({ run, platform, cwd, env, scrub, signal }) {
   if (platform === 'win32') answers.push(await git((argv, o) => run(['git.exe', ...argv.slice(1)], o), homedir(), ['-C', cwd, ...ask], opts))
   for (const r of answers) {
     if (failed(r, 0)) return unchecked(r)
-    if (elsewhere(r)) return "the agent's push cannot be blocked, so the agent was not started: this Git version cannot replace the remote.origin.pushurl set for this repository. Update Git, or remove remote.origin.pushurl."
+    if (elsewhere(r)) return `the agent's push cannot be blocked, so the agent was not started: ${own.code === 1 ? 'this Git version ignores the push block. Update Git.' : 'this Git version cannot replace the remote.origin.pushurl set for this repository. Update Git, or remove remote.origin.pushurl.'}`
   }
   return null
 }
