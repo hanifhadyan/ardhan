@@ -895,6 +895,13 @@ test('now: a whole-suite check is told apart from a check whose name starts with
   assert.equal(saidFor('check:finalunit', { task: 'T1' }, { tasks: [{ id: 'T1', ...ran }] })[1], 'Running the whole unit test suite on the new code')
 })
 
+test('now: a whole-suite record of an earlier round does not rename a running check \"finalize\"', () => {
+  // `check:finalize` is the key of the check \"finalize\" and of the whole-suite run of a check \"ize\"
+  const checks = (ize, finalize) => ({ checks: { ize: { status: ize, stage: 'final' }, finalize: { status: finalize } } })
+  assert.equal(saidFor('check:finalize', {}, checks('PASS', 'RUNNING'))[1], 'Running the check \"finalize\" on the new code')
+  assert.equal(saidFor('check:finalize', {}, checks('RUNNING', 'PASS'))[1], 'Running the check \"ize\" on the new code')
+})
+
 test('now: a step key the board does not know takes its phase from the stage and is named', () => {
   assert.deepEqual(saidFor('lock-deps', {}, { stage: 'implement' }), ['Building', 'Running the step "lock-deps"'])
   assert.deepEqual(saidFor('constructor', {}, { stage: 'checks' }), ['Testing', 'Running the step "constructor"'])

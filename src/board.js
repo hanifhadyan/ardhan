@@ -283,9 +283,11 @@ function saidOf(r, s) {
   if (s.key.startsWith('check:')) {
     const name = s.key.slice('check:'.length)
     const rest = name.startsWith('final') ? name.slice('final'.length) : ''
-    // the engine records a whole-suite check under its plain name with stage `final`; a check named `finalize` has no such record
+    // the engine records a whole-suite check under its plain name with stage `final`. `check:finalize` is the key of the check
+    // `finalize` and of the whole suite's `ize`, and records stay after a round: only the one running now says which it is
     const checks = (s.task ? (r.tasks ?? []).find((t) => t.id === s.task) : r)?.checks
-    const whole = Object.hasOwn(checks ?? {}, rest) && checks[rest]?.stage === 'final'
+    const running = (n) => Object.hasOwn(checks ?? {}, n) && checks[n]?.status === 'RUNNING'
+    const whole = running(rest) && checks[rest].stage === 'final' && !running(name)
     const what = whole ? rest : name
     const subject = what !== 'unit' ? `the check "${what}"` : whole ? 'the whole unit test suite' : 'the unit tests'
     return { phase: 'Testing', does: `Running ${subject} ${again || 'on the new code'}` }
