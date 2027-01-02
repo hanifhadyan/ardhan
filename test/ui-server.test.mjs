@@ -578,6 +578,25 @@ test('two clicks on one run: one is carried out, the other refused; a failed one
   })
 })
 
+test('simultaneous ship clicks on two boards of one store: one is carried out, the other refused', async () => {
+  await withHome(async ({ home }) => {
+    const store = waitingRuns(home)
+    let release, ran = 0
+    const act = () => new Promise((resolve) => { ran++; release = resolve })
+    await withActing(store, async (one) => {
+      await withActing(store, async (two) => {
+        const d = (await one.decisions())['A-ship']
+        const clicks = [one.post(d), two.post(d)]
+        const refused = await Promise.race(clicks) // the other one waits in `act`
+        assert.deepEqual(refused, [409, { error: 'Another click on this run is being carried out, so nothing was done.' }])
+        release({ ok: true, text: 'shipped' })
+        assert.deepEqual((await Promise.all(clicks)).map(([code]) => code).sort(), [200, 409])
+        assert.equal(ran, 1)
+      }, { act })
+    }, { act })
+  })
+})
+
 test('/api/stop: only this page, only pause or cancel of a run that exists; it needs no secret', async () => {
   await withHome(async ({ home }) => {
     const store = waitingRuns(home)

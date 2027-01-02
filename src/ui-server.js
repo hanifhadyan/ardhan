@@ -10,6 +10,7 @@ import { pipeline } from 'node:stream'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
 import { board, CHANGED, decisionOf } from './board.js'
 import { engineGone } from './queue.js'
+import { releaseLock, takeLock } from './lock.js'
 import { IMAGES, RECORDINGS, SCRIPT_SHA256, proofDir } from './proof-report.js'
 import { loadReview } from './review.js'
 import { configRevision, hostHome, loadCatalog, loadConfig, readQuota, saveRoles } from './host.js'
@@ -154,22 +155,30 @@ async function fromWorker(req, secret) {
 
 /**
  * POST /api/decide `{ run, action, sha, text? }`: the user's click in the Orca page. It is carried out only while the run still offers
- * exactly that decision (board.js decisionOf), one at a time per run; `ardhan approve|ship|...` then check it once more.
+ * exactly that decision (board.js decisionOf), one at a time per run across every board of this store; `ardhan approve|ship|...`
+ * then check it once more.
  */
-async function decideRequest(body, { store, act, busy }, json) {
+async function decideRequest(body, { store, act }, json) {
   const text = body.text ?? ''
   if (typeof text !== 'string' || text.includes('\0')) return json(400, { error: 'bad request' })
-  const r = store.get(String(body.run))
-  const now = decisionOf(r, Boolean(r) && engineGone(r), READERS)
-  if (!now || now.action !== body.action || now.sha !== body.sha) return json(409, { error: CHANGED })
-  if (text.length > MAX_TEXT) return json(400, { error: `The text has ${text.length} characters; the limit is ${MAX_TEXT}. Nothing was done.` })
-  if (!text.trim() && (now.action === 'answer' || now.note)) return json(400, { error: now.note ? 'A note is needed: this run asked a question. Nothing was done.' : 'Write your answers first. Nothing was done.' })
-  if (busy.has(now.run)) return json(409, { error: 'Another click on this run is being carried out, so nothing was done.' })
-  busy.add(now.run)
+  const id = store.get(String(body.run))?.id
+  if (!id) return json(409, { error: CHANGED })
+  // the run is read only once the claim is ours: a second board must not act on what the first one is changing
+  // shortcut: a board killed mid-decision frees the claim while its command may still run
+  let claim
+  try { claim = takeLock(`${id}.decide`) } catch (e) {
+    if (e.code) throw e // a real fs error, not another click
+    return json(409, { error: 'Another click on this run is being carried out, so nothing was done.' })
+  }
   try {
+    const r = store.get(id)
+    const now = decisionOf(r, Boolean(r) && engineGone(r), READERS)
+    if (!now || now.action !== body.action || now.sha !== body.sha) return json(409, { error: CHANGED })
+    if (text.length > MAX_TEXT) return json(400, { error: `The text has ${text.length} characters; the limit is ${MAX_TEXT}. Nothing was done.` })
+    if (!text.trim() && (now.action === 'answer' || now.note)) return json(400, { error: now.note ? 'A note is needed: this run asked a question. Nothing was done.' : 'Write your answers first. Nothing was done.' })
     const { ok, text: said } = await act({ action: now.action, run: now.run, sha: now.sha, ...(text.trim() && { text }) })
     return json(ok ? 200 : 409, ok ? { text: said } : { error: said })
-  } finally { busy.delete(now.run) }
+  } finally { releaseLock(claim) }
 }
 
 /** POST /api/stop `{ run, action: 'pause'|'cancel' }`. No secret: it only ends work, its worktree is kept, and any program of the user can run `ardhan stop`. */
@@ -190,7 +199,6 @@ async function stopRequest(body, { store, act }, json) {
  * @returns {Promise<import('node:http').Server>} listening; rejects with the listen error (EADDRINUSE when taken)
  */
 export function startUi({ store, port = 7311, settle, usage = async (provider) => readQuota(provider), act, secret }) {
-  const busy = new Set() // runs with a decision being carried out
   const page = readFileSync(PAGE) // once, like this code: after an update the old server must not serve a new page with old data
   let inFlight = false
   // The response is already written when this runs, and the settle starts on a later turn of the event loop: the real one scans
@@ -215,7 +223,7 @@ export function startUi({ store, port = 7311, settle, usage = async (provider) =
         if (decide && !(await fromWorker(req, secret))) return json(403, { error: 'only the Ardhan page in Orca can send a decision' }, { connection: 'close' })
         const body = await ownBody(req, json, decide ? MAX_DECISION : MAX_BODY)
         if (!body) return
-        if (decide) return decideRequest(body, { store, act, busy }, json)
+        if (decide) return decideRequest(body, { store, act }, json)
         return req.url === '/api/roles' ? saveRolesRequest(body, json) : stopRequest(body, { store, act }, json)
       }
       return void post().catch(() => json(500, { error: 'Something went wrong in Ardhan. Check the run before you try again.' }))
