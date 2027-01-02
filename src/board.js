@@ -310,7 +310,9 @@ function nowRows(r, now) {
     const { verb, target } = log.at(-1) ?? doingOf(live ? a.activity : '', rootsOf(r, a))
     return { ...base, agent: a.id, role: a.role, model: shortModel(a.model), effort: a.effort ?? 'default', rate: rateOf(a, now), verb, target, log, items: itemsOf(r, a) }
   }
-  const running = (r.steps ?? []).filter((s) => s.state === 'running')
+  const active = (r.steps ?? []).filter((s) => s.state === 'running')
+  // parallel repair: the engine wraps its lanes in a repair step of no task and no agent, which is not one more repairer
+  const running = active.filter((s) => s.key !== 'repair' || s.task || agentOfStep(r, s) || !active.some((x) => x.key === 'repair' && x.task && x.round === s.round))
   const rows = running.map((s) => row(s, `${s.task ? `${s.task} ` : ''}${s.label}`, agentOfStep(r, s)))
   const planner = r.stage === 'plan' && !running.length && [...(r.agents ?? [])].reverse().find((a) => a.role === 'planner' && a.status === 'running')
   return planner ? [row({ key: 'plan', startedAt: planner.startedAt }, 'Plan', planner)] : rows

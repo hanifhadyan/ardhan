@@ -902,6 +902,15 @@ test('now: a whole-suite record of an earlier round does not rename a running ch
   assert.equal(saidFor('check:finalize', {}, checks('RUNNING', 'PASS'))[1], 'Running the check \"ize\" on the new code')
 })
 
+test('now: a parallel repair has one card per repairer, none for the step around them', () => {
+  const repair = (over) => step('repair', 'Repair round 2', 'running', 5, undefined, { round: 2, ...over })
+  const repairer = (id, task) => agent({ id, role: 'repairer', task, startedAt: NOW - 4 * S })
+  const r = run('A-PR', { stage: 'repair', steps: [repair(), repair({ task: 'T1' }), repair({ task: 'T2' })], agents: [repairer('repairer-1', 'T1'), repairer('repairer-2', 'T2')] })
+  assert.deepEqual(byId(board(storeWith([r]), { now: NOW }))['A-PR'].now.map((x) => [x.task, x.role]), [['T1', 'repairer'], ['T2', 'repairer']])
+  const alone = run('A-RA', { stage: 'repair', steps: [repair()] }) // no lane runs: the step still shows
+  assert.equal(byId(board(storeWith([alone]), { now: NOW }))['A-RA'].now.length, 1)
+})
+
 test('now: a step key the board does not know takes its phase from the stage and is named', () => {
   assert.deepEqual(saidFor('lock-deps', {}, { stage: 'implement' }), ['Building', 'Running the step "lock-deps"'])
   assert.deepEqual(saidFor('constructor', {}, { stage: 'checks' }), ['Testing', 'Running the step "constructor"'])
