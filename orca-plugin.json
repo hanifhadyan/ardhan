@@ -1,0 +1,38 @@
+{
+  "manifestVersion": 2,
+  "id": "ardhan",
+  "name": "Ardhan",
+  "version": "0.1.0",
+  "description": "The Ardhan run board as a page in Orca, with a count of the runs that need you.",
+  "engines": {
+    "orca": ">=1.4.330"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "hosts/orca/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "board",
+        "title": "Ardhan",
+        "icon": "bot",
+        "entry": "ui/index.html",
+        "placement": "page"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "needs",
+        "text": "Ardhan"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    }
+  ]
+}

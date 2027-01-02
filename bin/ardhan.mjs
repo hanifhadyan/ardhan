@@ -16,7 +16,8 @@
 //   ardhan status [RUN] [--json]                        what is running / how a run stands
 //   ardhan board --json                                 every run at a glance: needs you, running, recent (JSON)
 //   ardhan usage [--days N]                             new, cached and output tokens, model calls and agents over all runs, by project, role and model
-//   ardhan ui [--port N]                                the same as a local web page on 127.0.0.1 (default 7311)
+//   ardhan ui [--port N] [--until-stdin-ends]           the same as a local web page on 127.0.0.1 (default 7311)
+//                                                       --until-stdin-ends: stop when stdin closes, for a program that starts it (the Orca plugin)
 //   ardhan passkey CODE                                 let the Windows Hello key with this code say yes on that page (only after the user's own message names it)
 //   ardhan queue [RUN]                                  start an approved run as soon as one of two slots and its repo are free (also goes on after a usage limit); no RUN: list the queue
 //   ardhan queue on | off                               the Windows background task that moves the queue every minute (`queue tick` is one step)
@@ -643,6 +644,11 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       try {
         const server = await startUi({ store: h.store, port, act, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
         out(`Ardhan board: http://localhost:${server.address().port}/ (Ctrl-C to stop)`)
+        // only once it listens: a port that is taken must still exit. An end that came earlier is still delivered.
+        if (a.flags['until-stdin-ends']) {
+          const end = () => process.exit(0)
+          process.stdin.on('end', end).on('error', end).resume()
+        }
       } catch (e) {
         if (e.code !== 'EADDRINUSE') throw e
         out(`Port ${port} is taken. Use: ardhan ui --port <other>`)

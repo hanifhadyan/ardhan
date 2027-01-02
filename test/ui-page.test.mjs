@@ -16,7 +16,8 @@ test('page is one file: no external request, no markup from data, two reads and 
   assert.doesNotMatch(PAGE, /<(link|img|iframe|script\s+src)\b/i)
   assert.equal([...PAGE.matchAll(/method:/g)].length, 1) // `post`
   assert.deepEqual([...PAGE.matchAll(/(?:post|send)\('([^']+)'/g)].map((m) => m[1]).sort(), ['/api/ask', '/api/passkey', '/api/roles', '/api/stop', '/api/yes'])
-  assert.deepEqual([...PAGE.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].split(',')[0]), ['path', "'/api/settings'", "'/api/board'"])
+  assert.deepEqual([...PAGE.matchAll(/fetch\(([^)]*)\)/g)].map((m) => m[1].split(',')[0]), ['path']) // `call`, the one way to the board
+  assert.deepEqual([...PAGE.matchAll(/call\('([^']+)'/g)].map((m) => m[1]), ['/api/settings', '/api/board'])
   assert.match(PAGE, /target: '_blank', rel: 'noopener noreferrer'/)
   assert.match(PAGE, /@media \(prefers-reduced-motion: reduce\)[^}]*animation: none !important; transition: none !important/)
   assert.match(PAGE, /paused: reduced\.matches/)
@@ -24,7 +25,7 @@ test('page is one file: no external request, no markup from data, two reads and 
 })
 
 /** A fake DOM just big enough for the page script. */
-function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = 'localhost', art } = {}) {
+function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = 'localhost', art, orca, execCommand } = {}) {
   class Node {
     constructor(tag) { this.tag = tag; this.attrs = {}; this.children = []; this._text = ''; this.listeners = {}; this.parent = null; this.dataset = {}; this.style = {}; this.value = ''; this.open = false; this.scrollTop = 0; this.clientWidth = this.clientHeight = this.offsetWidth = this.offsetHeight = this.scrollHeight = 0 }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k.startsWith('data-')) this.dataset[k.slice(5)] = String(v) }
@@ -44,6 +45,11 @@ function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = '
     getContext() { return art ? art.context : {} }
     getBoundingClientRect() { return { left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 } }
     querySelectorAll(sel) { return find(this, (n) => n !== this && cls(n, sel.slice(1))) }
+    closest(sel) { for (let n = this; n; n = n.parent) if (cls(n, sel.slice(1))) return n; return null }
+    remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null } }
+    replaceWith(n) { if (this.parent) { n.parent = this.parent; this.parent.children[this.parent.children.indexOf(this)] = n; this.parent = null } }
+    after(n) { n.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, n) }
+    select() { doc.selected = this.value }
     set textContent(v) { this.children = []; this._text = v }
     get textContent() { return this._text + this.children.map((c) => c.textContent).join('') }
     get outerHTML() { return `<${this.tag} ${JSON.stringify(this.attrs)}>${this._text}${this.children.map((c) => c.outerHTML).join('')}</>` }
@@ -56,11 +62,11 @@ function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = '
   for (const [, tag, id] of PAGE.split('<script>')[0].matchAll(/<(\w+)[^>]*? id="([\w-]+)"/g)) { const n = new Node(tag); n.setAttribute('id', id); main.append(n) }
   const doc = {
     getElementById: (id) => find(root, (n) => n.attrs.id === id)[0] ?? null, createElement: (t) => new Node(t), querySelector: () => main, querySelectorAll: (s) => root.querySelectorAll(s), activeElement: null, hidden: false,
-    listeners: {}, addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn) },
+    listeners: {}, addEventListener(type, fn) { (this.listeners[type] ??= []).push(fn) }, execCommand,
   }
   const timers = []
   vm.runInNewContext(PAGE.match(/<script>([\s\S]*)<\/script>/)[1], {
-    ...(localStorage && { localStorage }), document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame: (fn) => { if (art) art.frame = fn }, devicePixelRatio: 1, Date, console,
+    ...(localStorage && { localStorage }), ...(orca && { orca }), document: doc, fetch: fetchImpl, setTimeout: (fn, ms) => timers.push({ fn, ms }), setInterval() {}, requestAnimationFrame: (fn) => { if (art) art.frame = fn }, devicePixelRatio: 1, Date, console,
     navigator: { clipboard, credentials }, location: { hostname, port: '7311' }, btoa, atob, crypto, Uint8Array, TypeError, matchMedia: () => ({ matches: !art, addEventListener() {} }), ResizeObserver: class { observe() {} }, Image: class { decode() { return art ? Promise.resolve() : Promise.reject(new Error('no art')) } },
   })
   const $ = doc.getElementById
@@ -552,4 +558,224 @@ test('office: idle coworkers live away from every desk; work brings one back to 
   const still = o.crew().map(String)
   o.frames(100); o.pg.$('light').fire('change')
   assert.deepEqual(o.crew().map(String).filter((p, i) => p !== still[i]), [])
+})
+
+/** The page in Orca: `window.orca` with a worker that answers `reply(input)`, or the board; `asked` and `opened` collect. */
+async function openInOrca({ reply, runs = RUNS, open: external, error, execCommand } = {}) {
+  const asked = [], opened = []
+  const answer = (b) => ({ port: 7399, status: 200, body: JSON.stringify(b) })
+  const orca = {
+    plugin: { request: async (name, input, options) => {
+      asked.push([name, { ...input }, options && { ...options }]) // the page is another realm
+      return (await reply?.(input, name)) ?? answer(input.path === '/api/settings' ? SETTINGS : { ...BOARD, runs })
+    } },
+    shell: { openExternal: async (url) => { opened.push(url); return (await external?.()) ?? { opened: true } } },
+  }
+  const pg = await open({ orca, execCommand, fetchImpl: async () => { throw new Error('a frame reaches no server') } })
+  await tick()
+  return { pg, asked, opened, answer, dialog: pg.$('dialog'), a: (words, box = pg.$('dialog')) => pg.find(box, (n) => n.tag === 'a' && n.textContent === words)[0] }
+}
+
+test('in Orca: reads and writes go through the worker, a POST may take 120 s, and a lost one is said and not repeated', async () => {
+  const working = mk('A-run', { can: ['pause'] })
+  const o = await openInOrca({ runs: [working], reply: (input) => (input.method === 'POST' ? { port: 7399, lost: true } : undefined) })
+  assert.deepEqual(o.asked[0], ['board', { method: 'GET', path: '/api/board' }, undefined])
+  assert.deepEqual(o.pg.keys('runs'), ['A-run'])
+  o.pg.run('A-run')
+  o.pg.button('Pause', o.pg.panel).fire('click')
+  await o.pg.button('Pause it', o.dialog).fire('click')
+  assert.match(o.dialog.textContent, /No clear answer from Ardhan\. Check the run before you try again\./)
+  o.pg.$('settings').fire('click')
+  await tick()
+  o.pg.button('Use Sonnet, always newest (claude-sonnet-5-6)', o.dialog).fire('click')
+  o.pg.button('Review 1 change', o.dialog).fire('click')
+  await o.pg.button('Save', o.dialog).fire('click')
+  assert.match(o.dialog.textContent, /No answer from Ardhan\. Open the settings again to see whether it was saved\./)
+  assert.deepEqual(o.asked.filter(([, i]) => i.method === 'POST').map(([, i, options]) => [i.path, JSON.parse(i.body), options]), [
+    ['/api/stop', { run: 'A-run', action: 'pause' }, { timeoutMs: 120_000 }],
+    ['/api/roles', { revision: 'r1', roles: { implementer: 'claude/sonnet@latest' } }, { timeoutMs: 120_000 }]])
+})
+
+test('in Orca: why the board cannot be read is shown, and nobody is told to start `ardhan ui`', async () => {
+  let reply = () => ({ error: 'Node.js was not found.' })
+  const o = await openInOrca({ reply: (input) => reply(input) })
+  assert.equal(o.pg.$('status').textContent, 'Ardhan is not reachable. Node.js was not found. ')
+  o.pg.$('settings').fire('click')
+  await tick()
+  assert.match(o.dialog.textContent, /Node\.js was not found\./)
+  const poll = async () => { o.pg.timers.at(-1).fn(); await tick() }
+  reply = () => undefined
+  await poll()
+  assert.equal(o.pg.$('status').textContent, '')
+  for (const [bad, want] of [[{ port: 7399, lost: true }, 'Ardhan is not reachable. What you see is the last update.'], [{ port: 7399, tooBig: true }, 'Ardhan is not reachable. This is too big to show in Orca. Open http://localhost:7399/ in your browser. What you see is the last update.']]) {
+    reply = () => bad
+    await poll()
+    assert.equal(o.pg.$('status').textContent, want)
+    assert.equal(o.pg.keys('runs').length, 5)
+  }
+})
+
+test('in Orca: a decision shows the whole spec, and "Open in browser" instead of Windows Hello; a "no" to the link changes nothing', async () => {
+  let external = () => ({ opened: false, reason: 'cancelled' })
+  const o = await openInOrca({ runs: [SPEC_RUN], open: () => external() })
+  o.pg.$('needs').fire('click')
+  o.pg.button('Read and approve', o.dialog).fire('click')
+  const shown = o.dialog.textContent
+  assert.match(shown, /Login.*AC1: works.*Spec version abcdef012345/s)
+  assert.doesNotMatch(shown, /Windows Hello/)
+  const go = o.pg.button('Open in browser', o.dialog)
+  go.fire('click'); await tick()
+  assert.equal(o.dialog.textContent, shown)
+  go.fire('click'); await tick()
+  assert.deepEqual(o.opened, ['http://localhost:7399/', 'http://localhost:7399/'])
+  for (const refusal of [() => { throw new Error('not_permitted') }, () => ({ opened: false, reason: 'consent-unavailable' })]) {
+    external = refusal
+    go.fire('click'); await tick()
+    assert.match(o.dialog.textContent, /Orca could not open the browser\./)
+  }
+})
+
+test('in Orca: links, proof pages and videos open in the browser with full addresses, and Copy message uses the frame', async () => {
+  const copied = []
+  let works = true
+  const o = await openInOrca({ execCommand: (command) => { copied.push([command, o.pg.doc.selected]); return works } })
+  o.pg.run('A-build')
+  o.pg.tab('Proof')
+  assert.equal(o.pg.find(o.pg.panel, (n) => n.tag === 'video').length, 0)
+  o.a('Open the full proof page', o.pg.panel).fire('click')
+  o.a('Open the video in your browser', o.pg.panel).fire('click')
+  o.pg.run('A-ship')
+  let stopped = 0
+  o.a('Open the merge request', o.pg.panel).fire('click', { preventDefault: () => stopped++ })
+  await tick()
+  assert.equal(stopped, 1)
+  assert.deepEqual(o.opened, ['http://localhost:7399/proof/A-build/index.html', 'http://localhost:7399/proof/A-build/v.webm', 'https://git.example.test/m/a/-/merge_requests/67'])
+  const copy = o.pg.button('Copy message', o.pg.$('ask'))
+  await copy.fire('click')
+  assert.deepEqual([copied, copy.textContent], [[['copy', YES.message]], 'Copied'])
+  assert.equal(o.pg.find(o.pg.$('ask'), (n) => n.tag === 'textarea').length, 0)
+  works = false
+  await copy.fire('click')
+  assert.equal(copy.textContent, 'Select the text and copy it')
+})
+
+test('in Orca: a copy command that throws leaves no field behind and gives the focus back', async () => {
+  const o = await openInOrca({ execCommand: () => { throw new Error('no clipboard') } })
+  o.pg.run('A-ship')
+  const copy = o.pg.button('Copy message', o.pg.$('ask'))
+  await copy.fire('click')
+  assert.equal(copy.textContent, 'Select the text and copy it')
+  assert.equal(o.pg.find(o.pg.$('ask'), (n) => n.tag === 'textarea').length, 0)
+  assert.equal(o.pg.doc.activeElement, copy)
+})
+
+test('in Orca: a lost board takes its port with it; no local link opens until an answer names the new one', async () => {
+  let reply = () => undefined
+  const runs = [SPEC_RUN, RUNS[1]]
+  const o = await openInOrca({ runs, reply: (input) => reply(input) })
+  const poll = async () => { o.pg.timers.at(-1).fn(); await tick() }
+  const click = async (node) => { node.fire('click'); await tick() }
+  o.pg.run('A-build')
+  o.pg.tab('Proof')
+  const proofPage = o.a('Open the full proof page', o.pg.panel)
+  o.pg.$('needs').fire('click')
+  o.pg.button('Read and approve', o.dialog).fire('click')
+  const go = o.pg.button('Open in browser', o.dialog)
+  const gone = Promise.reject(new Error('timeout'))
+  gone.catch(() => {})
+  for (const failed of [{ error: 'The board could not start: it ended with code 2' }, { port: 7399, lost: true }, gone]) {
+    reply = () => undefined
+    await poll()
+    reply = () => failed
+    await poll()
+    await click(go)
+    assert.match(o.dialog.textContent, /The board is not reachable\. Try again in a moment\./)
+    await click(proofPage)
+    assert.deepEqual(o.opened, [])
+  }
+  reply = () => ({ port: 7400, status: 200, body: JSON.stringify({ ...BOARD, runs }) })
+  await poll()
+  await click(go)
+  await click(proofPage)
+  assert.deepEqual(o.opened, ['http://localhost:7400/', 'http://localhost:7400/proof/A-build/index.html'])
+  assert.doesNotMatch(o.dialog.textContent, /not reachable/)
+})
+
+test('in Orca: a refused proof image keeps the port, so its link opens; a board that could not start takes it', async () => {
+  const refusal = { error: 'The Orca plugin does not relay this request.', refused: true }
+  const run = mk('A-p', { proof: { checks: [], final: true, cases: [{ criterion: 'AC1', status: 'pass', media: [{ url: '/proof/A-p/a.svg', caption: 'a', video: false }] }] } })
+  let reply = (input) => (input.path.startsWith('/proof/') ? refusal : undefined)
+  const o = await openInOrca({ runs: [run], reply: (input) => reply(input) })
+  o.pg.run('A-p')
+  o.pg.tab('Proof') // the good board answer came before this refusal
+  await tick()
+  const link = o.a('Open the image in your browser', o.pg.$('body'))
+  link.fire('click'); await tick()
+  assert.deepEqual(o.opened, ['http://localhost:7399/proof/A-p/a.svg'])
+  reply = () => ({ error: 'The board could not start: it ended with code 2' })
+  o.pg.timers.at(-1).fn(); await tick()
+  link.fire('click'); await tick()
+  assert.equal(o.opened.length, 1)
+  assert.equal(o.pg.$('status').textContent, 'The board is not reachable. Try again in a moment.')
+})
+
+test('in Orca: a link that fails in a dialog says so inside it, next to the link', async () => {
+  let opens = () => ({ opened: false, reason: 'consent-unavailable' })
+  const o = await openInOrca({ open: () => opens() })
+  o.pg.run('A-ship')
+  o.pg.$('needs').fire('click')
+  o.dialog.append(o.a('Open the merge request', o.pg.panel)) // any link of the page, in a dialog
+  const a = o.a('Open the merge request')
+  a.fire('click', { currentTarget: a }); await tick()
+  const said = () => o.pg.find(o.dialog, (n) => n.attrs.role === 'alert').map((n) => n.textContent)
+  assert.deepEqual([said(), o.dialog.children[o.dialog.children.indexOf(a) + 1].textContent, o.pg.$('status').textContent], [['Orca could not open the browser.'], 'Orca could not open the browser.', ''])
+  opens = () => ({ opened: true })
+  a.fire('click', { currentTarget: a }); await tick()
+  assert.deepEqual(said(), ['']) // one line, emptied once it works
+})
+
+test('in Orca: proof images load as data once they are in the page; one too big is a link, and a failed one is asked again', async () => {
+  const media = ['small', 'big', 'lost'].map((n) => ({ url: `/proof/A-p/${n} é.png`, caption: n, video: false }))
+  const run = mk('A-p', { proof: { checks: [], final: true, cases: [{ criterion: 'AC1', status: 'pass', media }] } })
+  const o = await openInOrca({ runs: [run], reply: (input) => (input.path.startsWith('/proof/') ? input.path.includes('small') ? { port: 7399, status: 200, data: 'data:image/png;base64,eA==' } : input.path.includes('big') ? { port: 7399, tooBig: true } : { port: 7399, status: 404 } : undefined) })
+  const images = () => o.asked.map(([, i]) => i.path).filter((p) => p.startsWith('/proof/'))
+  o.pg.run('A-p')
+  assert.deepEqual(images(), []) // another tab: nothing is built into the page
+  o.pg.tab('Proof')
+  await tick()
+  assert.deepEqual(images(), media.map((m) => m.url))
+  const shots = o.pg.find(o.pg.$('body'), (n) => n.tag === 'img')
+  assert.deepEqual(shots.map((n) => n.attrs.src), ['data:image/png;base64,eA=='])
+  const links = o.pg.find(o.pg.$('body'), (n) => n.tag === 'a')
+  assert.equal(links.length, 2)
+  links[0].fire('click'); await tick()
+  assert.deepEqual(o.opened, ['http://localhost:7399/proof/A-p/big%20%C3%A9.png'])
+  o.pg.tab('Files'); o.pg.tab('Proof'); await tick()
+  assert.deepEqual(images().slice(3), ['/proof/A-p/lost é.png']) // the others are kept
+  shots[0].parent.fire('click') // enlarge: the kept picture again
+  await tick()
+  assert.deepEqual(o.pg.find(o.dialog, (n) => n.tag === 'img').map((n) => n.attrs.src), ['data:image/png;base64,eA=='])
+})
+
+test('"Open workspace": only in Orca, and it says in plain words when there is none', async () => {
+  let reply = { error: 'No workspace for this run in Orca' }
+  const o = await openInOrca({ reply: (input, name) => (name === 'open' ? reply : undefined) })
+  o.pg.run('A-ship')
+  await o.pg.button('Open workspace', o.pg.panel).fire('click')
+  await tick()
+  assert.deepEqual(o.asked.filter(([n]) => n === 'open').map(([, i]) => i), [{ run: 'A-ship' }])
+  assert.match(o.dialog.textContent, /No workspace for this run in Orca/)
+  o.dialog.close()
+  reply = {}
+  await o.pg.button('Open workspace', o.pg.panel).fire('click')
+  await tick()
+  assert.equal(o.dialog.open, false)
+  reply = Promise.reject(new Error('timeout'))
+  reply.catch(() => {})
+  await o.pg.button('Open workspace', o.pg.panel).fire('click')
+  await tick()
+  assert.match(o.dialog.textContent, /No answer from the Orca plugin\./)
+  const browser = await open()
+  browser.run('A-ship')
+  assert.equal(browser.button('Open workspace'), undefined)
 })
