@@ -27,10 +27,14 @@ const PASS_THROUGH = new Set(['env', 'nohup', 'nice', 'timeout', 'if', 'then', '
 const ARDHAN_WORD = /(?<![\w.-])ardhan(?:\.mjs)?(?=[\s'"]|$)/g
 // In text the parser cannot read, these count anywhere after `ardhan` on its line; `run`, `ticket`, `audit`, `resolve` and
 // `resume` only as the command itself: `ardhan plan \"npm run x\"` is a plan
-const ANYWHERE = /(?<![\w-])(approve|ship|review-post|resolve-push|self-fix|proof|passkey)(?![\w-])/
+const ANYWHERE = /(?<![\w-])(approve|ship|review-post|resolve-push|self-fix|proof)(?![\w-])/
+// `ui --until-stdin-ends` starts the board that takes decisions, and whoever starts it chooses its secret: never an agent
+const DECIDING = /(?<![\w-])--until-stdin-ends(?![\w-])/
+// interpreter code that loads the Orca worker gets a deciding board too, with a secret and a page of its own choosing
+const WORKER = /hosts[\\/]+orca[\\/]+worker\.mjs/
 const MAX_PROMPT = 2000 // stored prompt text: a yes is short (isApproval refuses over 400), the rest is not needed
 /** The ardhan subcommands a tool call may run only after the user's own message allows it. */
-const GUARDED_SUBS = new Set(['approve', 'ship', 'run', 'ticket', 'audit', 'resume', 'review-post', 'resolve', 'resolve-push', 'self-fix', 'proof', 'passkey'])
+const GUARDED_SUBS = new Set(['approve', 'ship', 'run', 'ticket', 'audit', 'resume', 'review-post', 'resolve', 'resolve-push', 'self-fix', 'proof'])
 // Where the engine puts a run's worktree (engine.js worktree()): `<home>/worktrees/<repo>/…`, or `<repo>/.git/ardhan-wt/…`
 // when the session is confined. The pattern also covers the default `~/.ardhan` and the old `~/.dsh/ardhan` homes.
 const ARDHAN_WORKTREE = /[\\/]\.?ardhan[\\/]worktrees[\\/]|[\\/]ardhan-wt[\\/]/
@@ -100,6 +104,7 @@ function shellCommands(text) {
       const hd = c === '<' && text[i + 1] === '<' && text[i + 2] !== '<' ? /^<<-?\s*(?:'([^']*)'|"([^"]*)")/.exec(text.slice(i)) : null
       // the body belongs to the command that wrote `<<`, not to the one open at the newline (`bash <<'E'; ardhan plan x`)
       if (hd) { endWord(); heredocs.push({ delim: hd[1] ?? hd[2], owner: cmd }); i += hd[0].length - 1; continue }
+      if (c === '<' && text[i + 1] === '<') cmd.inlineInput = true // an unquoted here-document or a here-string: its text stays in the command, not on it
       if (c === '\n') {
         endCmd()
         for (const { delim, owner } of heredocs.splice(0)) { // in the order written: each takes the lines up to the one that holds its delimiter
@@ -151,11 +156,16 @@ const baseName = (w) => String(w ?? '').split(/[\\/]/).at(-1)
 /** `resume` is guarded only when it may start an audit: every audit's id starts `A-audit-`, and an unread id may be one. */
 const guards = (sub, id) => GUARDED_SUBS.has(sub) && (sub !== 'resume' || (id !== undefined && !/^A-(?!audit-)[\w-]+$/.test(id)))
 
-/** The text match, for code the parser cannot read (`-c '…'`, text piped into a shell): every `ardhan …` in it. */
-function textCalls(text) {
+/**
+ * The text match, for code the parser cannot read (`-c '…'`, text piped into a shell): every `ardhan …` in it.
+ * `interpreted`: the text is an interpreter's code, where naming the Orca worker counts as the deciding board.
+ */
+function textCalls(text, interpreted = false) {
+  if (interpreted && WORKER.test(text)) return [{ sub: 'ui' }]
   const flat = text.replace(/\\\r?\n/g, '') // a backslash-newline continues the line
   return [...flat.matchAll(ARDHAN_WORD)].flatMap((m) => {
     const line = flat.slice(m.index + m[0].length).split('\n')[0].replace(/^["']/, '') // the quote that closes `"ardhan"`
+    if (DECIDING.test(line)) return [{ sub: 'ui' }]
     const words = /^\s*[;&|()]/.test(line) ? [] : (shellCommands(line)[0] ?? [])
     const at = commandAt(words)
     const named = /^[\w-]*/.exec(words[at] ?? '')[0] // `audit)"`: the word without the code around it
@@ -214,20 +224,26 @@ function guardedIn(command, depth = 0, cmds = shellCommands(command)) {
       let flagged = false
       for (; words[j]?.startsWith('-'); j++) { // any flags, then the code of -c / -e
         if (shell ? /^-[a-zA-Z]*c[a-zA-Z]*$/.test(words[j]) : /^(?:-[a-zA-Z]*[ceE]|-p|--eval|--print)$/.test(words[j])) { flagged = true; break }
+        if (!shell && /^--(?:eval|print)=/.test(words[j]) && WORKER.test(words[j])) calls.push({ sub: 'ui' })
       }
-      if (flagged) { calls.push(...(shell ? callsIn(words[j + 1] ?? '', depth) : textCalls(words[j + 1] ?? ''))); continue }
+      // `node -c file` checks the file's syntax and runs nothing, so its argument is not code
+      if (flagged) { calls.push(...(shell ? callsIn(words[j + 1] ?? '', depth) : textCalls(words[j + 1] ?? '', !(name.startsWith('node') && words[j] === '-c')))); continue }
       if ((name === 'node' || name === 'nodejs' || name === 'bun' || name === 'deno') && baseName(words[j]) === 'ardhan.mjs') {
         i = j; name = 'ardhan.mjs' // `node …/ardhan.mjs approve`: a script file, so a pipe or heredoc is its data
       } else {
         // no code argument: a shell or interpreter reads its script from a heredoc or a pipe
         const from = words.pipedFrom
         const via = [words.heredoc, from && `${from.join(' ')}\n${from.heredoc ?? ''}`].filter(Boolean)
-        for (const text of via) calls.push(...(shell ? callsIn(text, depth) : textCalls(text)))
+        for (const text of via) calls.push(...(shell ? callsIn(text, depth) : textCalls(text, true)))
+        if (!shell && words.inlineInput && WORKER.test(command)) calls.push({ sub: 'ui' })
         continue
       }
     }
     if (name === 'ardhan' || name === 'ardhan.mjs') {
       const j = i + 1 + commandAt(words.slice(i + 1))
+      // after a `--` every word is text, except for `ui`: it takes none, and a flag before the `--` may take it as its value
+      const end = words[j] === 'ui' ? -1 : words.indexOf('--', i + 1)
+      if (words.slice(i + 1, end < 0 ? words.length : end).some((w) => /^--until-stdin-ends(=|$)/.test(w))) { calls.push({ sub: 'ui' }); continue }
       const rest = words.slice(j + 1)
       const fed = words.slice(0, i).some((w) => baseName(w) === 'xargs') // the id may come from stdin: unread, like `$RUN`
       if (guards(words[j], positional(rest) ?? (fed ? '$stdin' : undefined))) calls.push({ sub: words[j], id: positional(rest), noAuto: noAutoOf(rest) })
@@ -274,7 +290,7 @@ export function guardedCommand(payload) {
 }
 
 // How the CLI's parseArgs reads words (it uses these two as well): which flags take the next word as their value
-export const BOOL_FLAGS = new Set(['json', 'foreground', 'skip-plan', 'help', 'clear', 'dry-run', 'uninstall', 'no-auto', 'replace', 'no-reviewer', 'pause', 'until-stdin-ends'])
+export const BOOL_FLAGS = new Set(['json', 'foreground', 'skip-plan', 'help', 'clear', 'dry-run', 'uninstall', 'no-auto', 'replace', 'no-reviewer', 'pause', 'until-stdin-ends', 'background'])
 export const takesValue = (word) => word.startsWith('--') && !word.includes('=') && !BOOL_FLAGS.has(word.slice(2))
 /** Where the first positional is (no flag, no flag's value): after `ardhan` the subcommand, after that the run id. */
 function commandAt(words) {
@@ -362,6 +378,7 @@ export async function onTool(payload, { host, home }) {
   for (const { sub, id, noAuto } of calls) {
     // a self-fix approves and lands its own change: only Ardhan's executor starts it (self.js), never a chat agent
     if (sub === 'self-fix') return { decision: 'block', reason: '[ardhan] Not run: ardhan self-fix is started by Ardhan itself after a run ends. Use `ardhan self` to see Ardhan\'s own issues and fixes.' }
+    if (sub === 'ui') return { decision: 'block', reason: '[ardhan] Not run: only the Orca plugin starts `ardhan ui --until-stdin-ends`, because whoever starts that board decides for the user on it. `ardhan ui` without the flag shows the board.' }
     if (sub === 'run' || sub === 'ticket') { // a spec with no open question starts without a yes: any user message in the session is the ask; --no-auto only plans
       if (noAuto || last?.text?.trim()) continue // a turn with no words (an image only) asks for nothing
       return { decision: 'block', reason: '[ardhan] Not run: ardhan run can start a run without a spec approval, so it needs a message from the user in this session (a plain request is enough). Add --no-auto (the spec then waits for their yes), or ask the user.' }
@@ -373,11 +390,6 @@ export async function onTool(payload, { host, home }) {
     if (sub === 'resolve') { // it pushes merge commits to the user's MR branches: only when the user's own last message asks to resolve
       if (last && /(?<![\w-])resolve(?![\w-])/i.test(last.text) && !/^\s*\/ardhan\s+(?!resolve\b)/i.test(last.text)) continue
       return { decision: 'block', reason: '[ardhan] Not run: ardhan resolve pushes merge commits to your MR branches, so it needs your own message asking for it (for example "/ardhan resolve"). Ask the user and wait for their own reply.' }
-    }
-    if (sub === 'passkey') { // from then on that key says yes on the page: only the user's own message with the key's code adds it
-      const named = /^[0-9a-f]{12}$/.test(id ?? '') && last?.text.split(new RegExp(`(?<![\\w-])${id}(?![\\w-])`))
-      if (named?.length > 1 && isApproval(named.join(' '))) continue
-      return { decision: 'block', reason: '[ardhan] Not added: a key for the dashboard needs your own message that says yes and names the code the page shows. Ask the user and wait for their own reply.' }
     }
     const what = { ship: 'shipped', 'review-post': 'posted', 'resolve-push': 'pushed', proof: 'attached' }[sub] ?? 'approved'
     const block = (reason) => ({ decision: 'block', reason: `[ardhan] Not ${what}: ${reason}. Ask the user and wait for their own reply.` })

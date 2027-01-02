@@ -1,15 +1,16 @@
 // `ardhan ui`: every run as an animated office on a local web page. GET / (ui/index.html) with its artwork, GET /api/board (board.js JSON), GET /api/settings (the settings in force, never a file or a path),
-// GET /proof/<run>/<file> (a run's proof images and videos and its report page), and these writes: POST /api/roles sets which model a role uses; /api/ask, /api/yes and /api/passkey are the user's signed yes to a spec,
-// a ship or a resume; /api/stop pauses or cancels a run. Binds 127.0.0.1 only and checks Host,
-// so a web page on another origin cannot read it through DNS rebinding. Answers stay in the chat.
+// GET /proof/<run>/<file> (a run's proof images and videos and its report page), and these writes: POST /api/roles sets which model a role uses;
+// /api/decide is the user's click in the Orca page (approve, answer, ship, resume, post), taken only with the secret of the plugin's worker;
+// /api/stop pauses or cancels a run. Binds 127.0.0.1 only and checks Host, so a web page on another origin cannot read it through DNS rebinding.
 import { alive } from './proc.js'
 import { createServer } from 'node:http'
+import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { pipeline } from 'node:stream'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
-import { board, decisionOf } from './board.js'
+import { board, CHANGED, decisionOf } from './board.js'
 import { engineGone } from './queue.js'
-import { makeAsks, offerPasskey, passkeyId } from './passkey.js'
+import { releaseLock, takeLock } from './lock.js'
 import { IMAGES, RECORDINGS, SCRIPT_SHA256, proofDir } from './proof-report.js'
 import { loadReview } from './review.js'
 import { configRevision, hostHome, loadCatalog, loadConfig, readQuota, saveRoles } from './host.js'
@@ -111,23 +112,25 @@ async function settingsView(store, usage) {
 }
 
 const MAX_BODY = 4096
-/** The JSON body of a request; throws when it is too long or no JSON. */
-async function bodyOf(req) {
+const MAX_DECISION = 65_536 // /api/decide alone: an answer or a note of MAX_TEXT characters
+const MAX_TEXT = 10_000 // Windows takes a command line of at most 32,767 characters
+/** The JSON body of a request; throws when it is longer than `max` bytes or no JSON. */
+async function bodyOf(req, max) {
   const chunks = []
   let size = 0
   for await (const c of req) {
     size += c.length
-    if (size > MAX_BODY) throw new Error('too long')
+    if (size > max) throw new Error('too long')
     chunks.push(c)
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))
 }
 
 /** The JSON body of a POST only this page may send: a page of another origin cannot forge Origin, a proof page has the origin `null`. Answers a refusal itself (→ undefined). */
-async function ownBody(req, json) {
+async function ownBody(req, json, max = MAX_BODY) {
   if (req.headers.origin !== `http://${req.headers.host}` || !/^application\/json\b/.test(req.headers['content-type'] ?? '')) return void json(403, { error: 'only the Ardhan page can send this' })
   try {
-    const body = await bodyOf(req)
+    const body = await bodyOf(req, max)
     if (body && typeof body === 'object') return body
   } catch { /* answered below */ }
   json(400, { error: 'bad request' }, { connection: 'close' })
@@ -141,33 +144,44 @@ function saveRolesRequest(body, json) {
   }
 }
 
-/**
- * The user's yes on the page, signed by Windows Hello (passkey.js). `POST /api/ask` names the decision that was read and gets a challenge (`key: null`:
- * no key is set up yet), `POST /api/yes` brings the signature and runs it, `POST /api/passkey` offers a new key. A decision counts only while the run
- * still offers exactly it (board.js decisionOf), before the question and again after the signature; `ardhan approve|ship` then check it once more.
- */
-async function yesRequest(path, body, { store, asks, act, origin }, json) {
-  const home = hostHome()
-  const offered = (d) => { const r = store.get(String(d?.run)); const now = decisionOf(r, Boolean(r) && engineGone(r)); return now && now.action === d.action && now.sha === d.sha ? now : null }
-  const gone = () => json(409, { error: 'This changed since you read it, so nothing was done. Read it again.' })
-  if (path === '/api/passkey') {
-    try { return json(200, { code: offerPasskey(home, body) }) } catch { return json(400, { error: 'This key cannot be used.' }) }
-  }
-  if (path === '/api/ask') {
-    const decision = offered(body)
-    if (!decision) return gone()
-    const key = passkeyId(home)
-    return json(200, key ? { key, challenge: asks.ask(decision) } : { key })
-  }
-  let decision
-  try { decision = asks.answer(home, body, origin) } catch { return json(403, { error: 'Windows Hello did not confirm this, so nothing was done.' }) }
-  if (!offered(decision)) return gone()
-  const { ok, text } = await act(decision)
-  return json(ok ? 200 : 409, ok ? { text } : { error: text })
+/** Does the request carry the worker's secret? `secret`: the string, or a promise of it (`ardhan ui` reads it from stdin as it starts). */
+async function fromWorker(req, secret) {
+  const given = req.headers['x-ardhan-secret']
+  if (!given || !secret) return false
+  const want = await Promise.race([secret, new Promise((resolve) => setTimeout(resolve, 5000).unref())]) // a board that got no line must still answer
+  const hash = (s) => createHash('sha256').update(s).digest() // equal lengths for timingSafeEqual
+  return Boolean(want) && timingSafeEqual(hash(given), hash(want))
 }
-const YES_PATHS = new Set(['/api/ask', '/api/yes', '/api/passkey'])
 
-/** POST /api/stop `{ run, action: 'pause'|'cancel' }`. No signature: it only ends work, its worktree is kept, and any program of the user can run `ardhan stop`. */
+/**
+ * POST /api/decide `{ run, action, sha, text? }`: the user's click in the Orca page. It is carried out only while the run still offers
+ * exactly that decision (board.js decisionOf), one at a time per run across every board of this store; `ardhan approve|ship|...`
+ * then check it once more.
+ */
+async function decideRequest(body, { store, act }, json) {
+  const text = body.text ?? ''
+  if (typeof text !== 'string' || text.includes('\0')) return json(400, { error: 'bad request' })
+  const id = store.get(String(body.run))?.id
+  if (!id) return json(409, { error: CHANGED })
+  // the run is read only once the claim is ours: a second board must not act on what the first one is changing
+  // shortcut: a board killed mid-decision frees the claim while its command may still run
+  let claim
+  try { claim = takeLock(`${id}.decide`) } catch (e) {
+    if (e.code) throw e // a real fs error, not another click
+    return json(409, { error: 'Another click on this run is being carried out, so nothing was done.' })
+  }
+  try {
+    const r = store.get(id)
+    const now = decisionOf(r, Boolean(r) && engineGone(r), READERS)
+    if (!now || now.action !== body.action || now.sha !== body.sha) return json(409, { error: CHANGED })
+    if (text.length > MAX_TEXT) return json(400, { error: `The text has ${text.length} characters; the limit is ${MAX_TEXT}. Nothing was done.` })
+    if (!text.trim() && (now.action === 'answer' || now.note)) return json(400, { error: now.note ? 'A note is needed: this run asked a question. Nothing was done.' : 'Write your answers first. Nothing was done.' })
+    const { ok, text: said } = await act({ action: now.action, run: now.run, sha: now.sha, ...(text.trim() && { text }) })
+    return json(ok ? 200 : 409, ok ? { text: said } : { error: said })
+  } finally { releaseLock(claim) }
+}
+
+/** POST /api/stop `{ run, action: 'pause'|'cancel' }`. No secret: it only ends work, its worktree is kept, and any program of the user can run `ardhan stop`. */
 async function stopRequest(body, { store, act }, json) {
   const run = typeof body.run === 'string' && store.get(body.run)?.id
   if (!run || !['pause', 'cancel'].includes(body.action)) return json(400, { error: 'bad request' })
@@ -176,15 +190,15 @@ async function stopRequest(body, { store, act }, json) {
 }
 
 /**
- * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown>, usage?: (provider: string) => Promise<object|undefined>, act?: (decision: { action: string, run: string, sha?: string }) => Promise<{ ok: boolean, text: string }> }} o  port 0 picks a free one;
+ * @param {{ store: import('./store.js').Store, port?: number, settle?: () => Promise<unknown>, usage?: (provider: string) => Promise<object|undefined>, act?: (decision: { action: string, run: string, sha?: string, text?: string }) => Promise<{ ok: boolean, text: string }>, secret?: string|Promise<string|undefined> }} o  port 0 picks a free one;
  *   `usage` (host.js quotaUsage) gives a plan's quota for the settings; without it the last reading of 15 minutes counts;
- *   `act` carries out a decision the user signed, or a stop; without it the page cannot approve, ship, resume or stop;
+ *   `act` carries out a decision the user clicked, or a stop; without it the page cannot decide or stop;
+ *   `secret` is what /api/decide asks for; without it every decision is refused;
  *   `settle` (the engine's settleWaitingRuns) starts on /api/board, fire and forget: one at a time per server, a rejection is
  *   ignored, and the response never waits for it (the next poll shows what it settled)
  * @returns {Promise<import('node:http').Server>} listening; rejects with the listen error (EADDRINUSE when taken)
  */
-export function startUi({ store, port = 7311, settle, usage = async (provider) => readQuota(provider), act }) {
-  const asks = makeAsks()
+export function startUi({ store, port = 7311, settle, usage = async (provider) => readQuota(provider), act, secret }) {
   const page = readFileSync(PAGE) // once, like this code: after an update the old server must not serve a new page with old data
   let inFlight = false
   // The response is already written when this runs, and the settle starts on a later turn of the event loop: the real one scans
@@ -203,9 +217,16 @@ export function startUi({ store, port = 7311, settle, usage = async (provider) =
     const json = (code, value, extra) => send(code, 'application/json; charset=utf-8', JSON.stringify(value), extra)
     const { port: bound } = server.address()
     if (req.headers.host !== `127.0.0.1:${bound}` && req.headers.host !== `localhost:${bound}`) return text(403, 'Forbidden host\n')
-    if (req.method === 'POST' && (req.url === '/api/roles' || (act && (req.url === '/api/stop' || YES_PATHS.has(req.url))))) {
-      return void ownBody(req, json).then((body) => body && (req.url === '/api/roles' ? saveRolesRequest(body, json) : req.url === '/api/stop' ? stopRequest(body, { store, act }, json) : yesRequest(req.url, body, { store, asks, act, origin: `http://localhost:${bound}` }, json)))
-        .catch(() => json(500, { error: 'Something went wrong in Ardhan. Check the run before you try again.' }))
+    if (req.method === 'POST' && (req.url === '/api/roles' || (act && (req.url === '/api/stop' || req.url === '/api/decide')))) {
+      const post = async () => {
+        const decide = req.url === '/api/decide'
+        if (decide && !(await fromWorker(req, secret))) return json(403, { error: 'only the Ardhan page in Orca can send a decision' }, { connection: 'close' })
+        const body = await ownBody(req, json, decide ? MAX_DECISION : MAX_BODY)
+        if (!body) return
+        if (decide) return decideRequest(body, { store, act }, json)
+        return req.url === '/api/roles' ? saveRolesRequest(body, json) : stopRequest(body, { store, act }, json)
+      }
+      return void post().catch(() => json(500, { error: 'Something went wrong in Ardhan. Check the run before you try again.' }))
     }
     if (req.method !== 'GET') return text(405, 'Method not allowed\n', { allow: 'GET' })
     // /proof/ is read from the raw target: a URL parser first turns `deep/%2e%2e/shot.png` into `shot.png`, so a dot segment, plain

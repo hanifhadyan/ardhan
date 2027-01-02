@@ -16,6 +16,7 @@ import { parseArgs } from '../bin/ardhan.mjs'
 
 const dir = (name) => mkdtempSync(join(tmpdir(), `ardhan-orca-${name}-`))
 process.env.ARDHAN_HOME = dir('home')
+delete process.env.ARDHAN_ROLE // inside a run it is set, and such a board takes no decision
 const WORKER = new URL('../hosts/orca/worker.mjs', import.meta.url).href
 const CLI = new URL('../bin/ardhan.mjs', import.meta.url)
 
@@ -69,7 +70,7 @@ const server = http.createServer((req, res) => {
   let body = ''
   open++
   req.on('data', (d) => { body += d }).on('end', () => {
-    appendFileSync(LOG, JSON.stringify({ method: req.method, url: req.url, host: req.headers.host, origin: req.headers.origin, type: req.headers['content-type'], body, open }) + '\\n')
+    appendFileSync(LOG, JSON.stringify({ method: req.method, url: req.url, host: req.headers.host, origin: req.headers.origin, type: req.headers['content-type'], secret: req.headers['x-ardhan-secret'], body, open }) + '\\n')
     const done = (type, out) => setTimeout(() => { open--; res.writeHead(200, { 'content-type': type }); res.end(out) }, ${delayMs})
     if (req.url === '/api/stop') return process.exit(0)
     if (existsSync(new URL('hang', here))) return // taken, and never answered
@@ -80,8 +81,10 @@ const server = http.createServer((req, res) => {
   })
 })
 server.listen(0, '127.0.0.1', () => console.log('Ardhan board: http://localhost:' + server.address().port + '/ (Ctrl-C to stop)'))
-process.stdin.on('end', () => process.exit(0)).resume()`)
-  return { ...made, asked: () => lines(log(made.home)), answers: (text) => writeFileSync(join(made.home, 'board.json'), text), hangs: (on) => (on ? writeFileSync(join(made.home, 'hang'), '') : rmSync(join(made.home, 'hang'))) }
+appendFileSync(new URL('env', here), JSON.stringify(process.env))
+process.stdin.on('data', (d) => appendFileSync(new URL('stdin', here), d)).on('end', () => process.exit(0))`)
+  const read = (name) => readFileSync(join(made.home, name), 'utf8')
+  return { ...made, read, asked: () => lines(log(made.home)), answers: (text) => writeFileSync(join(made.home, 'board.json'), text), hangs: (on) => (on ? writeFileSync(join(made.home, 'hang'), '') : rmSync(join(made.home, 'hang'))) }
 }
 
 /** The worker in a process of its own: one board request, whose answer it prints. */
@@ -126,6 +129,12 @@ test('worker: five requests at once start one board, on a free port while 7311 i
   assert.equal(heard, 0)
   const stop = await p.board('POST', '/api/stop', JSON.stringify({ run: 'A-nothing', action: 'pause' }))
   assert.deepEqual([stop.status, JSON.parse(stop.body)], [400, { error: 'bad request' }]) // past the board's Origin check
+  // a real board read the worker's secret from stdin: the worker's decision gets past it, the same one from elsewhere does not
+  const decision = JSON.stringify({ run: 'A-nothing', action: 'approve', sha: 'x' })
+  assert.equal((await p.board('POST', '/api/decide', decision)).status, 409)
+  const port = answers[0].port
+  const direct = await fetch(`http://127.0.0.1:${port}/api/decide`, { method: 'POST', headers: { origin: `http://127.0.0.1:${port}`, 'content-type': 'application/json' }, body: decision })
+  assert.equal(direct.status, 403)
 })
 
 test('worker: its board ends by itself when the worker is killed', async () => {
@@ -157,6 +166,20 @@ test('worker: refused calls never reach the board; the allowed ones carry its Ho
   const { port } = await p.board('POST', '/api/roles', '{"a":1}')
   const got = stub.asked().at(-1)
   assert.deepEqual([got.method, got.url, got.host, got.origin, got.type, got.body], ['POST', '/api/roles', `127.0.0.1:${port}`, `http://127.0.0.1:${port}`, 'application/json', '{"a":1}'])
+})
+
+test('worker: a secret of its own goes to each board on stdin and to /api/decide only; never to argv, the environment or the page', async (t) => {
+  const stub = standIn()
+  const p = plugin(t, { options: { entry: stub.file, pollMs: 3_600_000 } })
+  await p.status('Ardhan')
+  const answered = [await p.board('POST', '/api/decide', '{"run":"A-x"}'), await p.board('POST', '/api/roles', '{}')]
+  const secret = stub.read('stdin').split('\n')[0]
+  assert.match(secret, /^[0-9a-f]{64}$/)
+  assert.deepEqual(stub.asked().map((a) => [a.url, a.secret]), [['/api/board', undefined], ['/api/decide', secret], ['/api/roles', undefined]])
+  for (const [what, text] of [['argv', JSON.stringify(stub.starts())], ['environment', stub.read('env')], ['answers', JSON.stringify(answered)], ['status bar', JSON.stringify(p.bar)]]) assert.ok(!text.includes(secret), what)
+  await p.board('POST', '/api/stop', '{}') // the stand-in ends: the next request starts another board
+  await until(async () => { await p.board('GET', '/api/board'); return stub.starts().length === 2 })
+  await until(() => stub.read('stdin') === `${secret}\n${secret}\n`)
 })
 
 test('worker: a proof image is a data URL; only spaces and other letters are escaped; one too big for an answer says so', async (t) => {
@@ -193,9 +216,12 @@ test('worker: a board that never answers is given up on, said in the status bar,
   await p.status('Ardhan: the board cannot be read')
   const { port, ...lost } = await p.board('POST', '/api/roles', '{}')
   assert.deepEqual(lost, { lost: true })
+  // a decision whose command hangs before its claim is the same: given up on, never sent a second time
+  const { port: at, ...stalled } = await p.board('POST', '/api/decide', '{"run":"A-x","action":"answer","sha":"q","text":"w"}')
+  assert.deepEqual(stalled, { lost: true })
   stub.hangs(false)
   await p.status('Ardhan')
-  assert.equal(stub.asked().filter((a) => a.method === 'POST').length, 1)
+  assert.deepEqual(stub.asked().filter((a) => a.method === 'POST').map((a) => a.url), ['/api/roles', '/api/decide'])
   assert.equal(stub.starts().length, 1)
 })
 

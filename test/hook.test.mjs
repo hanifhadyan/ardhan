@@ -641,6 +641,54 @@ test('a verb or run id that ends a $( ) or backtick body still counts, and its r
   assert.equal(await cmd('echo $(ardhan approve A-1-aaaa --sha abcdef123456)'), null) // a real yes passes
 })
 
+test('an agent never starts the deciding board: `ui --until-stdin-ends` is refused in every form, even after a yes; plain `ui` is not', async () => {
+  const g = (command) => guardedCommand({ tool_name: 'Bash', tool_input: { command } })
+  const home = tmp('ardhan-hook-home-')
+  const ctx = { host: 'claude-code', home }
+  await onPrompt(claude.prompt('s1', 'yes'), ctx)
+  for (const c of ['ardhan ui --until-stdin-ends', '(echo s; sleep 600) | ardhan ui --port 7399 --until-stdin-ends &', 'node bin/ardhan.mjs --until-stdin-ends ui',
+    'env -u ARDHAN_ROLE ardhan ui --until-stdin-ends=1', 'timeout 60 node /x/bin/ardhan.mjs ui --until-stdin-ends', 'bash -c "ardhan ui --until-stdin-ends"',
+    "echo s | sh -c 'ardhan ui --until-stdin-ends'", 'node -e "require(\'child_process\').exec(\'ardhan ui --until-stdin-ends\')"',
+    "python3 <<'EOF'\nsubprocess.Popen(['node', 'bin/ardhan.mjs', 'ui', '--until-stdin-ends'])\nEOF", 'mywrap ardhan ui --until-stdin-ends']) {
+    assert.equal(g(c), 'ui', c)
+    assert.match((await onTool(claude.tool('s1', c), ctx)).reason, /only the Orca plugin starts/, c)
+  }
+  for (const c of ['ardhan ui', 'ardhan ui --port 7399', 'grep -n until-stdin-ends bin/ardhan.mjs', 'git commit -m "fix: ardhan ui --until-stdin-ends"']) assert.equal(g(c), null, c)
+})
+
+test('`ui` takes no text: the deciding flag after a `--` is refused too; another command may still mention it there', async () => {
+  const g = (command) => guardedCommand({ tool_name: 'Bash', tool_input: { command } })
+  const home = tmp('ardhan-hook-home-')
+  const ctx = { host: 'claude-code', home }
+  await onPrompt(claude.prompt('s1', 'yes'), ctx)
+  for (const args of ['ui --until-stdin-ends', 'ui --x -- --until-stdin-ends', 'ui -- --until-stdin-ends', 'ui -- --until-stdin-ends=1', '--x -- ui --until-stdin-ends']) {
+    for (const c of [`ardhan ${args}`, `node /r/bin/ardhan.mjs ${args}`]) {
+      assert.equal(g(c), 'ui', c)
+      assert.match((await onTool(claude.tool('s1', c), ctx)).reason, /only the Orca plugin starts/, c)
+    }
+  }
+  for (const c of ['ardhan ui', 'ardhan ui --port 7399']) assert.equal(g(c), null, c)
+  const answer = 'ardhan run --answer A-x -- "why --until-stdin-ends"'
+  assert.equal(g(answer), 'run')
+  assert.equal(await onTool(claude.tool('s1', answer), ctx), null)
+})
+
+test('interpreter code that loads the Orca worker counts as the deciding board; reading or testing the file does not', async () => {
+  const g = (command) => guardedCommand({ tool_name: 'Bash', tool_input: { command } })
+  const home = tmp('ardhan-hook-home-')
+  const ctx = { host: 'claude-code', home }
+  await onPrompt(claude.prompt('s1', 'yes'), ctx)
+  const code = "import('./hosts/orca/worker.mjs').then((m) => m.default(o))"
+  for (const c of [`node --input-type=module -e "${code}"`, `node --input-type=module <<'EOF'\n${code}\nEOF`,
+    `node --input-type=module <<EOF\n${code}\nEOF`, `node --input-type=module <<< "${code}"`, `node --input-type=module --eval="${code}"`,
+    `echo "${code}" | node`, `bash -c 'node -e "import(\\"./hosts/orca/worker.mjs\\")"'`, "node -e 'require(\"C:\\\\r\\\\hosts\\\\orca\\\\worker.mjs\")'"]) {
+    assert.equal(g(c), 'ui', c)
+    assert.match((await onTool(claude.tool('s1', c), ctx)).reason, /only the Orca plugin starts/, c)
+  }
+  for (const c of ['git diff -- hosts/orca/worker.mjs', 'node --test test/orca-plugin.test.mjs', 'grep -n secret hosts/orca/worker.mjs',
+    'node --check hosts/orca/worker.mjs', 'node -c hosts/orca/worker.mjs', "cat <<EOF > notes.md\nhosts/orca/worker.mjs\nEOF\nnode --test test/orca-plugin.test.mjs"]) assert.equal(g(c), null, c)
+})
+
 test('guard fails closed: an unknown wrapper around ardhan approve/ship is blocked; plain data commands are not', () => {
   const g = (command) => guardedCommand({ tool_name: 'Bash', tool_input: { command } })
   for (const c of ['mywrap ardhan ship A-1', 'parallel ardhan ship ::: A-1', 'git -c alias.x="!ardhan ship" x', 'make ARGS="ardhan approve A-1"',
@@ -869,17 +917,4 @@ test('the board\'s "show me" messages name the run but never authorize a ship or
   // a ticket key whose letters read as a yes or a no does not decide either way
   await onPrompt(claude.prompt('s1', 'Ardhan, yes ship NO-1 (A-x, MR !67).'), ctx)
   assert.equal(await onTool(claude.tool('s1', 'ardhan ship A-x --head abcdef123456 --preview 0123456789ab'), ctx), null)
-})
-
-test('ardhan passkey: only the user\'s own yes that names the code adds a dashboard key', async () => {
-  const home = tmp('ardhan-hook-passkey-')
-  const code = '3f2a9c1b77de'
-  const block = async (said, command = `ardhan passkey ${code}`) => {
-    const sid = `s${Math.random()}`
-    if (said) await onPrompt(hermes.prompt(sid, said), { host: 'hermes', home })
-    return (await onTool(hermes.tool(sid, command), { host: 'hermes', home }))?.decision
-  }
-  assert.equal(await block(`Ardhan, yes: run ardhan passkey ${code}`), undefined)
-  for (const said of [undefined, 'yes', 'yes do it', `what is ${code}?`, `no, not ${code}`, code, 'yes, 000000000000', `yes x-${code}`]) assert.equal(await block(said), 'block', String(said))
-  for (const command of ['ardhan passkey', 'ardhan passkey $CODE', 'ardhan passkey 000000000000', `bash -c "ardhan passkey 000000000000"`, `sudo -u x sh -c 'ardhan passkey 111111111111'`]) assert.equal(await block(`yes ${code}`, command), 'block', command)
 })

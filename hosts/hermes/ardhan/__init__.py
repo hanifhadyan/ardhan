@@ -26,9 +26,10 @@ SHELL_TOOLS = {"terminal", "bash", "shell"}
 # An `ardhan ... approve|ship|review-post|resolve-push|audit` call (also `node .../ardhan.mjs approve`), and a `resume` that may
 # be an audit's (an `A-audit-` id or an unread one); the previews are not matched.
 # shortcut: looser than the CLI's own parser; only used when the CLI itself failed, so it may over-block then.
-GUARDED = re.compile(r"(?<![\w.-])ardhan(?:\.mjs)?(?=[\s'\"]|$)[^\n]*?(?<![\w-])(approve|ship|review-post|resolve-push|resolve|passkey|audit|resume(?=[^\n]*?(?:A-audit-|[$`])))(?![\w-])")
+GUARDED = re.compile(r"(?<![\w.-])ardhan(?:\.mjs)?(?=[\s'\"]|$)[^\n]*?(?<![\w-])(approve|ship|review-post|resolve-push|resolve|audit|resume(?=[^\n]*?(?:A-audit-|[$`])))(?![\w-])")
 YES_FOR = {"approve": "go", "ship": "ship yes", "review-post": "review yes", "resolve-push": "resolve yes", "resolve": "resolve", "audit": "audit", "resume": "resume"}
-IN_TERMINAL = "Ask the user to run ardhan passkey with the code in a terminal."  # no /ardhan verb adds a dashboard key
+# `ardhan ui --until-stdin-ends`: whoever starts that board decides for the user on it. Only the Orca plugin does.
+DECIDING_UI = re.compile(r"(?<![\w.-])ardhan(?:\.mjs)?(?=[\s'\"]|$)[^\n]*?(?<![\w-])--until-stdin-ends(?![\w-])")
 FED_RESUME = re.compile(r"(?<![\w-])xargs(?![\w-])[^\n]*?ardhan(?:\.mjs)?[^\n]*?(?<![\w-])(resume)(?![\w-])")  # the id comes from stdin
 RUN_ID = re.compile(r"^A-[\w-]+$")
 # `!20`, `20`, `#20` or a full MR / PR URL: one word that cannot be read as a flag
@@ -135,12 +136,14 @@ def pre_llm_call(session_id="", user_message="", **kw):
 
 
 def _guarded(tool_name, args):
-    """The guarded subcommand (a key of YES_FOR) this tool call looks like it runs, else None."""
+    """The guarded subcommand (a key of YES_FOR, or the deciding board) this tool call looks like it runs, else None."""
     if str(tool_name or "").lower() not in SHELL_TOOLS or not isinstance(args, dict):
         return None
     c = args.get("command", args.get("cmd"))
     text = " ".join(map(str, c)) if isinstance(c, (list, tuple)) else str(c or "")
     text = re.sub(r"\\\r?\n", "", text)  # a backslash-newline continues the line: `ardhan \<nl> ship` is one command
+    if DECIDING_UI.search(text):
+        return "ui --until-stdin-ends"
     m = GUARDED.search(text) or FED_RESUME.search(text)
     return m.group(1) if m else None
 
@@ -151,7 +154,8 @@ def pre_tool_call(tool_name="", args=None, session_id="", **kw):
     if not ok:
         sub = _guarded(tool_name, args)
         if sub:  # fail closed: no approval check, no guarded command
-            return {"action": "block", "message": f"[ardhan] ardhan {sub} is refused: the approval check failed ({err[:200]}). " + (f"Ask the user to run /ardhan {YES_FOR[sub]} themselves." if sub in YES_FOR else IN_TERMINAL)}
+            todo = f"Ask the user to run /ardhan {YES_FOR[sub]} themselves." if sub in YES_FOR else "Only the Orca plugin starts that board."
+            return {"action": "block", "message": f"[ardhan] ardhan {sub} is refused: the approval check failed ({err[:200]}). {todo}"}
         return None
     reason = _blocked(data)
     return {"action": "block", "message": reason} if reason else None

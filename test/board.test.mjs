@@ -328,6 +328,22 @@ test('a yes needs the preview prepared and somebody to review; the draft prepare
   assert.match(byId(board(storeWith([reviewRun('A-review-9', 9)]), { now: NOW }))['A-review-9'].wait.message, /^Ardhan, show me the review draft/) // board --json style: nothing read, no yes
 })
 
+test('a partial post of some findings has no post button: the message posts the rest of that choice; a whole-draft retry keeps it', () => {
+  const rendered = { threads: [{ id: 'H1' }, { id: 'M1' }, { id: 'M2' }] }
+  const posted = { H1: { inline: true } }
+  const store = storeWith([
+    reviewRun('A-review-1', 1, { postSelection: ['H1', 'M2'], posted }),
+    reviewRun('A-review-2', 2, { postSelection: ['H1', 'M1', 'M2'], posted }),
+    reviewRun('A-review-3', 3, { postSelection: ['H1'], posted: undefined }), // nothing went up: any choice is still open
+  ])
+  const by = byId(board(store, { now: NOW, readers: { draft: () => ({ markdown: '# d', sha256: C, rendered }) } }))
+  assert.equal(by['A-review-1'].wait.decision, undefined)
+  assert.equal(by['A-review-1'].wait.message, 'Ardhan, yes post the review of !1 (A-review-1), only H1,M2.')
+  assert.equal(isNamedYes(by['A-review-1'].wait.message, 'A-review-1', { post: true }), true)
+  assert.match(by['A-review-1'].wait.does, /posted with --only H1,M2/)
+  assert.deepEqual(['A-review-2', 'A-review-3'].map((id) => by[id].wait.decision?.action), ['post', 'post'])
+})
+
 test('every yes message is an approval once the id is out; no show-me message is one; a ticket key that would turn it into a no falls back', () => {
   const store = storeWith([
     shipRun('A-no-wait-first', { ticket: { ref: 'PROJ-1' } }), // `no`, `wait` and `first` inside an id are not words

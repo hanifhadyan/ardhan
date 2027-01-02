@@ -282,7 +282,9 @@ The hook refuses `ardhan proof` unless the user's last message is a clear yes se
   `cancelled`, so `clean` can remove its worktree; a `done` run stays done. "Pause it" or "stop for now" is
   `ardhan stop <RUN> --pause`: only for a run that is working; it stays open and `resume` goes on from its last saved step.
   A run whose engine died (a crash, a restart) needs no stop first: `ardhan resume <RUN>`. The office page (`ardhan ui`) has
-  Pause, Cancel run and Resume too; Resume there asks for Windows Hello.
+  Pause and Cancel run too. In Orca the same page also decides a waiting run with one click (approve, answers, ship, resume,
+  review post), and that click is the user's yes: never click it for them. A plain browser shows only the message to copy.
+  A program that can control Orca's window or write `~/.ardhan` can get around this.
 - `clean`: delete the worktrees of finished runs (branches stay). A READY run whose MR was merged or closed on the forge
   counts as done (`board` and `clean` read the MR, at most once per 5 minutes per run). A shipped run (done) keeps its worktree
   while its MR is open or cannot be read ("kept … MR still open"); cancelled and blocked runs, and done runs with no MR, go.

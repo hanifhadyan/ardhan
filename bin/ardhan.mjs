@@ -11,14 +11,17 @@
 //                                                       --with RUN: link the two runs; each MR body names the other's MR
 //   ardhan run --answer RUN [--] "the user's words"     the user's answer to the questions of a run that waits: plans it again, then as run.
 //                                                       After --, every word is the answer (even one that starts with --)
+//                                                       --background: return once the answer is accepted; the planning goes on in a process of its own
+//                                                       --sha SHA (also on resume): only while the questions (the stop) are the ones the page showed
 //   ardhan approve RUN --sha PREFIX                     only for a run --no-auto: approve exactly the spec the user read (12+ hex chars)
 //   ardhan start RUN [--foreground]                     run it in its own worktree (background by default)
 //   ardhan status [RUN] [--json]                        what is running / how a run stands
 //   ardhan board --json                                 every run at a glance: needs you, running, recent (JSON)
 //   ardhan usage [--days N]                             new, cached and output tokens, model calls and agents over all runs, by project, role and model
 //   ardhan ui [--port N] [--until-stdin-ends]           the same as a local web page on 127.0.0.1 (default 7311)
-//                                                       --until-stdin-ends: stop when stdin closes, for a program that starts it (the Orca plugin)
-//   ardhan passkey CODE                                 let the Windows Hello key with this code say yes on that page (only after the user's own message names it)
+//                                                       --until-stdin-ends: stop when stdin closes, for a program that starts it (the Orca plugin). Its first line on
+//                                                       stdin is the secret a decision on the page must carry; without one the page decides nothing
+//                                                       (none is taken from a run's own agent, and the hook refuses the flag to every agent)
 //   ardhan queue [RUN]                                  start an approved run as soon as one of two slots and its repo are free (also goes on after a usage limit); no RUN: list the queue
 //   ardhan queue on | off                               the Windows background task that moves the queue every minute (`queue tick` is one step)
 //   ardhan resume RUN [--note TEXT]                     go on with a paused, blocked or stopped run; a ready run needs --note
@@ -51,13 +54,12 @@
 // Global: --host hermes|claude-code|codex|terminal (default: detected), --json.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { openSync, mkdirSync, readFileSync, writeFileSync, realpathSync, readdirSync, existsSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
+import { openSync, closeSync, mkdirSync, readFileSync, writeFileSync, realpathSync, readdirSync, existsSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
 import { dirname, join, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { makeHost, hostHome, loadConfig, detectHost } from '../src/host.js'
 import { newRun, nameBaseOf, summary, parseCriteria, specSections, ardhanHome, divergedAdvice, pauseText, checkSpec, realTestCases, atomicWrite } from '../src/store.js'
 import { freshAttempts, sha256, WAITS_ON_MAIN_CHAT } from '../src/engine.js'
-import { confirmPasskey } from '../src/passkey.js'
 import { canQueue, engineAlive, engineGone, isQueued, pauseRecord, queuePlan, queueTask } from '../src/queue.js'
 import { toplevel, head } from '../src/repo.js'
 import { alive, endTree, git, NO_GIT_SELECTORS } from '../src/proc.js'
@@ -76,7 +78,7 @@ import { DEFAULT_EFFORT, DEFAULT_ROLES } from '../src/models.js'
 import { clockDay, followLines, nowLine, isEnd, reviewDraftAtEnd, testerCounts, waitsOnMainChat } from '../src/follow.js'
 import { statusView } from '../src/status.js'
 import { orcaHiddenWarning } from '../src/orca.js'
-import { board } from '../src/board.js'
+import { board, CHANGED, decisionOf } from '../src/board.js'
 import { tokenSummary, usageReport, usageText } from '../src/usage.js'
 import { onPrompt, onTool, onStop, guardedCommand, takesValue } from '../src/hook.js'
 import { loadLessons, removeLesson, clearLessons, updateLesson, SELF as SELF_LESSONS } from '../src/lessons.js'
@@ -136,13 +138,21 @@ export function statusText(r) {
   return lines.join('\n')
 }
 
+const logFile = (name) => join(hostHome(), 'logs', `${name}.log`)
+
+/** `ardhan <args>` as a process of its own that outlives this one; its output goes to `logFile(name)`. `ipc`: with a channel to it. */
+function detached(args, name, { ipc = false } = {}) {
+  mkdirSync(join(hostHome(), 'logs'), { recursive: true })
+  const log = openSync(logFile(name), 'a')
+  try {
+    return spawn(process.execPath, [SELF, ...args], { detached: true, stdio: ['ignore', log, log, ...(ipc ? ['ipc'] : [])], env: process.env })
+  } finally { closeSync(log) } // the child has its own handle
+}
+
 /** Start the run's executor as a detached process (or run it here with --foreground). The caller holds the lock. */
 async function launch(h, r, foreground, lock) {
   if (foreground) return execute(h, r.id)
-  const logs = join(hostHome(), 'logs')
-  mkdirSync(logs, { recursive: true })
-  const log = openSync(join(logs, `${r.id}.log`), 'a')
-  const child = spawn(process.execPath, [SELF, '_exec', r.id, '--host', h.host], { detached: true, stdio: ['ignore', log, log], env: process.env })
+  const child = detached(['_exec', r.id, '--host', h.host], r.id)
   child.unref()
   writeFileSync(lock, String(child.pid)) // the executor owns the lock from here and deletes it when it ends
   h.store.update(r.id, (x) => { x.executor = { pid: child.pid, at: Date.now(), host: h.host } })
@@ -270,10 +280,7 @@ function startSelfFix(h) {
     if (h.config.selfImprove !== true) return
     const issue = nextIssue(loadLessons(SELF_LESSONS))
     if (!issue) return
-    const logs = join(hostHome(), 'logs')
-    mkdirSync(logs, { recursive: true })
-    const log = openSync(join(logs, 'self-fix.log'), 'a')
-    spawn(process.execPath, [SELF, 'self-fix', issue.id, '--host', h.host], { detached: true, stdio: ['ignore', log, log], env: process.env }).unref()
+    detached(['self-fix', issue.id, '--host', h.host], 'self-fix').unref()
   } catch { /* a self-fix never breaks a run */ }
 }
 
@@ -344,6 +351,11 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     const lock = takeLock(r.id) // before anything changes: a second start/resume must not touch a running run
     let undo // what a resume took off the record (the wait on the main chat, the preview...): put back when the background launch fails
     try {
+      if (cmd === 'resume' && a.flags.sha !== undefined) { // a click on the page: the run must still be at the stop it showed
+        r = h.store.get(r.id)
+        const now = decisionOf(r, engineGone(r))
+        if (now?.action !== 'resume' || now.sha !== a.flags.sha) throw new Error(CHANGED)
+      }
       if (cmd === 'start' && r.history.length) throw new Error(`run ${r.id} already started: use ardhan resume ${r.id}`)
       if (cmd === 'start' && h.store.get(r.id).stage === 'cancelled') throw new Error(`run ${r.id} was stopped: it does not start (ardhan resume ${r.id} goes on with it)`) // a stop beats a start that raced it
       if (cmd === 'resume' && engineGone(r)) { // the record still says it works: a crash or a restart ended the engine
@@ -457,6 +469,30 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     if (!r.questionsShownAt || !r.questions?.length) throw new Error(`run ${r.id} did not ask any question: nothing to answer`)
   }
   /**
+   * `--background`: the same command in a process of its own. Returns once it says it claimed the questions; when it ends first,
+   * throws what it wrote to the run's log.
+   */
+  const answerInBackground = async (id) => {
+    const end = argv.indexOf('--') // after it, `--background` is the user's text
+    const same = argv.filter((w, i) => (end >= 0 && i >= end) || !/^--background(=|$)/.test(w))
+    const from = existsSync(logFile(id)) ? statSync(logFile(id)).size : 0
+    const child = detached(same, id, { ipc: true })
+    const code = await new Promise((resolve, reject) => {
+      child.on('message', (m) => { if (m === 'claimed') resolve(null) })
+      child.on('error', reject)
+      child.on('close', (c) => resolve(c ?? 1)) // after its messages
+    })
+    if (code === null) {
+      if (child.connected) child.disconnect()
+      child.unref()
+      out(`Answer accepted for ${id}: Ardhan plans it again, also when this page or terminal is gone. Follow it: ardhan status ${id}`)
+      return 0
+    }
+    const said = readFileSync(logFile(id)).subarray(from).toString('utf8').trim()
+    const at = said.lastIndexOf('ardhan: ')
+    throw new Error((at >= 0 ? said.slice(at + 'ardhan: '.length) : said.slice(-600)) || `the planning of run ${id} ended with code ${code} before it started: see ${logFile(id)}`)
+  }
+  /**
    * `ardhan run --answer RUN "words"`: the user's answer to the questions a run waits on; plans the same run again, then settles it.
    * The answer first claims the questions it answers (under the run's lock: stage approve → plan, `questionsShownAt` taken), so a
    * second answer to the same questions is refused and cannot plan from the old goal; a stop during the planning stays a stop.
@@ -469,6 +505,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     const r = runOf(id)
     waitingForAnswer(r)
     if (!words.trim()) throw new Error(`--answer needs the user's words: ardhan run --answer ${r.id} -- "the user's words"`)
+    if (a.flags.background) return answerInBackground(r.id)
     let t // a ticket run reads its ticket again, before anything changes: the planner sees the ticket as it is now
     if (r.ticket) {
       const config = projectConfig(r.repo)
@@ -479,6 +516,8 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     const token = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
     let was, shownAt, ref
     h.store.update(r.id, (x) => { // the claim: it throws (nothing written) when another answer, an approval or a stop got here first
+      // a click on the page (--sha): these must be the questions it showed, not ones another answer left since
+      if (a.flags.sha !== undefined && decisionOf(x)?.sha !== a.flags.sha) throw new Error(CHANGED)
       waitingForAnswer(x)
       was = x.goal; shownAt = x.questionsShownAt; ref = x.ticket?.ref
       const numbered = x.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')
@@ -486,6 +525,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       x.stage = 'plan'; x.stageAt = Date.now(); x.answering = token
       delete x.questionsShownAt
     })
+    process.send?.('claimed', () => {}) // a --background parent waits for this; when it is gone, there is nobody to tell
     try { await h.engine.plan(r.id, null, undefined, t) } catch (e) {
       // the same questions wait and the same spec stays; a run that was stopped (or is no longer ours) is left as it is
       h.store.update(r.id, (x) => { if (x.stage === 'plan' && x.answering === token) { x.goal = was; x.stage = 'approve'; x.questionsShownAt = shownAt; delete x.answering } })
@@ -622,32 +662,50 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       else out(usageText(rep, { days }))
       return 0
     }
-    case 'passkey': {
-      confirmPasskey(hostHome(), String(rest[0] ?? ''))
-      out('Added. The dashboard can now approve and ship with Windows Hello. To take it back, delete passkey.json in the Ardhan home folder.')
-      return 0
-    }
     case 'ui': {
       const port = a.flags.port === undefined ? 7311 : Number(a.flags.port)
       if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error(`bad --port ${a.flags.port}`)
       const { startUi } = await import('../src/ui-server.js') // on 127.0.0.1 only
-      // a yes the user signed on the page runs the same commands as a yes in the chat, with all their checks
-      const cli = (...args) => h.run([process.execPath, SELF, ...args, '--host', h.host], { timeoutMs: 1_800_000 })
-      const act = async ({ action, run, sha }) => {
-        const quote = ['--quote', 'Dashboard: confirmed with Windows Hello']
-        const queue = action === 'approve' && await queueTask(h.run, SELF).isOn()
-        let r = action === 'pause' ? await cli('stop', run, '--pause') : action === 'cancel' ? await cli('stop', run) : action === 'resume' ? await cli('resume', run)
-          : action === 'approve' ? await cli('approve', run, '--sha', sha, ...quote) : await cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote)
-        if (action === 'approve' && r.code === 0) r = await cli(queue ? 'queue' : 'start', run)
+      // a click on the page runs the same commands as a yes in the chat, with all their checks. `--host` goes first: all after `--` is text
+      const cli = (...args) => h.run([process.execPath, SELF, '--host', h.host, ...args], { timeoutMs: 1_800_000 })
+      const quote = ['--quote', 'Clicked in the Ardhan page in Orca']
+      const command = {
+        pause: ({ run }) => cli('stop', run, '--pause'),
+        cancel: ({ run }) => cli('stop', run),
+        resume: ({ run, sha, text }) => cli('resume', run, '--sha', sha, ...(text ? [`--note=${text}`] : [])), // `=`: a note may start with `--`
+        answer: ({ run, sha, text }) => cli('run', '--answer', run, '--sha', sha, '--background', '--', text),
+        post: ({ run, sha }) => cli('review-post', run, '--sha', sha, ...quote),
+        ship: ({ run, sha }) => cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote),
+        approve: async ({ run, sha }) => {
+          const queue = await (io.queueTask ?? queueTask(h.run, SELF)).isOn()
+          h.store.update(run, (x) => { delete x.approvalFrom }) // an unused chat yes must not be recorded as the words of this click
+          const r = await cli('approve', run, '--sha', sha, ...quote)
+          return r.code === 0 ? cli(queue ? 'queue' : 'start', run) : r
+        },
+      }
+      const act = async (decision) => {
+        const r = await command[decision.action](decision)
         return { ok: r.code === 0, text: ((r.code !== 0 && r.stderr.trim()) || r.stdout.trim()).slice(-600) }
       }
+      // the worker writes its secret as the first line of stdin: read beside the start, never before it. A run's own agent
+      // (ARDHAN_ROLE) never decides for the user, so a board it starts gets no secret; hook.js refuses the command too
+      let told
+      const secret = a.flags['until-stdin-ends'] && !process.env.ARDHAN_ROLE ? new Promise((resolve) => { told = resolve }) : undefined
       try {
-        const server = await startUi({ store: h.store, port, act, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
+        const server = await startUi({ store: h.store, port, act, secret, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
         out(`Ardhan board: http://localhost:${server.address().port}/ (Ctrl-C to stop)`)
         // only once it listens: a port that is taken must still exit. An end that came earlier is still delivered.
         if (a.flags['until-stdin-ends']) {
           const end = () => process.exit(0)
-          process.stdin.on('end', end).on('error', end).resume()
+          let first = ''
+          process.stdin.on('end', end).on('error', end).on('data', (d) => {
+            if (first === null) return
+            first += d
+            const at = first.indexOf('\n')
+            if (at < 0 && first.length <= 200) return
+            told?.(at < 0 ? undefined : first.slice(0, at).trim())
+            first = null
+          })
         }
       } catch (e) {
         if (e.code !== 'EADDRINUSE') throw e

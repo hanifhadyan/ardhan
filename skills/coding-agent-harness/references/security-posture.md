@@ -44,21 +44,19 @@ Say the limit in the report: it finds listed names and known shapes, not a clien
 
 ## A yes given outside the chat (page button, new channel)
 
-Check for `src/passkey.js` first: where it exists the page takes a yes to a spec, a ship or a resume as a Windows Hello (WebAuthn) signature, and this replaces "approvals stay in chat" for those.
+The page takes a yes only as a click inside Orca: the plugin's worker alone holds the secret that `POST /api/decide` asks for (`src/ui-server.js`, `hosts/orca/worker.mjs`). A plain browser shows the message to copy.
 
-Sort a new page action by what it can start. One that only ends work and keeps the worktree (pause, cancel) needs the same-origin check and one question, no signature: any local program can already run `ardhan stop`. One that starts work or spends tokens (resume) needs the signature, bound to the approved spec sha. Offer no button where the run needs more than a yes (a question to answer, a diverged branch).
+Sort a new page action by what it can start. One that only ends work and keeps the worktree (pause, cancel) needs the same-origin check and one question: any local program can already run `ardhan stop`. One that starts work, spends tokens or writes outside goes through `/api/decide` and `decisionOf` (`src/board.js`). Offer no button where the run needs more than a yes (a diverged branch).
 
-1. A plain button or POST route is never an approval. Role agents run on the same machine with the user's rights, so they can send any request, `Origin` header included. Ask for proof an agent cannot make: the user's own chat message, a tap from their Telegram account, or a signature that needs their face, finger or PIN.
-2. Guard the enrolment as strictly as the yes. A key the page offers does nothing until the user's own message names its code (`ardhan passkey CODE`, a guarded verb in `src/hook.js` and in the Hermes fallback regex), or an agent adds a key of its own.
-3. Bind each challenge to one decision (action, run id, spec sha or preview id), once, for a short time. Check that the run still offers exactly it before the question and again after the signature.
+1. A plain button or POST route is never an approval. Role agents run on the same machine with the user's rights, so they can send any request, `Origin` header included. Ask for proof an agent cannot make: the user's own chat message, a tap from their Telegram account, or a secret that only the process relaying their click holds.
+2. Give that secret on stdin, never in argv, the environment or a file, and send it on the deciding route only. Whoever starts the deciding process chooses the secret, so refuse an agent that starts it: in the hook (`ui --until-stdin-ends` in `src/hook.js` and the Hermes fallback) and in the CLI (no secret when `ARDHAN_ROLE` is set).
+3. Bind each decision to exactly what was read (action, run id, and the sha of the spec, preview, draft, question list or stop), and check that the run still offers it when the click arrives. One click per run at a time.
 4. Carry the yes out through the same CLI commands as the chat and Telegram (`approve` + `start`, `ship --head --preview`), so no check is copied or skipped.
-5. Verify type, challenge, exact origin with its port, the hash of the site name, both the user-present and the user-verified flag, and the signature. One test per refusal.
-6. Browsers give keys to `localhost`, not to `127.0.0.1`. Looks saved in the browser belong to one address, so tell the user they do not carry over.
-7. Let a button read the run's current decision at click time: `sync` keeps a node while its text is equal, so a captured sha goes stale.
+5. Let a button read the run's current decision at click time: `sync` keeps a node while its text is equal, so a captured sha goes stale.
 
-Proof: a throwaway `ARDHAN_HOME` and repository, `exe` entries that name no real program (the start is proven and no model runs), and the browser's `WebAuthn.addVirtualAuthenticator`. Bring the tab to the front and turn on focus emulation first: without focus, key creation fails with `NotAllowedError`, which looks like a page bug. Report as unproven what this cannot show: the real Windows Hello device and a successful ship to a forge.
+Proof: a throwaway `ARDHAN_HOME` and repository, `exe` entries that name no real program (the start is proven and no model runs), and the page with a stand-in for Orca's frame API in front of the real worker. A board started inside a run's agent answers 403 by design (`ARDHAN_ROLE`): there the test suite is the proof of the click, and the stand-in is run by the main chat. Report as unproven what this cannot show: the real Orca app and a successful ship to a forge.
 
-State the limit: a program that can write `~/.ardhan` can get around every approval, the chat one included.
+State the limit: a program that can control Orca's window or write `~/.ardhan`, or that starts its own deciding board past the hook and without `ARDHAN_ROLE`, can get around this; writing `~/.ardhan` gets around every approval, the chat one included. The hook reads the command text, so a script file that loads the worker is not seen; it stops mistakes and prompt injection, not a determined program.
 
 ## Pitfalls
 
