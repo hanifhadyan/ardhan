@@ -92,7 +92,7 @@ const samePath = (path) => {
 let stop = null
 
 /** The second argument is for the tests; Orca passes none. */
-export default function activate(orca, { entry = ENTRY, startMs = 20_000, pollMs = 30_000 } = {}) {
+export default function activate(orca, { entry = ENTRY, startMs = 20_000, pollMs = 30_000, relayMs = 110_000, readMs = 20_000 } = {}) {
   const board = boardProcess(entry, startMs)
 
   orca.panels.handle('board', async (input) => {
@@ -101,7 +101,7 @@ export default function activate(orca, { entry = ENTRY, startMs = 20_000, pollMs
     if (!target || (method === 'POST' && typeof body !== 'string')) return { error: 'The Orca plugin does not relay this request.' }
     let port
     try { port = await board.port() } catch (e) { return { error: e.message } }
-    const { status, type, raw, ...failed } = await send(port, method, target, { body, max: ANSWER_MAX, timeoutMs: 110_000 })
+    const { status, type, raw, ...failed } = await send(port, method, target, { body, max: ANSWER_MAX, timeoutMs: relayMs })
     // every answer names the port: a click must open a link at once, with no request before it
     if (!raw) return { port, ...failed }
     const answer = !target.startsWith('/proof/') ? { port, status, body: raw.toString('utf8') }
@@ -128,7 +128,7 @@ export default function activate(orca, { entry = ENTRY, startMs = 20_000, pollMs
   const poll = async () => {
     let status
     try {
-      const res = await send(await board.port(), 'GET', '/api/board', { timeoutMs: 20_000 })
+      const res = await send(await board.port(), 'GET', '/api/board', { timeoutMs: readMs })
       if (res.status !== 200) throw new Error(res.lost ? 'No answer from the board.' : `The board answered ${res.status}.`)
       const n = JSON.parse(res.raw).runs.filter((r) => r.column !== 'done' && r.wait).length // as the page counts them
       status = { text: n ? `Ardhan: ${n} ${n === 1 ? 'needs' : 'need'} you` : 'Ardhan', tooltip: 'Runs that wait for you', tone: n ? 'warning' : 'neutral' }

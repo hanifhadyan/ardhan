@@ -4,8 +4,9 @@ import './own-temp.mjs' // first: no test may use or prune the machine's own tem
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import net from 'node:net'
-import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import childProcess, { spawn } from 'node:child_process'
+import { syncBuiltinESMExports } from 'node:module'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -71,6 +72,7 @@ const server = http.createServer((req, res) => {
     appendFileSync(LOG, JSON.stringify({ method: req.method, url: req.url, host: req.headers.host, origin: req.headers.origin, type: req.headers['content-type'], body, open }) + '\\n')
     const done = (type, out) => setTimeout(() => { open--; res.writeHead(200, { 'content-type': type }); res.end(out) }, ${delayMs})
     if (req.url === '/api/stop') return process.exit(0)
+    if (existsSync(new URL('hang', here))) return // taken, and never answered
     if (req.url.endsWith('/huge.png')) return done('image/png', Buffer.alloc(3_000_000))
     if (req.url.endsWith('/big.png')) return done('image/png', Buffer.alloc(900_000))
     if (req.url.startsWith('/proof/')) return done('image/png', 'png')
@@ -79,7 +81,7 @@ const server = http.createServer((req, res) => {
 })
 server.listen(0, '127.0.0.1', () => console.log('Ardhan board: http://localhost:' + server.address().port + '/ (Ctrl-C to stop)'))
 process.stdin.on('end', () => process.exit(0)).resume()`)
-  return { ...made, asked: () => lines(log(made.home)), answers: (text) => writeFileSync(join(made.home, 'board.json'), text) }
+  return { ...made, asked: () => lines(log(made.home)), answers: (text) => writeFileSync(join(made.home, 'board.json'), text), hangs: (on) => (on ? writeFileSync(join(made.home, 'hang'), '') : rmSync(join(made.home, 'hang'))) }
 }
 
 /** The worker in a process of its own: one board request, whose answer it prints. */
@@ -167,15 +169,34 @@ test('worker: a proof image is a data URL; only spaces and other letters are esc
 })
 
 test('worker: a board that ends during a stop gives no answer, the stop is not sent again, and the next request starts it', async (t) => {
+  const kids = []
+  const real = childProcess.spawn
+  childProcess.spawn = (...args) => { const kid = real(...args); kids.push(kid); return kid }
+  syncBuiltinESMExports() // the worker's `spawn` is now this one
+  t.after(() => { childProcess.spawn = real; syncBuiltinESMExports() })
   const stub = standIn()
   const p = plugin(t, { options: { entry: stub.file, pollMs: 3_600_000 } })
   await p.status('Ardhan')
   const lost = await p.board('POST', '/api/stop', '{"run":"A-x","action":"pause"}')
   assert.deepEqual(Object.keys(lost).sort(), ['lost', 'port'])
-  await until(() => !alive(stub.starts()[0].pid))
-  await until(async () => (await p.board('GET', '/api/board')).status === 200) // the worker hears of the end a moment after it
+  await until(() => kids[0].exitCode !== null) // set as the worker is told of the end
+  assert.equal((await p.board('GET', '/api/board')).status, 200) // the first request after it, not a later one
   assert.equal(stub.starts().length, 2)
   assert.equal(stub.asked().filter((a) => a.url === '/api/stop').length, 1)
+})
+
+test('worker: a board that never answers is given up on, said in the status bar, and a POST to it is not sent again', async (t) => {
+  const stub = standIn()
+  const p = plugin(t, { options: { entry: stub.file, pollMs: 50, readMs: 500, relayMs: 500 } })
+  await p.status('Ardhan')
+  stub.hangs(true)
+  await p.status('Ardhan: the board cannot be read')
+  const { port, ...lost } = await p.board('POST', '/api/roles', '{}')
+  assert.deepEqual(lost, { lost: true })
+  stub.hangs(false)
+  await p.status('Ardhan')
+  assert.equal(stub.asked().filter((a) => a.method === 'POST').length, 1)
+  assert.equal(stub.starts().length, 1)
 })
 
 test('worker: a board that cannot start is tried once more on a free port, and the reason is told', async (t) => {
@@ -255,7 +276,8 @@ test('open workspace: the local Orca workspace at the run\'s worktree, whatever 
   const other = process.platform === 'win32' ? `${tree.toUpperCase().replaceAll('\\', '/')}/` : `${tree}/`
   let rows = [{ id: 'remote', hostId: 'ssh:box', path: tree }, { id: 'mine', hostId: 'local', path: other }]
   let opens = async () => ({ opened: true })
-  const p = plugin(t, { options: { entry: standIn().file, pollMs: 3_600_000 }, host: async (method) => (method === 'workspace.list' ? { workspaces: rows } : opens()) })
+  let lists = async () => ({ workspaces: rows })
+  const p = plugin(t, { options: { entry: standIn().file, pollMs: 3_600_000 }, host: async (method) => (method === 'workspace.list' ? lists() : opens()) })
   const NONE = { error: 'No workspace for this run in Orca' }
   assert.deepEqual(await p.open(run({ path: tree })), {})
   assert.deepEqual(p.calls.at(-1), ['workspace.open', { workspaceId: 'mine' }])
@@ -268,6 +290,10 @@ test('open workspace: the local Orca workspace at the run\'s worktree, whatever 
   rows = [{ id: 'folder', hostId: null, path: tree }]
   opens = async () => { throw new Error('not in this Orca') }
   assert.deepEqual(await p.open(run({ path: tree })), { error: 'Orca could not open the workspace: not in this Orca' })
+  p.calls.length = 0
+  lists = async () => { throw new Error('no list') }
+  assert.deepEqual(await p.open(run({ path: tree })), { error: 'Orca could not open the workspace: no list' })
+  assert.deepEqual(p.calls.map(([m]) => m), ['workspace.list'])
 })
 
 test('ardhan ui: only --until-stdin-ends ties it to stdin, and a taken port still exits 1', async (t) => {
