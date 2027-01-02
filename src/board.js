@@ -319,6 +319,9 @@ function draftOf(r, readers) {
   return typeof d?.markdown === 'string' && d.markdown && d.sha256 === r.review?.sha256 ? d : null
 }
 
+/** A decision read before the run changed is refused with this: on the page's request, and again by the command that claims the run. */
+export const CHANGED = 'This changed since you read it, so nothing was done. Read it again.'
+
 /**
  * The one decision the page offers for a run: `{ action: 'approve'|'answer'|'ship'|'resume'|'post', run, sha, note? }`, or null.
  * `gone`: its engine died (queue.js engineGone). `sha` names exactly what the user read: the spec's sha256, the question list, the

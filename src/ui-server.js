@@ -8,7 +8,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { createReadStream, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { pipeline } from 'node:stream'
 import { basename, extname, isAbsolute, join, relative } from 'node:path'
-import { board, decisionOf } from './board.js'
+import { board, CHANGED, decisionOf } from './board.js'
 import { engineGone } from './queue.js'
 import { IMAGES, RECORDINGS, SCRIPT_SHA256, proofDir } from './proof-report.js'
 import { loadReview } from './review.js'
@@ -161,7 +161,7 @@ async function decideRequest(body, { store, act, busy }, json) {
   if (typeof text !== 'string' || text.includes('\0')) return json(400, { error: 'bad request' })
   const r = store.get(String(body.run))
   const now = decisionOf(r, Boolean(r) && engineGone(r), READERS)
-  if (!now || now.action !== body.action || now.sha !== body.sha) return json(409, { error: 'This changed since you read it, so nothing was done. Read it again.' })
+  if (!now || now.action !== body.action || now.sha !== body.sha) return json(409, { error: CHANGED })
   if (text.length > MAX_TEXT) return json(400, { error: `The text has ${text.length} characters; the limit is ${MAX_TEXT}. Nothing was done.` })
   if (!text.trim() && (now.action === 'answer' || now.note)) return json(400, { error: now.note ? 'A note is needed: this run asked a question. Nothing was done.' : 'Write your answers first. Nothing was done.' })
   if (busy.has(now.run)) return json(409, { error: 'Another click on this run is being carried out, so nothing was done.' })

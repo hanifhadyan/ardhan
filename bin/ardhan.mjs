@@ -12,6 +12,7 @@
 //   ardhan run --answer RUN [--] "the user's words"     the user's answer to the questions of a run that waits: plans it again, then as run.
 //                                                       After --, every word is the answer (even one that starts with --)
 //                                                       --background: return once the answer is accepted; the planning goes on in a process of its own
+//                                                       --sha SHA (also on resume): only while the questions (the stop) are the ones the page showed
 //   ardhan approve RUN --sha PREFIX                     only for a run --no-auto: approve exactly the spec the user read (12+ hex chars)
 //   ardhan start RUN [--foreground]                     run it in its own worktree (background by default)
 //   ardhan status [RUN] [--json]                        what is running / how a run stands
@@ -77,7 +78,7 @@ import { DEFAULT_EFFORT, DEFAULT_ROLES } from '../src/models.js'
 import { clockDay, followLines, nowLine, isEnd, reviewDraftAtEnd, testerCounts, waitsOnMainChat } from '../src/follow.js'
 import { statusView } from '../src/status.js'
 import { orcaHiddenWarning } from '../src/orca.js'
-import { board } from '../src/board.js'
+import { board, CHANGED, decisionOf } from '../src/board.js'
 import { tokenSummary, usageReport, usageText } from '../src/usage.js'
 import { onPrompt, onTool, onStop, guardedCommand, takesValue } from '../src/hook.js'
 import { loadLessons, removeLesson, clearLessons, updateLesson, SELF as SELF_LESSONS } from '../src/lessons.js'
@@ -350,6 +351,11 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     const lock = takeLock(r.id) // before anything changes: a second start/resume must not touch a running run
     let undo // what a resume took off the record (the wait on the main chat, the preview...): put back when the background launch fails
     try {
+      if (cmd === 'resume' && a.flags.sha !== undefined) { // a click on the page: the run must still be at the stop it showed
+        r = h.store.get(r.id)
+        const now = decisionOf(r, engineGone(r))
+        if (now?.action !== 'resume' || now.sha !== a.flags.sha) throw new Error(CHANGED)
+      }
       if (cmd === 'start' && r.history.length) throw new Error(`run ${r.id} already started: use ardhan resume ${r.id}`)
       if (cmd === 'start' && h.store.get(r.id).stage === 'cancelled') throw new Error(`run ${r.id} was stopped: it does not start (ardhan resume ${r.id} goes on with it)`) // a stop beats a start that raced it
       if (cmd === 'resume' && engineGone(r)) { // the record still says it works: a crash or a restart ended the engine
@@ -510,6 +516,8 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     const token = `${Date.now()}-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
     let was, shownAt, ref
     h.store.update(r.id, (x) => { // the claim: it throws (nothing written) when another answer, an approval or a stop got here first
+      // a click on the page (--sha): these must be the questions it showed, not ones another answer left since
+      if (a.flags.sha !== undefined && decisionOf(x)?.sha !== a.flags.sha) throw new Error(CHANGED)
       waitingForAnswer(x)
       was = x.goal; shownAt = x.questionsShownAt; ref = x.ticket?.ref
       const numbered = x.questions.map((q, i) => `${i + 1}. ${q}`).join('\n')
@@ -664,8 +672,8 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       const command = {
         pause: ({ run }) => cli('stop', run, '--pause'),
         cancel: ({ run }) => cli('stop', run),
-        resume: ({ run, text }) => cli('resume', run, ...(text ? [`--note=${text}`] : [])), // `=`: a note may start with `--`
-        answer: ({ run, text }) => cli('run', '--answer', run, '--background', '--', text),
+        resume: ({ run, sha, text }) => cli('resume', run, '--sha', sha, ...(text ? [`--note=${text}`] : [])), // `=`: a note may start with `--`
+        answer: ({ run, sha, text }) => cli('run', '--answer', run, '--sha', sha, '--background', '--', text),
         post: ({ run, sha }) => cli('review-post', run, '--sha', sha, ...quote),
         ship: ({ run, sha }) => cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote),
         approve: async ({ run, sha }) => {

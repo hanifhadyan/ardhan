@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, basename, relative, isAbsolute } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
 import { main, parseArgs, findReviewRepo, takeLock } from '../bin/ardhan.mjs'
+import { decisionOf } from '../src/board.js'
 import { releaseLock, lockPath } from '../src/lock.js'
 import { Store, newRun } from '../src/store.js'
 import { Engine } from '../src/engine.js'
@@ -2255,6 +2256,50 @@ test('a board a run\'s agent starts takes no decision, whatever secret it chose:
   const [status] = await ui.send(await ui.offered(id))
   assert.equal(status, 403)
   assert.deepEqual(s.get(id), before)
+})
+
+test('a click on questions that another answer replaced while the ticket was read changes nothing', async (t) => {
+  const s = await runSetup(specFile('none', '- Which module?'))
+  await cli(['run', '--repo', s.repo, '--spec-file', s.file, 'set a to 3'])
+  const id = new Store().list(1)[0].id
+  new Store().update(id, (x) => { x.ticket = { kind: 'gitlab', ref: '#5', url: 'https://gitlab.test/g/api/-/issues/5' } })
+  const goal = s.get(id).goal
+  // the ticket is read between the board's check and the claim: this one answers that read and changes the questions in it
+  const record = JSON.stringify(new Store().path(id))
+  writeFileSync(join(s.bin, 'glab'), `#!/usr/bin/env node
+const fs = require('node:fs')
+const r = JSON.parse(fs.readFileSync(${record}, 'utf8'))
+r.questions = ['Which cache?']
+fs.writeFileSync(${record}, JSON.stringify(r))
+process.stdout.write(process.argv.some((a) => a.includes('notes')) ? '[]' : JSON.stringify({ title: 'Ticket', description: 'd', state: 'opened', labels: [] }))
+`, { mode: 0o755 })
+  const path = process.env.PATH
+  process.env.PATH = `${s.bin}:${path}`
+  t.after(() => { process.env.PATH = path })
+  const ui = await orcaBoard(t)
+  const [status, body] = await ui.send({ ...(await ui.offered(id)), text: 'the app one' })
+  assert.deepEqual([status, /This changed since you read it/.test(body.error)], [409, true], body.error)
+  assert.deepEqual([s.get(id).goal, s.get(id).stage, s.get(id).questions], [goal, 'approve', ['Which cache?']])
+})
+
+test('resume --sha refuses a stop that is not the one shown, and leaves the run as it is', async () => {
+  home({ host: 'claude-code' })
+  const store = new Store()
+  const id = 'A-shop'
+  const spec = { title: 't', text: '# t', sha256: 'a'.repeat(64) }
+  store.save({ id, goal: 'g', repo: '/p/shop', stage: 'paused', stageAt: 5, paused: { reason: 'user', at: 5 }, spec, approval: { sha256: spec.sha256 }, createdAt: 1, updatedAt: 1, steps: [], history: [], agents: [], notes: [] })
+  const shown = decisionOf(store.get(id)).sha
+  for (const now of [
+    { stage: 'paused', stageAt: 9, paused: { reason: 'remote_diverged', at: 9 } },
+    { stage: 'cancelled', stageAt: 9 },
+    { stage: 'blocked', stageAt: 9, blocked: { reason: 'needs_info', detail: 'which one?' } },
+  ]) {
+    store.update(id, (x) => { Object.assign(x, now) })
+    const before = store.get(id)
+    await assert.rejects(cli(['resume', id, '--sha', shown]), /This changed since you read it/, now.stage)
+    assert.deepEqual(store.get(id), before, now.stage)
+    assert.equal(existsSync(lockPath(id)), false, 'the lock is let go')
+  }
 })
 
 test('a click resumes with the note unchanged, then marks the MR ready without a merge', async (t) => {
