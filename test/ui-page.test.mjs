@@ -1090,12 +1090,43 @@ test('atmosphere: the five fixed looks keep their picture, tint and rain, whatev
   }
 })
 
+test('office: the talk bubble ends above its coworker\'s head, whatever its height', async () => {
+  const o = await openArt([mk('A-w', { stage: 'plan', now: [{ label: 'Plan', phase: 'Planning', does: 'Reading the project and writing the plan', agent: 'p', role: 'planner', verb: 'reading', target: '', log: [], items: [] }] })])
+  const [talk] = o.pg.$('tags').children
+  for (const h of [28, 47, 80]) {
+    talk.offsetWidth = 270; talk.offsetHeight = h
+    o.frames(1)
+    const feet = o.crew()[0][1] // the art at its own size: one art pixel is one page pixel
+    assert.ok(signAt(talk).top + h / 2 <= feet - 78, `${h}: ${talk.style.transform}, feet at ${feet}`)
+  }
+})
+
+/** Where the page put a sign: the middle of it. */
+const signAt = (n) => { const [, left, top] = /translate\(([-\d.]+)px, ([-\d.]+)px\)/.exec(n.style.transform); return { left: Number(left), top: Number(top) } }
+
 test('office: a tall bubble goes under "Needs you", never over it', async () => {
   const o = await openArt([RUNS[2], mk('A-w', { stage: 'plan', now: [{ label: 'Plan', phase: 'Planning', does: 'Reading the project and writing the plan', agent: 'p', role: 'planner', verb: 'reading', target: '', log: [], items: [] }] })])
   const [needs, talk] = o.pg.$('tags').children
   needs.offsetWidth = 94; needs.offsetHeight = 29; talk.offsetWidth = 270; talk.offsetHeight = 47
   o.pg.$('room').clientHeight = 560 // a small office: the two signs would meet
   o.frames(1)
-  const top = (n) => Number(/translate\(\S+ ([\d.]+)px\)/.exec(n.style.transform)[1])
-  assert.ok(top(talk) - 47 / 2 >= top(needs) + 29 / 2, `${needs.style.transform} | ${talk.style.transform}`)
+  assert.ok(signAt(talk).top - 47 / 2 >= signAt(needs).top + 29 / 2, `${needs.style.transform} | ${talk.style.transform}`)
 })
+
+test('office: on a phone zoomed to the top, a tall bubble stays above the controls and off "Needs you"', async () => {
+  const o = await openArt([RUNS[2], mk('A-w', { stage: 'plan', now: [{ label: 'Plan', phase: 'Planning', does: 'Reading the project and writing the plan', agent: 'p', role: 'planner', verb: 'reading', target: '', log: [], items: [] }] })])
+  const [needs, talk] = o.pg.$('tags').children
+  Object.assign(o.pg.$('room'), { clientWidth: 390, clientHeight: 193 }) // 390×568
+  for (let i = 0; i < 6; i++) o.pg.$('in').fire('click') // 350%
+  for (let i = 0; i < 20; i++) o.pg.$('floor').fire('keydown', { key: 'ArrowUp' })
+  needs.offsetWidth = 94; needs.offsetHeight = 34; talk.offsetWidth = 180
+  for (const h of [34, 55, 80, 99]) { // one to five lines
+    talk.offsetHeight = h
+    o.frames(1)
+    const a = signAt(needs), b = signAt(talk), seen = `${h}: ${needs.style.transform} | ${talk.style.transform}`
+    assert.ok(b.top - h / 2 >= 0 && b.top + h / 2 <= 193 - 52, seen)
+    assert.ok(a.top - 17 >= 0 && a.top + 17 <= 193 - 52, seen)
+    assert.ok(Math.abs(b.left - a.left) >= (180 + 94) / 2 || Math.abs(b.top - a.top) >= (h + 34) / 2, seen)
+  }
+})
+

@@ -717,7 +717,7 @@
     const talk = newest(st.who === null ? all : all.filter((j) => j.who === st.who))
     const list = [asks.length && { key: 'needs', at: [481, 170], go: needsYou, kids: [el('span', { class: 'warn' }, `Needs you · ${asks.length}`)] },
       talk && { key: 'talk', who: talk.who, go: () => pickWho((st.who === null ? newest(jobs())?.who : st.who) ?? null), kids: [el('b', null, looks[talk.who].name), ` ${said(talk.row)}`] }].filter(Boolean)
-    sync(tags, list, (t) => t.key, (t) => el('button', { class: 'tag', click: t.go }), (t, n) => { n.place = () => t.at ?? [place(t.who)[0], place(t.who)[1] - 92]; return t.kids })
+    sync(tags, list, (t) => t.key, (t) => el('button', { class: 'tag', click: t.go }), (t, n) => { n.place = () => t.at ?? [place(t.who)[0], place(t.who)[1] - 80]; n.lift = t.at ? 0 : 0.5; return t.kids }) // 80: above the head
     draw()
   }
   function pickWho(i) { st.who = i; if (st.view === 'ambient') st.view = 'live'; cam.follow = i; cam.zoom = i === null ? 1 : 1.85; if (i === null) fit(); render() }
@@ -1111,14 +1111,27 @@
       coworker(i, f, night)
     }
     g.drawImage(night ? art['rail-rain'] : art['rail-day'], 0, 0)
-    let above = null // "Needs you" comes first: a bubble that would cover it goes under it
+    // "Needs you" comes first: a bubble that would cover it goes under it, else over it or beside it
+    // shortcut: a bubble taller than the room less that sign (6 lines on a phone) still meets it; cap its lines if one ever does
+    const low = H - 52 // the control bar
+    const put = (t) => { t.n.style.transform = `translate(${t.left}px, ${t.top}px) translate(-50%, -50%)` }
+    let first = null
     for (const n of tags.children) {
-      const [x, y] = n.place(), px = cam.ox + x * s, py = cam.oy + y * s, half = n.offsetWidth / 2 + 3, tall = Math.max(18, n.offsetHeight / 2 + 3) // a sentence wraps onto more lines
-      const left = clamp(px, half, Math.max(half, W - half))
-      let top = clamp(py, tall, Math.max(tall, H - 52 - tall))
-      if (above && Math.abs(left - above.left) < half + above.half) top = Math.max(top, above.bottom + n.offsetHeight / 2 + 2)
-      above = { left, half, bottom: top + n.offsetHeight / 2 }
-      n.style.transform = `translate(${left}px, ${top}px) translate(-50%, -50%)`
+      const [x, y] = n.place(), tag = { n, high: n.offsetHeight, half: n.offsetWidth / 2 + 3, tall: Math.max(18, n.offsetHeight / 2 + 3) } // a sentence wraps onto more lines
+      const across = (v) => clamp(v, tag.half, Math.max(tag.half, W - tag.half)), down = (v) => clamp(v, tag.tall, Math.max(tag.tall, low - tag.tall))
+      tag.left = across(cam.ox + x * s)
+      tag.top = down(cam.oy + y * s - tag.high * n.lift) // a talk bubble stands on its point and grows upward
+      const gap = first && (first.high + tag.high) / 2 + 2
+      if (first && Math.abs(tag.left - first.left) < tag.half + first.half && Math.abs(tag.top - first.top) < gap) {
+        const under = first.top + gap, over = first.top - gap
+        const beside = [first.left - first.half - tag.half, first.left + first.half + tag.half].find((v) => across(v) === v)
+        if (down(under) === under) tag.top = under
+        else if (down(over) === over) tag.top = over
+        else if (beside !== undefined) tag.left = beside
+        else { first.top = first.tall; put(first); tag.top = down(first.top + gap) } // no room around it: it moves to the top edge
+      }
+      put(tag)
+      first ??= tag
     }
     $('fit').textContent = `${Math.round(cam.zoom * 100)}%`
   }
