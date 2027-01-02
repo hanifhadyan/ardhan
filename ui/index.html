@@ -199,6 +199,61 @@
   // `skew`: this clock minus the board's, so elapsed times stay right between two polls
   const st = { runs: [], loaded: false, view: 'live', who: null, run: null, tab: null, project: '', query: '', plans: [], filter: 'all', folds: new Map(), paused: reduced.matches, skew: 0 }
 
+  // ---- in Orca the page is a plugin frame (hosts/orca/worker.mjs answers it): it reaches no server and opens no window itself ----
+  const orca = globalThis.orca
+  let boardPort = null // from the worker's last answer, so that a click can open a link at once
+  const inBrowser = (path) => `http://localhost:${boardPort}${path}`
+  /** One request through the worker. A lost answer throws a TypeError, as `fetch` does. */
+  async function ask(input, options) {
+    let out
+    try { out = await orca.plugin.request('board', input, options) } catch { throw new TypeError('No answer from the plugin.') }
+    boardPort = out.port ?? boardPort
+    if (out.lost) throw new TypeError('No answer from the board.')
+    if (out.error) throw new Error(out.error)
+    return out
+  }
+  /** `fetch`, or the same call through the worker. A pause waits up to 60 s for the engine to save: longer than Orca's 30 s. */
+  async function call(path, init) {
+    if (!orca) return fetch(path, init)
+    const method = init?.method ?? 'GET'
+    const out = await ask({ method, path, ...(init?.body && { body: init.body }) }, method === 'POST' ? { timeoutMs: 120_000 } : undefined)
+    if (out.tooBig) throw new Error(`This is too big to show in Orca. Open ${inBrowser('/')} in your browser.`)
+    return { ok: out.status >= 200 && out.status < 300, status: out.status, json: async () => JSON.parse(out.body) }
+  }
+  /** Open a link in the user's browser. Orca asks them first; their "no" leaves the page as it is. */
+  async function outside(href, say = $('status')) {
+    try {
+      // a path of the board gets its address; only spaces and non-ASCII are escaped, as the worker does
+      const { opened, reason } = await orca.shell.openExternal(href.startsWith('/') ? inBrowser(href.replace(/[^\x21-\x7e]+/g, encodeURIComponent)) : href)
+      if (!opened && reason !== 'cancelled') say.textContent = 'Orca could not open the browser.'
+    } catch { say.textContent = 'Orca could not open the browser.' }
+  }
+  const pictures = new Map() // proof path → a promise of its data URL, '' for none
+  function pictureOf(path) {
+    if (!pictures.has(path)) pictures.set(path, ask({ path }).then((out) => {
+      if (out.data) return out.data
+      if (!out.tooBig) pictures.delete(path) // a failure is tried again
+      return ''
+    }, () => { pictures.delete(path); return '' }))
+    return pictures.get(path)
+  }
+  /** Give the proof images of `box`, once it is in the page, their pictures; one without becomes a link to the browser. */
+  function loadImages(box) {
+    if (!orca) return
+    for (const img of box.querySelectorAll('.proof-img')) pictureOf(img.getAttribute('data-proof')).then((src) => {
+      if (src) return img.setAttribute('src', src)
+      const alt = img.getAttribute('alt')
+      ;(img.closest('.shot') ?? img).replaceWith(link(img.getAttribute('data-proof'), `Open the image in your browser${alt ? `: ${alt}` : ''}`))
+    })
+  }
+  /** An image of a /proof/ file; in Orca `loadImages` fills it. */
+  const picture = (url, attrs) => el('img', orca ? { class: 'proof-img', 'data-proof': url, ...attrs } : { src: url, ...attrs })
+  async function openWorkspace(run) {
+    let error
+    try { ({ error } = await orca.plugin.request('open', { run })) } catch { error = 'No answer from the Orca plugin.' }
+    if (error) show('Open workspace', el('p', { class: 'warn', role: 'alert' }, error))
+  }
+
   // ---- DOM: every piece of text goes in as a text node, so data never becomes markup ----
   const el = (tag, attrs, ...kids) => {
     const n = document.createElement(tag)
@@ -218,7 +273,7 @@
       n.dataset.key = k
       const kids = fill(x, n).flat(Infinity).filter((c) => c != null && c !== false && c !== '')
       const sig = JSON.stringify(kids.map(text))
-      if (n.sig !== sig) { n.sig = sig; n.replaceChildren(...kids); portraits(n) }
+      if (n.sig !== sig) { n.sig = sig; n.replaceChildren(...kids); portraits(n); loadImages(n) }
       return n
     })
     if (nodes.length === box.children.length && nodes.every((n, i) => n === box.children[i])) return
@@ -367,7 +422,7 @@
   const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : null)
   const safeLocal = (u) => (/^\/proof\/[^/\\]/.test(u) && !/\\|(^|\/)\.\.?(\/|$)|%2e|%5c/i.test(u) ? u : null)
   const safeHref = (u) => safeUrl(u) ?? safeLocal(u)
-  const link = (href, ...kids) => el('a', { href, target: '_blank', rel: 'noopener noreferrer' }, ...kids)
+  const link = (href, ...kids) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', ...(orca && { click: (e) => { e.preventDefault(); outside(href) } }) }, ...kids)
 
   // ---- Markdown from DOM and text nodes only ----
   const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' }
@@ -392,10 +447,11 @@
    */
   function image(alt, url, images) {
     const local = safeLocal(Object.hasOwn(images, url) ? String(images[url]) : url)
-    if (local) return el('img', { src: local, alt, loading: 'lazy' })
+    if (local) return picture(local, { alt, loading: 'lazy' })
     // `..` and `\` never go into a link built from a path: it must stay under the project's /uploads/
     const href = safeUrl(url) ?? (uploadBase && /^\/uploads\/[^\\]+$/.test(url) && !/(^|\/)\.\.?(\/|$)|%2e|%5c/i.test(url) ? uploadBase + url : null)
-    return el('a', href ? { href, target: '_blank', rel: 'noopener noreferrer' } : { title: 'Image not available on this machine' }, `Image: ${alt || 'not on this machine'}`)
+    const words = `Image: ${alt || 'not on this machine'}`
+    return href ? link(href, words) : el('a', { title: 'Image not available on this machine' }, words)
   }
   function inline(text, images = {}) {
     const out = []
@@ -499,7 +555,9 @@
     const k = `${st.run}/${key}`
     return el('details', { class: 'fold', open: st.folds.get(k) ?? open, toggle: (e) => { if (e.target === e.currentTarget) st.folds.set(k, e.target.open) } }, el('summary', null, summary), kids)
   }
-  const thumb = (m, title) => el('button', { class: 'shot', 'aria-label': `Enlarge: ${m.caption || title}`, click: () => show(title, el('p', null, m.caption), el('img', { src: m.url, alt: m.caption }), el('p', null, link(m.url, 'Open the full size'))) }, el('img', { src: m.url, alt: '', loading: 'lazy' }))
+  const thumb = (m, title) => el('button', { class: 'shot', 'aria-label': `Enlarge: ${m.caption || title}`, click: () => show(title, el('p', null, m.caption), picture(m.url, { alt: m.caption }), el('p', null, link(m.url, 'Open the full size'))) }, picture(m.url, { alt: '', loading: 'lazy' }))
+  // a frame in Orca cannot play a file of the board: the browser does
+  const film = (m, title) => (orca ? link(m.url, 'Open the video in your browser') : el('video', { src: `${m.url}#t=1`, /* a recording starts with a blank page */ controls: true, preload: 'metadata', 'aria-label': m.caption || title }))
   const PASSED = { pass: 'passed', fail: 'failed' }
   const many = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`
   const mediaOf = (c) => c.media.filter((m) => safeLocal(m.url))
@@ -536,7 +594,7 @@
       seen.map((c) => {
         const media = mediaOf(c), title = `${c.criterion} · ${c.surface || 'Real test'}`
         return el('section', { class: 'criterion' }, el('div', { class: 'head' }, mark({ pass: 'met', fail: 'open' }[c.status] ?? ''), el('b', null, title), el('span', { class: `state-${c.status}` }, PASSED[c.status] ?? 'not run')), c.input && el('p', null, inline(c.input)),
-          el('div', { class: 'media' }, media.map((m) => el('figure', null, m.video ? el('video', { src: `${m.url}#t=1`, /* a recording starts with a blank page */ controls: true, preload: 'metadata', 'aria-label': m.caption || title }) : thumb(m, title), m.caption && el('figcaption', null, m.caption)))))
+          el('div', { class: 'media' }, media.map((m) => el('figure', null, m.video ? film(m, title) : thumb(m, title), m.caption && el('figcaption', null, m.caption)))))
       })]
   }
   const problems = (list) => el('ul', { class: 'problems' }, list.map((p) => el('li', null, el('b', null, inline(p.title)), p.file && el('code', null, p.file), p.why && el('p', null, inline(p.why)))))
@@ -604,7 +662,7 @@
     const work = (r.timeline ?? []).reduce((n, c) => n + (c.events.length && c.startedAt && c.endedAt ? c.endedAt - c.startedAt : 0), 0) // without the waits between the parts
     sync($('head'), [r], () => 'head', () => el('div'), () => [el('h2', null, r.title), el('p', null, [r.project, r.name, r.ref].filter(Boolean).join(' · ')),
       el('div', { class: 'sum' }, [r.criteria?.length > 0 && [`${met} of ${r.criteria.length}`, 'criteria met'], tests.length > 0 && [`${tests.filter((c) => c.status === 'pass').length} of ${tests.length}`, 'real tests passed'], rounds > 0 && [rounds, rounds === 1 ? 'round' : 'rounds'], work > 0 && [took(work), 'of work']].filter(Boolean).map(([n, word]) => el('span', null, el('b', null, n), ` ${word}`))),
-      el('div', { class: 'group' }, mr && link(mr, 'Open the merge request'), (r.can ?? []).map((a) => el('button', { click: () => halt(r.id, a) }, HALT[a][0])), el('small', { class: 'mono' }, r.id))])
+      el('div', { class: 'group' }, mr && link(mr, 'Open the merge request'), orca && el('button', { click: () => openWorkspace(r.id) }, 'Open workspace'), (r.can ?? []).map((a) => el('button', { click: () => halt(r.id, a) }, HALT[a][0])), el('small', { class: 'mono' }, r.id))])
     sync($('ask'), r.wait ? [r.wait] : [], () => 'ask', () => el('div', { class: 'job' }), askBox)
     syncCards(list)
     $('none').textContent = r.wait || list.length || r.stage === 'done' ? '' : r.live
@@ -659,8 +717,9 @@
     if (!dialog.open) dialog.showModal()
     dialog.scrollTop = 0
     portraits(dialog)
+    loadImages(dialog)
   }
-  const post = (path, body) => fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const post = (path, body) => call(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   const send = async (path, body) => { const res = await post(path, body), out = await res.json(); if (!res.ok) throw new Error(out.error); return out }
   const b64 = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)))
   const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
@@ -691,7 +750,9 @@
     const here = location.hostname === 'localhost'
     show(r.wait.ask, el('p', null, `${r.project} · ${r.name} · ${r.id}`), el('p', null, approve ? 'Your yes starts the run with exactly this spec.' : d.action === 'resume' ? 'It goes on from its last saved step with the spec you approved, and uses tokens again.' : r.wait.does),
       approve ? markdown(r.spec, r.images) : d.action === 'ship' && ship(r), el('p', null, d.action === 'ship' ? 'Preview ' : 'Spec version ', el('code', null, d.sha.slice(0, 12))),
-      here ? yes : el('p', null, 'Windows Hello works only on the localhost address: ', el('a', { href: `http://localhost:${location.port}/` }, 'open it there')), err)
+      // a passkey belongs to a real browser on localhost: a plugin frame has neither
+      orca ? el('p', null, el('button', { class: 'main', click: () => { err.textContent = ''; outside('/', err) } }, 'Open in browser'))
+        : here ? yes : el('p', null, 'Windows Hello works only on the localhost address: ', link(`http://localhost:${location.port}/`, 'open it there')), err)
   }
   /** Once per machine: make the key here, then the user confirms its code in the chat, so no program can add a key of its own. */
   function setUp(d) {
@@ -729,8 +790,24 @@
     show(`${word}?`, el('p', null, `${r.project} · ${r.name} · ${r.id}`), el('p', null, does), el('div', { class: 'group' }, go, el('button', { class: 'quiet', click: () => dialog.close() }, 'Keep it as it is')), err)
   }
   const copyBox = (message) => {
-    const copy = el('button', { click: async () => { try { await navigator.clipboard.writeText(message); copy.textContent = 'Copied' } catch { copy.textContent = 'Select the text and copy it' } } }, 'Copy message')
-    return el('div', { class: 'copy' }, el('pre', null, message), copy)
+    const copy = el('button', { click: async () => {
+      try {
+        if (!orca) await navigator.clipboard.writeText(message)
+        else { // a plugin frame has no clipboard API; the field sits in the box, so that a modal dialog lets it be selected
+          const field = el('textarea')
+          field.value = message
+          box.append(field)
+          field.select()
+          const done = document.execCommand('copy')
+          field.remove()
+          copy.focus()
+          if (!done) throw new Error('not copied')
+        }
+        copy.textContent = 'Copied'
+      } catch { copy.textContent = 'Select the text and copy it' }
+    } }, 'Copy message')
+    const box = el('div', { class: 'copy' }, el('pre', null, message), copy)
+    return box
   }
   /** What a waiting run needs from the user: a decision to take here, and the message to paste. */
   function askBox(w) {
@@ -749,7 +826,7 @@
   async function settings(who = null, note = '') {
     show('Settings', el('p', { role: 'status' }, 'Loading…'), CREW.map(() => el('div', { class: 'bone' })))
     let s
-    try { const res = await fetch('/api/settings', { cache: 'no-store' }); if (!res.ok) throw new Error(); s = await res.json() } catch { return dialog.open && show('Settings', el('p', { class: 'warn' }, 'The settings could not be read. Check ~/.ardhan/config.json.'), lookList()) }
+    try { const res = await call('/api/settings', { cache: 'no-store' }); if (!res.ok) throw new Error(); s = await res.json() } catch (e) { return dialog.open && show('Settings', el('p', { class: 'warn' }, (orca && e.name !== 'TypeError' && e.message) || 'The settings could not be read. Check ~/.ardhan/config.json.'), lookList()) }
     if (dialog.open) edit(s, who, {}, note) // else closed while it loaded
   }
   /** The models to choose from. `draft`: role → spec, what the user changed so far; nothing is saved before the review. */
@@ -813,7 +890,7 @@
   function refresh() { shape = ''; for (const n of [$('crew'), $('runs'), tags]) n.replaceChildren(); render() }
 
   // ---- the art: decorative, except that only a coworker with recorded work is at a desk; the others are away from it ----
-  const art = Object.fromEntries(['cast', 'day', 'rain', 'rail-day', 'rail-rain'].map((n) => { const i = new Image(); i.src = `/office/${n}.png`; return [n, i] }))
+  const art = Object.fromEntries(['cast', 'day', 'rain', 'rail-day', 'rail-rain'].map((n) => { const i = new Image(); i.src = `office/${n}.png`; return [n, i] })) // relative: in Orca these are files of the plugin
   let drawn = false
   const W0 = 1280, H0 = 920, FRAMES = 240, STILL = [2, 0, 0, 7, 0, 0, 0, 0, 0]
   const cam = { x: W0 / 2, y: H0 / 2, zoom: 1, follow: null, scale: 1, ox: 0, oy: 0 }
@@ -1076,8 +1153,8 @@
   // ---- polling, as the board does it ----
   async function load() {
     try {
-      const res = await fetch('/api/board', { cache: 'no-store' })
-      if (!res.ok) throw new Error(String(res.status))
+      const res = await call('/api/board', { cache: 'no-store' })
+      if (!res.ok) throw new Error(`The board answered ${res.status}.`)
       const b = await res.json()
       if (!Array.isArray(b?.runs)) throw new Error('no runs')
       st.runs = b.runs
@@ -1088,7 +1165,11 @@
       $('status').textContent = ''
       $('updated').textContent = `Updated ${clock(b.at)}`
       render()
-    } catch { $('status').textContent = `Ardhan is not reachable. ${st.loaded ? 'What you see is the last update.' : 'Start it with: ardhan ui'}` }
+    } catch (e) {
+      // in Orca the worker says why (no `node`, a board that cannot start), and nobody has to start `ardhan ui`
+      const why = orca && e.name !== 'TypeError' ? `${e.message} ` : ''
+      $('status').textContent = `Ardhan is not reachable. ${why}${st.loaded ? 'What you see is the last update.' : orca ? '' : 'Start it with: ardhan ui'}`
+    }
   }
   async function tick() { await load(); setTimeout(tick, 3000) } // after the answer, so slow replies never pile up
   setInterval(() => { if (st.loaded && !document.hidden) render() }, 1000) // the elapsed times
