@@ -842,7 +842,16 @@ export class Engine {
     const stuck = (what, extra) => Object.assign(new Error(`the ${win.roles.join(' and ')} changed the worktree ${cwd} and it could not be put back as it was before; check it (git status, git log) before you resume${what ? ` (${what})` : ''}`), { putBack: true }, extra)
     const step = async (args, opts) => {
       const r = await git(this.d.run, cwd, args, opts)
-      if (r.code !== 0) throw stuck(`git ${args[0]} failed: ${String(r.stderr).trim().split('\n')[0]}`, { contended: args[0] === 'stash' && /index\.lock/.test(r.stderr) })
+      if (r.code === 0) return
+      let locked
+      if (args[0] === 'stash') {
+        const onLock = (text) => String(text).split('\n').find((line) => line.includes('index.lock'))?.trim()
+        // An older git stash loses to a held index.lock without a word. update-index names the lock on every git;
+        // --force-write-index, because with nothing to refresh it says nothing about a held lock.
+        locked = onLock(r.stderr) ?? onLock((await git(this.d.run, cwd, ['update-index', '--force-write-index', '--refresh'])).stderr)
+      }
+      const said = (String(r.stderr).trim() || String(r.stdout).trim()).split('\n')[0]
+      throw stuck(`git ${args[0]} failed: ${locked ?? (said || `exit ${r.code}`)}`, { contended: Boolean(locked) })
     }
     await step(['stash', 'push', '-u', '-m', `ardhan: edits by ${win.roles.join(' and ')} (not kept)`], { env })
     const refNow = await git(this.d.run, cwd, ['symbolic-ref', '-q', 'HEAD'])

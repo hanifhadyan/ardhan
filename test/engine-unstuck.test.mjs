@@ -3,7 +3,7 @@
 // agent cannot change the change, a stalled agent is a failed attempt, and every run has a time budget.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, appendFileSync, readdirSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, mkdirSync, readFileSync, appendFileSync, readdirSync, rmSync, existsSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { nodeRunner, git } from '../src/proc.js'
@@ -309,6 +309,42 @@ test('a guarded agent that returns a failure and whose edits cannot be stashed: 
       return true
     })
   } finally { rmSync(lock, { force: true }) }
+})
+
+/**
+ * A restore whose stash fails without a word, as an older git's does on a held index.lock: the agent changed one tracked
+ * file, and `held` says whether the lock is still there afterwards. Returns the error.
+ */
+async function silentStashError(held) {
+  const repo = await makeRepo()
+  const store = setup()
+  const engine = new Engine({ run, store, roles: () => resolveRoles(catalog) })
+  const wt = await engine.worktree(store.save(newRun(store, { sessionId: 's', repo, goal: 'g' })).id)
+  // A settled index has nothing to refresh, so git takes no lock unless told to write.
+  const app = join(wt.path, 'app.js')
+  const past = new Date(Date.now() - 3_600_000)
+  utimesSync(app, past, past)
+  await git(run, wt.path, ['update-index', '--refresh'])
+  const base = await engine.baseline(wt.path)
+  writeFileSync(app, 'export const a = 999\n')
+  const lock = resolve(wt.path, (await git(run, wt.path, ['rev-parse', '--git-path', 'index.lock'])).stdout.trim())
+  engine.d.run = (argv, o) => argv.includes('stash') ? Promise.resolve({ code: 1, stdout: '', stderr: '' }) : run(argv, o)
+  if (held) writeFileSync(lock, '')
+  try {
+    return await engine.restore(wt.path, { dispatched: true, running: new Set(), roles: ['reviewer'] }, base).then(() => assert.fail('the restore did not fail'), (e) => e)
+  } finally { rmSync(lock, { force: true }) }
+}
+
+test('a silent stash that lost to a held index.lock: the reason is git\'s sentence and the restore is contended', async () => {
+  const e = await silentStashError(true)
+  assert.match(e.message, /could not be put back.*\(git stash failed: fatal: Unable to create '.*index\.lock': File exists\.\)$/)
+  assert.equal(e.contended, true)
+})
+
+test('a silent stash with no lock held: the reason is its exit code and the restore is not contended', async () => {
+  const e = await silentStashError(false)
+  assert.match(e.message, /could not be put back.*\(git stash failed: exit 1\)$/)
+  assert.equal(e.contended, false)
 })
 
 test('every review finding of every severity is stored on the round; MINOR ones do not block', async () => {
