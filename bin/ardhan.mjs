@@ -11,6 +11,7 @@
 //                                                       --with RUN: link the two runs; each MR body names the other's MR
 //   ardhan run --answer RUN [--] "the user's words"     the user's answer to the questions of a run that waits: plans it again, then as run.
 //                                                       After --, every word is the answer (even one that starts with --)
+//                                                       --background: return once the answer is accepted; the planning goes on in a process of its own
 //   ardhan approve RUN --sha PREFIX                     only for a run --no-auto: approve exactly the spec the user read (12+ hex chars)
 //   ardhan start RUN [--foreground]                     run it in its own worktree (background by default)
 //   ardhan status [RUN] [--json]                        what is running / how a run stands
@@ -51,7 +52,7 @@
 // Global: --host hermes|claude-code|codex|terminal (default: detected), --json.
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { openSync, mkdirSync, readFileSync, writeFileSync, realpathSync, readdirSync, existsSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
+import { openSync, closeSync, mkdirSync, readFileSync, writeFileSync, realpathSync, readdirSync, existsSync, statSync, accessSync, constants as fsConstants } from 'node:fs'
 import { dirname, join, resolve, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { makeHost, hostHome, loadConfig, detectHost } from '../src/host.js'
@@ -136,13 +137,21 @@ export function statusText(r) {
   return lines.join('\n')
 }
 
+const logFile = (name) => join(hostHome(), 'logs', `${name}.log`)
+
+/** `ardhan <args>` as a process of its own that outlives this one; its output goes to `logFile(name)`. `ipc`: with a channel to it. */
+function detached(args, name, { ipc = false } = {}) {
+  mkdirSync(join(hostHome(), 'logs'), { recursive: true })
+  const log = openSync(logFile(name), 'a')
+  try {
+    return spawn(process.execPath, [SELF, ...args], { detached: true, stdio: ['ignore', log, log, ...(ipc ? ['ipc'] : [])], env: process.env })
+  } finally { closeSync(log) } // the child has its own handle
+}
+
 /** Start the run's executor as a detached process (or run it here with --foreground). The caller holds the lock. */
 async function launch(h, r, foreground, lock) {
   if (foreground) return execute(h, r.id)
-  const logs = join(hostHome(), 'logs')
-  mkdirSync(logs, { recursive: true })
-  const log = openSync(join(logs, `${r.id}.log`), 'a')
-  const child = spawn(process.execPath, [SELF, '_exec', r.id, '--host', h.host], { detached: true, stdio: ['ignore', log, log], env: process.env })
+  const child = detached(['_exec', r.id, '--host', h.host], r.id)
   child.unref()
   writeFileSync(lock, String(child.pid)) // the executor owns the lock from here and deletes it when it ends
   h.store.update(r.id, (x) => { x.executor = { pid: child.pid, at: Date.now(), host: h.host } })
@@ -270,10 +279,7 @@ function startSelfFix(h) {
     if (h.config.selfImprove !== true) return
     const issue = nextIssue(loadLessons(SELF_LESSONS))
     if (!issue) return
-    const logs = join(hostHome(), 'logs')
-    mkdirSync(logs, { recursive: true })
-    const log = openSync(join(logs, 'self-fix.log'), 'a')
-    spawn(process.execPath, [SELF, 'self-fix', issue.id, '--host', h.host], { detached: true, stdio: ['ignore', log, log], env: process.env }).unref()
+    detached(['self-fix', issue.id, '--host', h.host], 'self-fix').unref()
   } catch { /* a self-fix never breaks a run */ }
 }
 
@@ -457,6 +463,30 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     if (!r.questionsShownAt || !r.questions?.length) throw new Error(`run ${r.id} did not ask any question: nothing to answer`)
   }
   /**
+   * `--background`: the same command in a process of its own. Returns once it says it claimed the questions; when it ends first,
+   * throws what it wrote to the run's log.
+   */
+  const answerInBackground = async (id) => {
+    const end = argv.indexOf('--') // after it, `--background` is the user's text
+    const same = argv.filter((w, i) => (end >= 0 && i >= end) || !/^--background(=|$)/.test(w))
+    const from = existsSync(logFile(id)) ? statSync(logFile(id)).size : 0
+    const child = detached(same, id, { ipc: true })
+    const code = await new Promise((resolve, reject) => {
+      child.on('message', (m) => { if (m === 'claimed') resolve(null) })
+      child.on('error', reject)
+      child.on('close', (c) => resolve(c ?? 1)) // after its messages
+    })
+    if (code === null) {
+      if (child.connected) child.disconnect()
+      child.unref()
+      out(`Answer accepted for ${id}: Ardhan plans it again, also when this page or terminal is gone. Follow it: ardhan status ${id}`)
+      return 0
+    }
+    const said = readFileSync(logFile(id)).subarray(from).toString('utf8').trim()
+    const at = said.lastIndexOf('ardhan: ')
+    throw new Error((at >= 0 ? said.slice(at + 'ardhan: '.length) : said.slice(-600)) || `the planning of run ${id} ended with code ${code} before it started: see ${logFile(id)}`)
+  }
+  /**
    * `ardhan run --answer RUN "words"`: the user's answer to the questions a run waits on; plans the same run again, then settles it.
    * The answer first claims the questions it answers (under the run's lock: stage approve → plan, `questionsShownAt` taken), so a
    * second answer to the same questions is refused and cannot plan from the old goal; a stop during the planning stays a stop.
@@ -469,6 +499,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
     const r = runOf(id)
     waitingForAnswer(r)
     if (!words.trim()) throw new Error(`--answer needs the user's words: ardhan run --answer ${r.id} -- "the user's words"`)
+    if (a.flags.background) return answerInBackground(r.id)
     let t // a ticket run reads its ticket again, before anything changes: the planner sees the ticket as it is now
     if (r.ticket) {
       const config = projectConfig(r.repo)
@@ -486,6 +517,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       x.stage = 'plan'; x.stageAt = Date.now(); x.answering = token
       delete x.questionsShownAt
     })
+    process.send?.('claimed', () => {}) // a --background parent waits for this; when it is gone, there is nobody to tell
     try { await h.engine.plan(r.id, null, undefined, t) } catch (e) {
       // the same questions wait and the same spec stays; a run that was stopped (or is no longer ours) is left as it is
       h.store.update(r.id, (x) => { if (x.stage === 'plan' && x.answering === token) { x.goal = was; x.stage = 'approve'; x.questionsShownAt = shownAt; delete x.answering } })

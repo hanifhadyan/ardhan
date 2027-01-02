@@ -16,10 +16,12 @@ import { resolveRoles } from '../src/models.js'
 import { agentActivityWriter } from '../src/host.js'
 import { loadCatalog, detectHost } from '../src/host.js'
 import { createHash } from 'node:crypto'
+import { fileURLToPath } from 'node:url'
 import { stubLearn } from './learn-stub.mjs'
 import { clearHostEnv, NO_HERMES } from './host-env.mjs'
 
 const run = nodeRunner()
+const CLI = fileURLToPath(new URL('../bin/ardhan.mjs', import.meta.url))
 
 async function makeRepo() {
   const dir = mkdtempSync(join(tmpdir(), 'ardhan-cli-'))
@@ -2127,6 +2129,58 @@ test('run --answer: appends the questions and the user\'s exact words to the goa
   assert.equal(run.approval.quote, '/ardhan run set a to 3')
   assert.equal(run.stage, 'ready')
   assert.match(out.text, /no open question: started without a yes/)
+})
+
+/** The fake planner of `t` waits until the file `go` exists; `fail` in it: it gives no spec. */
+function gatedPlanner(t) {
+  const go = join(t.bin, 'go')
+  const claude = join(t.bin, 'claude')
+  writeFileSync(claude, readFileSync(claude, 'utf8').replace("let result = 'done', structured", `if (role === 'planner') {
+    while (!fs.existsSync(${JSON.stringify(go)})) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+    if (fs.readFileSync(${JSON.stringify(go)}, 'utf8') === 'fail') process.exit(1)
+  }
+  let result = 'done', structured`))
+  return (word = '') => writeFileSync(go, word)
+}
+const until = async (what) => {
+  for (const end = Date.now() + 30_000; !what(); await new Promise((r) => setTimeout(r, 50))) if (Date.now() > end) throw new Error(`never: ${what}`)
+}
+
+test('run --answer --background returns once the words are claimed, before the planning ends; a later failure leaves the same questions waiting', async () => {
+  const t = await runSetup(specFile('none', '- Which module?'))
+  await cli(['run', '--repo', t.repo, '--spec-file', t.file, 'set a to 3'])
+  const id = new Store().list(1)[0].id
+  const before = t.get(id)
+  const release = gatedPlanner(t)
+  const words = '--no "quotes" \'and\'\n  $HOME `x` \\ end'
+  // a process of its own with pipes, as the board starts it: spawnSync returns only when it ended and nothing holds its pipes
+  const answer = () => spawnSync(process.execPath, [CLI, 'run', '--answer', id, '--background', '--no-auto', '--', words], { encoding: 'utf8', timeout: 60_000 })
+  const first = answer()
+  assert.equal(first.status, 0, first.stderr)
+  assert.match(first.stdout, /Answer accepted/)
+  assert.equal(t.get(id).stage, 'plan', 'the planner still works')
+  release('fail')
+  await until(() => t.get(id).stage === 'approve')
+  assert.deepEqual([t.get(id).goal, t.get(id).questions, t.get(id).questionsShownAt], [before.goal, ['Which module?'], before.questionsShownAt])
+  rmSync(join(t.bin, 'go'))
+  assert.equal(answer().status, 0)
+  release()
+  await until(() => t.get(id).questions.length === 0 && !t.get(id).answering)
+  assert.ok(t.get(id).goal.endsWith(`Their words:\n${words}`), t.get(id).goal)
+})
+
+test('run --answer --background gives the refusal of the process it started, and of its own early look', async () => {
+  const t = await runSetup(specFile('none', '- Which module?'))
+  await cli(['run', '--repo', t.repo, '--spec-file', t.file, 'set a to 3'])
+  const id = new Store().list(1)[0].id
+  await assert.rejects(cli(['run', '--answer', id, '--background', '--', '  ']), /needs the user's words/)
+  await assert.rejects(cli(['run', '--answer', '../x', '--background', '--', 'w']), /no run/)
+  // only the started process reads the ticket, so only it can refuse this
+  new Store().update(id, (x) => { x.ticket = { kind: 'github', ref: '#1', url: 'no ticket here' } })
+  const before = t.get(id)
+  await assert.rejects(cli(['run', '--answer', id, '--background', '--', 'the app one']), /ticket|issue|no ticket here/i)
+  assert.deepEqual(t.get(id).goal, before.goal)
+  assert.equal(t.get(id).stage, 'approve')
 })
 
 test('run --answer: asks again when the re-plan still has an open question; stays at approve, nothing approved', async () => {
