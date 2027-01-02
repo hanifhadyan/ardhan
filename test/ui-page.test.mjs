@@ -659,6 +659,16 @@ test('in Orca: links, proof pages and videos open in the browser with full addre
   assert.equal(copy.textContent, 'Select the text and copy it')
 })
 
+test('in Orca: a copy command that throws leaves no field behind and gives the focus back', async () => {
+  const o = await openInOrca({ execCommand: () => { throw new Error('no clipboard') } })
+  o.pg.run('A-ship')
+  const copy = o.pg.button('Copy message', o.pg.$('ask'))
+  await copy.fire('click')
+  assert.equal(copy.textContent, 'Select the text and copy it')
+  assert.equal(o.pg.find(o.pg.$('ask'), (n) => n.tag === 'textarea').length, 0)
+  assert.equal(o.pg.doc.activeElement, copy)
+})
+
 test('in Orca: a lost board takes its port with it; no local link opens until an answer names the new one', async () => {
   let reply = () => undefined
   const runs = [SPEC_RUN, RUNS[1]]

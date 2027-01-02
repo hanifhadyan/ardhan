@@ -806,10 +806,8 @@
           const field = el('textarea')
           field.value = message
           box.append(field)
-          field.select()
-          const done = document.execCommand('copy')
-          field.remove()
-          copy.focus()
+          let done
+          try { field.select(); done = document.execCommand('copy') } finally { field.remove(); copy.focus() }
           if (!done) throw new Error('not copied')
         }
         copy.textContent = 'Copied'
