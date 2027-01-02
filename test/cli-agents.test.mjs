@@ -567,20 +567,82 @@ test('noPushEnv: appends after existing GIT_CONFIG pairs', () => {
   assert.equal(e.GIT_CONFIG_VALUE_3, 'ardhan-agents-cannot-push://blocked')
 })
 
-test('a push from an agent environment fails even when .git/config already sets a pushurl; origin stays unchanged', () => {
+/**
+ * A fake agent for any system: codex runs `<exe> exec …`, so node runs the file `exec` in the cwd. It writes `ran` when it
+ * starts, holding what its own `git push` said. Returns the backend call.
+ */
+function pushingAgent(work, ran) {
+  writeFileSync(join(work, 'exec'), `process.stdin.resume().on('end', () => {
+  let said = 'pushed'
+  try { require('node:child_process').execFileSync('git', ['push', 'origin', 'main:main'], { stdio: 'pipe' }) } catch (e) { said = String(e.stderr) }
+  require('node:fs').writeFileSync(${JSON.stringify(ran)}, said)
+})`)
+  const backend = cliAgentBackend({ host: 'claude-code', exe: { codex: process.execPath } })
+  return (call) => backend({ role: 'implementer', route: gpt, prompt: 'x', cwd: work, ...call })
+}
+const CANNOT_BLOCK = /the agent's push cannot be blocked.*Update Git, or remove remote\.origin\.pushurl/
+
+test('a push from an agent environment fails even when .git/config already sets a pushurl; origin stays unchanged', async () => {
   const { origin, work, git } = repoWithOrigin()
   git(work, 'config', 'remote.origin.pushurl', origin)
-  const env = { ...process.env, ...noPushEnv(process.env) }
-  assert.throws(() => execFileSync('git', ['push', 'origin', 'main:main'], { cwd: work, env, stdio: 'pipe' }), /ardhan-agents-cannot-push|remote helper/i)
+  const ran = join(work, 'ran')
+  const res = await pushingAgent(work, ran)()
+  // Git replaced the own address: the agent ran and its push was refused. Git cannot: the agent never started.
+  if (existsSync(ran)) assert.match(readFileSync(ran, 'utf8'), /ardhan-agents-cannot-push|remote helper/i)
+  else assert.match(res.error, CANNOT_BLOCK)
   assert.throws(() => git(origin, 'rev-parse', 'refs/heads/main'), 'the real pushurl was reached')
   execFileSync('git', ['-c', `remote.origin.pushurl=${origin}`, 'push', 'origin', 'main:main'], { cwd: work, stdio: 'pipe' })
   assert.equal(git(origin, 'rev-parse', 'refs/heads/main').trim(), git(work, 'rev-parse', 'HEAD').trim())
 })
 
+test('backend: an agent that could push elsewhere is not started, and the error shows no address or login', async () => {
+  const { work, git } = repoWithOrigin()
+  git(work, 'config', 'remote.origin.pushurl', 'https://dev:hunter2@example.invalid/own.git')
+  const ran = join(work, 'ran')
+  const call = pushingAgent(work, ran)
+  // A `-c` pair the agent inherits lands after the block, so this is an address no Git version replaces.
+  const env = { GIT_CONFIG_PARAMETERS: "'remote.origin.pushurl=https://dev:hunter2@example.invalid/more.git'" }
+  for (const role of ['implementer', 'tester']) { // the tester's env is built from scratch
+    let started = false
+    const res = await call({ role, env, onStart: () => { started = true } })
+    assert.equal(res.ok, false, role)
+    assert.equal(res.stopReason, 'error')
+    assert.match(res.error, CANNOT_BLOCK)
+    assert.doesNotMatch(res.error, /hunter2|example\.invalid/)
+    assert.deepEqual([started, existsSync(ran)], [false, false], role)
+  }
+})
+
+test('backend: a review clone, whose own push address is the blocked one, gets its agent', async () => {
+  const { work, git } = repoWithOrigin()
+  git(work, 'config', 'remote.origin.pushurl', 'ardhan-agents-cannot-push://blocked')
+  const ran = join(work, 'ran')
+  const res = await pushingAgent(work, ran)()
+  assert.equal(res.ok, true, res.error)
+  assert.equal(existsSync(ran), true)
+})
+
+test('backend: a stop that arrives during the push check starts no agent', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const res = await pushingAgent(work, ran)({ signal: AbortSignal.abort() })
+  assert.equal(res.stopReason, 'cancelled', res.error)
+  assert.equal(existsSync(ran), false)
+})
+
+test('backend: the auditor, which has its own Git block, starts in a repository with an own push address', async () => {
+  const { origin, work, git } = repoWithOrigin()
+  git(work, 'config', 'remote.origin.pushurl', origin)
+  const dir = mkdtempSync(join(tmpdir(), 'ardhan-fake-'))
+  const claude = fakeProgram(dir, 'claude', "console.log(JSON.stringify({ type: 'result', is_error: false, session_id: 's1', result: 'ok' }))")
+  const res = await cliAgentBackend({ host: 'claude-code', exe: { claude } })({ role: 'auditor', route: sonnet, prompt: 'x', cwd: work })
+  assert.equal(res.ok, true, res.error)
+})
+
 test('a push from an agent environment fails; the engine push (-c remote.origin.pushurl) succeeds', () => {
   const { origin, work, git } = repoWithOrigin()
   const env = { ...process.env, ...noPushEnv(process.env) }
-  assert.throws(() => execFileSync('git', ['push', 'origin', 'main:main'], { cwd: work, env, stdio: 'pipe' }), /ardhan-agents-cannot-push|not a git repository|Could not read/i)
+  assert.throws(() => execFileSync('git', ['push', 'origin', 'main:main'], { cwd: work, env, stdio: 'pipe' }), /ardhan-agents-cannot-push|not a git repository|Could not read|no path specified/i) // the last: a Git that keeps the empty value
   assert.throws(() => git(origin, 'rev-parse', 'refs/heads/main'))
   execFileSync('git', ['-c', `remote.origin.pushurl=${origin}`, 'push', 'origin', 'main:main'], { cwd: work, stdio: 'pipe' }) // the engine's own env has no block
   assert.equal(git(origin, 'rev-parse', 'refs/heads/main').trim(), git(work, 'rev-parse', 'HEAD').trim())

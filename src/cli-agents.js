@@ -33,18 +33,22 @@ const CLAUDE_READ_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git
 const CLAUDE_AUDIT_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'Grep', 'Glob', 'TodoWrite', 'Skill', 'Task', 'Agent']
 const CLAUDE_WRITE_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'Grep', 'Glob', 'TodoWrite', 'mcp__codebase-memory-mcp__*', 'mcp__context7__*', 'Skill']
 
+/** The push address an agent's Git is left with: no remote helper of that name exists. */
+const BLOCKED_PUSH = 'ardhan-agents-cannot-push://blocked'
+
 /**
  * Git env that makes `git push` fail in an agent: the engine publishes the run branch itself, with
  * `-c remote.origin.pushurl=<real url>`, which beats this. Appends after any GIT_CONFIG_* pairs already set.
  * `pushurl` is multi-valued: an empty value first resets the list (a pushurl already in .git/config stays active
- * otherwise, and git pushes to it too), then the blocked url is the only one left. Needs git that resets on an empty value.
+ * otherwise, and git pushes to it too), then the blocked url is the only one left. An older git does not reset on an
+ * empty value: the backend asks git for the push addresses and starts no agent when another one is left.
  */
 export function noPushEnv(base = {}) {
   const n = Number.parseInt(base.GIT_CONFIG_COUNT, 10) || 0
   return {
     GIT_CONFIG_COUNT: String(n + 2),
     [`GIT_CONFIG_KEY_${n}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n}`]: '',
-    [`GIT_CONFIG_KEY_${n + 1}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n + 1}`]: 'ardhan-agents-cannot-push://blocked',
+    [`GIT_CONFIG_KEY_${n + 1}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n + 1}`]: BLOCKED_PUSH,
   }
 }
 
@@ -441,9 +445,19 @@ export function cliAgentBackend(cfg = {}) {
       const ro = readOnly ?? READ_ONLY_ROLES.has(role)
       const { argv, stdin, files } = buildCommand({ program, route, effort, prompt, cwd, schema, readOnly: ro, exe: cfg.exe?.[program], scratch, gitDir, addDirs, audit })
       const childId = `${program}-${process.pid}-${Date.now().toString(36)}`
-      onStart?.(childId, effort || null)
       const childEnv = { ...(role === 'tester' ? testerEnv(process.env, dataDir ?? scratch) : {}), ARDHAN_ROLE: role, ...NO_SKILL_HINTS, ...(cfg.env ?? {}), ...env, ...(audit ? AUDIT_GIT_ENV : noPushEnv({ ...process.env, ...(cfg.env ?? {}) })), ...noForgeEnv(audit ? join(scratch, 'no-forge') : undefined) }
-      const r = await streamRun(argv, { cwd, stdin, signal, onLine, inherit: role !== 'tester', timeoutMs: timeoutMs ?? cfg.timeoutMs, idleMs: idleMs ?? cfg.idleMs, env: childEnv })
+      const inherit = role !== 'tester'
+      // Asked in the agent's own folder and environment: where would its `git push origin` go? A failing command means
+      // there is no `origin` to push to. The addresses are never shown: one can hold a login.
+      if (!audit) {
+        const push = await streamRun(['git', 'remote', 'get-url', '--push', '--all', 'origin'], { cwd, env: childEnv, inherit, signal, timeoutMs: 60_000 })
+        if (signal?.aborted) return { ok: false, text: '', stopReason: 'cancelled', error: `${role} stopped` }
+        if (push.code === 0 && push.stdout.split(/\r?\n/).some((url) => url && url !== BLOCKED_PUSH)) {
+          return { ok: false, text: '', stopReason: 'error', error: "the agent's push cannot be blocked, so the agent was not started: this Git version cannot replace the remote.origin.pushurl set for this repository. Update Git, or remove remote.origin.pushurl." }
+        }
+      }
+      onStart?.(childId, effort || null)
+      const r = await streamRun(argv, { cwd, stdin, signal, onLine, inherit, timeoutMs: timeoutMs ?? cfg.timeoutMs, idleMs: idleMs ?? cfg.idleMs, env: childEnv })
       const res = parseResult(program, { ...r, files, schema, route, allModels: audit })
       if (r.stalled) res.error = `${role} stalled: no output for ${Math.round((idleMs ?? cfg.idleMs ?? 600_000) / 60_000)} min, stopped`
       else if (r.timedOut) res.error = `${role} ran past its time limit, stopped`
