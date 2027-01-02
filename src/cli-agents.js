@@ -4,10 +4,10 @@
 // result has the same shape as agents.js runAgent: {ok, text, structured?, stopReason, childId?, error?} plus
 // {usage, model, provider, quota?, gatewayLost?}.
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { AGENT_ENV, cpuSince, descendantCpu, endTree, scrubEnv, NO_GIT_SELECTORS } from './proc.js'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { AGENT_ENV, cpuSince, descendantCpu, endTree, git, nodeRunner, scrubEnv, NO_GIT_SELECTORS } from './proc.js'
 import { hermesHome } from './install.js'
 
 const CLK_TCK = 100 // CPU ticks per second: /proc/<pid>/stat on Linux, and descendantCpu's 100 ns → 1/100 s scaling on Windows
@@ -33,19 +33,58 @@ const CLAUDE_READ_TOOLS = ['Read', 'Grep', 'Glob', 'Bash(git diff:*)', 'Bash(git
 const CLAUDE_AUDIT_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'Grep', 'Glob', 'TodoWrite', 'Skill', 'Task', 'Agent']
 const CLAUDE_WRITE_TOOLS = ['Bash', 'Read', 'Edit', 'Write', 'MultiEdit', 'Grep', 'Glob', 'TodoWrite', 'mcp__codebase-memory-mcp__*', 'mcp__context7__*', 'Skill']
 
+/** The push address an agent's Git is left with: no remote helper of that name exists. */
+const BLOCKED_PUSH = 'ardhan-agents-cannot-push://blocked'
+
 /**
  * Git env that makes `git push` fail in an agent: the engine publishes the run branch itself, with
  * `-c remote.origin.pushurl=<real url>`, which beats this. Appends after any GIT_CONFIG_* pairs already set.
  * `pushurl` is multi-valued: an empty value first resets the list (a pushurl already in .git/config stays active
- * otherwise, and git pushes to it too), then the blocked url is the only one left. Needs git that resets on an empty value.
+ * otherwise, and git pushes to it too), then the blocked url is the only one left. An older git does not reset on an
+ * empty value: the backend asks git for the push addresses and starts no agent when another one is left.
  */
 export function noPushEnv(base = {}) {
   const n = Number.parseInt(base.GIT_CONFIG_COUNT, 10) || 0
   return {
     GIT_CONFIG_COUNT: String(n + 2),
     [`GIT_CONFIG_KEY_${n}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n}`]: '',
-    [`GIT_CONFIG_KEY_${n + 1}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n + 1}`]: 'ardhan-agents-cannot-push://blocked',
+    [`GIT_CONFIG_KEY_${n + 1}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n + 1}`]: BLOCKED_PUSH,
   }
+}
+
+const ANSWER_MAX = 1024 * 1024 // the runner keeps only the end of a long output: an answer this long may have lost an address
+const inRepository = (dir) => existsSync(join(dir, '.git')) || (dirname(dir) !== dir && inRepository(dirname(dir)))
+
+/**
+ * Why no agent may start in `cwd` with `env`: its `git push origin` could reach another address than the blocked one, or git
+ * could not say. Null when it may start. No address is ever shown: one can hold a login.
+ */
+async function pushRefusal({ run, platform, cwd, env, scrub, signal }) {
+  const opts = { env, scrub, signal }
+  const failed = (r, ...codes) => r.spawnError || r.timedOut || r.stdout.length >= ANSWER_MAX || !codes.includes(r.code)
+  const unchecked = (r) => `Ardhan could not check where the agent's push would go, so the agent was not started: ${r.spawnError ? 'could not start git' : r.timedOut ? 'git gave no answer in 60 seconds' : r.stdout.length >= ANSWER_MAX ? "git's answer was too long" : `git failed (exit ${r.code})`}.`
+  const elsewhere = (r) => r.stdout.split(/\r?\n/).some((url) => url && url !== BLOCKED_PUSH)
+  // Whether there is an own push address at all does not depend on the version: `--get-all` resets nothing on an empty value.
+  // The block's own pairs are values too, so exit 1 says Git ignored them (before 2.31) and get-url below must decide. Exit 1
+  // and 128 say there is nothing to check only outside a repository.
+  const own = await git(run, cwd, ['config', '--get-all', 'remote.origin.pushurl'], opts)
+  if ((own.code === 1 || own.code === 128) && !inRepository(cwd)) return null
+  if (failed(own, 0, 1)) return unchecked(own)
+  if (own.code === 0 && !elsewhere(own)) return null
+  // There may be one, and every Git the agent could use must replace it. On Windows nodeRunner starts the Git in Program Files
+  // while the agent's shell may find an older one on PATH. `git.exe` is the name resolveCommand leaves to PATH; it starts in
+  // the home folder, so that a `git.exe` committed to the agent's folder is not the one run.
+  const ask = ['remote', 'get-url', '--push', '--all', 'origin']
+  const answers = [await git(run, cwd, ask, opts)]
+  // Git ignored the block and has no address to give for `origin`: with no url set either, there is none to push to. A missing
+  // remote is exit 2, and 128 before Git 2.30. `git remote` cannot tell: a global `prune` setting lists an origin too.
+  if (own.code === 1 && !failed(answers[0], 2, 128) && !failed(await git(run, cwd, ['config', '--get-all', 'remote.origin.url'], opts), 1)) return null
+  if (platform === 'win32') answers.push(await git((argv, o) => run(['git.exe', ...argv.slice(1)], o), homedir(), ['-C', cwd, ...ask], opts))
+  for (const r of answers) {
+    if (failed(r, 0)) return unchecked(r)
+    if (elsewhere(r)) return `the agent's push cannot be blocked, so the agent was not started: ${own.code === 1 ? 'this Git version ignores the push block. Update Git.' : 'this Git version cannot replace the remote.origin.pushurl set for this repository. Update Git, or remove remote.origin.pushurl.'}`
+  }
+  return null
 }
 
 /**
@@ -428,7 +467,7 @@ export function streamRun(argv, { cwd, stdin = '', env, inherit = true, timeoutM
 
 /**
  * An agent backend for Engine (deps.runAgent). `cfg`: { host, harness?: {claude, codex}, exe?: {claude, codex, hermes},
- * timeoutMs?, idleMs?, onEvent? }.
+ * timeoutMs?, idleMs?, onEvent?, run?, platform? (tests: the runner and the platform of the push check) }.
  */
 export function cliAgentBackend(cfg = {}) {
   const harness = { ...defaultHarness(cfg.host), ...(cfg.harness ?? {}) }
@@ -441,9 +480,18 @@ export function cliAgentBackend(cfg = {}) {
       const ro = readOnly ?? READ_ONLY_ROLES.has(role)
       const { argv, stdin, files } = buildCommand({ program, route, effort, prompt, cwd, schema, readOnly: ro, exe: cfg.exe?.[program], scratch, gitDir, addDirs, audit })
       const childId = `${program}-${process.pid}-${Date.now().toString(36)}`
-      onStart?.(childId, effort || null)
       const childEnv = { ...(role === 'tester' ? testerEnv(process.env, dataDir ?? scratch) : {}), ARDHAN_ROLE: role, ...NO_SKILL_HINTS, ...(cfg.env ?? {}), ...env, ...(audit ? AUDIT_GIT_ENV : noPushEnv({ ...process.env, ...(cfg.env ?? {}) })), ...noForgeEnv(audit ? join(scratch, 'no-forge') : undefined) }
-      const r = await streamRun(argv, { cwd, stdin, signal, onLine, inherit: role !== 'tester', timeoutMs: timeoutMs ?? cfg.timeoutMs, idleMs: idleMs ?? cfg.idleMs, env: childEnv })
+      const inherit = role !== 'tester'
+      // Asked in the agent's own folder and environment: where would its `git push origin` go?
+      if (!audit) {
+        // The runner puts its process.env under `env`; the tester's env is built from scratch, so nothing may show through.
+        const checkEnv = inherit ? childEnv : { ...Object.fromEntries(Object.keys(process.env).map((k) => [k, undefined])), ...childEnv }
+        const refused = await pushRefusal({ run: cfg.run ?? nodeRunner(), platform: cfg.platform ?? process.platform, cwd, env: checkEnv, scrub: inherit, signal })
+        if (signal?.aborted) return { ok: false, text: '', stopReason: 'cancelled', error: `${role} stopped` }
+        if (refused) return { ok: false, text: '', stopReason: 'error', error: refused }
+      }
+      onStart?.(childId, effort || null)
+      const r = await streamRun(argv, { cwd, stdin, signal, onLine, inherit, timeoutMs: timeoutMs ?? cfg.timeoutMs, idleMs: idleMs ?? cfg.idleMs, env: childEnv })
       const res = parseResult(program, { ...r, files, schema, route, allModels: audit })
       if (r.stalled) res.error = `${role} stalled: no output for ${Math.round((idleMs ?? cfg.idleMs ?? 600_000) / 60_000)} min, stopped`
       else if (r.timedOut) res.error = `${role} ran past its time limit, stopped`

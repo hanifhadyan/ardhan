@@ -2,8 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, existsSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
-import { alive, cpuSince, descendantCpu } from '../src/proc.js'
-import { tmpdir } from 'node:os'
+import { alive, cpuSince, descendantCpu, nodeRunner } from '../src/proc.js'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCommand, parseResult, extractJson, isUsageLimit, sameModel, streamRun, cliAgentBackend, defaultHarness, noPushEnv, noForgeEnv, testerEnv, READ_ONLY_ROLES, routeMismatch } from '../src/cli-agents.js'
 import { REVIEW_SCHEMA } from '../src/briefs.js'
@@ -567,20 +567,239 @@ test('noPushEnv: appends after existing GIT_CONFIG pairs', () => {
   assert.equal(e.GIT_CONFIG_VALUE_3, 'ardhan-agents-cannot-push://blocked')
 })
 
-test('a push from an agent environment fails even when .git/config already sets a pushurl; origin stays unchanged', () => {
+/**
+ * A fake agent for any system: codex runs `<exe> exec …`, so node runs the file `exec` in the cwd. It writes `ran` when it
+ * starts, holding what its own `git push` said. Returns the backend call.
+ */
+function pushingAgent(work, ran, cfg) {
+  writeFileSync(join(work, 'exec'), `process.stdin.resume().on('end', () => {
+  let said = 'pushed'
+  try { require('node:child_process').execFileSync('git', ['push', 'origin', 'main:main'], { stdio: 'pipe' }) } catch (e) { said = String(e.stderr) }
+  require('node:fs').writeFileSync(${JSON.stringify(ran)}, said)
+})`)
+  const backend = cliAgentBackend({ host: 'claude-code', exe: { codex: process.execPath }, ...cfg })
+  return (call) => backend({ role: 'implementer', route: gpt, prompt: 'x', cwd: work, ...call })
+}
+const CANNOT_BLOCK = /the agent's push cannot be blocked.*Update Git, or remove remote\.origin\.pushurl/
+
+test('a push from an agent environment fails even when .git/config already sets a pushurl; origin stays unchanged', async () => {
   const { origin, work, git } = repoWithOrigin()
   git(work, 'config', 'remote.origin.pushurl', origin)
-  const env = { ...process.env, ...noPushEnv(process.env) }
-  assert.throws(() => execFileSync('git', ['push', 'origin', 'main:main'], { cwd: work, env, stdio: 'pipe' }), /ardhan-agents-cannot-push|remote helper/i)
+  const ran = join(work, 'ran')
+  const res = await pushingAgent(work, ran)()
+  // What git leaves under the block decides which is right: only a Git that keeps the own address may refuse the agent.
+  const left = execFileSync('git', ['remote', 'get-url', '--push', '--all', 'origin'], { cwd: work, env: { ...process.env, ...noPushEnv(process.env) }, encoding: 'utf8' })
+  if (left.split(/\r?\n/).includes(origin)) {
+    assert.match(res.error, CANNOT_BLOCK)
+    assert.equal(existsSync(ran), false)
+  } else {
+    assert.equal(res.ok, true, res.error)
+    assert.match(readFileSync(ran, 'utf8'), /ardhan-agents-cannot-push|remote helper/i)
+  }
   assert.throws(() => git(origin, 'rev-parse', 'refs/heads/main'), 'the real pushurl was reached')
   execFileSync('git', ['-c', `remote.origin.pushurl=${origin}`, 'push', 'origin', 'main:main'], { cwd: work, stdio: 'pipe' })
   assert.equal(git(origin, 'rev-parse', 'refs/heads/main').trim(), git(work, 'rev-parse', 'HEAD').trim())
 })
 
+test('backend: an agent that could push elsewhere is not started, and the error shows no address or login', async () => {
+  const { work, git } = repoWithOrigin()
+  git(work, 'config', 'remote.origin.pushurl', 'https://dev:hunter2@example.invalid/own.git')
+  const ran = join(work, 'ran')
+  const call = pushingAgent(work, ran)
+  // A `-c` pair the agent inherits lands after the block, so this is an address no Git version replaces.
+  const env = { GIT_CONFIG_PARAMETERS: "'remote.origin.pushurl=https://dev:hunter2@example.invalid/more.git'" }
+  for (const role of ['implementer', 'tester']) { // the tester's env is built from scratch
+    let started = false
+    const res = await call({ role, env, onStart: () => { started = true } })
+    assert.equal(res.ok, false, role)
+    assert.equal(res.stopReason, 'error')
+    assert.match(res.error, CANNOT_BLOCK)
+    assert.doesNotMatch(res.error, /hunter2|example\.invalid/)
+    assert.deepEqual([started, existsSync(ran)], [false, false], role)
+  }
+})
+
+test('backend: a review clone, whose own push address is the blocked one, gets its agent', async () => {
+  const { work, git } = repoWithOrigin()
+  git(work, 'config', 'remote.origin.pushurl', 'ardhan-agents-cannot-push://blocked')
+  const ran = join(work, 'ran')
+  const res = await pushingAgent(work, ran)()
+  assert.equal(res.ok, true, res.error)
+  assert.equal(existsSync(ran), true)
+})
+
+test('backend: a stop that arrives during the push check starts no agent', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const stop = new AbortController()
+  const real = nodeRunner()
+  const run = (argv, o) => { const answer = real(argv, o); stop.abort(); return answer } // git is running when the stop lands
+  let started = false
+  const res = await pushingAgent(work, ran, { run })({ signal: stop.signal, onStart: () => { started = true } })
+  assert.equal(res.stopReason, 'cancelled', res.error)
+  assert.deepEqual([started, existsSync(ran)], [false, false])
+})
+
+test('backend: a push check with no answer from git starts no agent and says why, with no address', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const stdout = 'https://example.invalid/own.git\n'
+  for (const [answer, why] of [
+    [{ code: 127, stdout, stderr: 'spawn git ENOENT', spawnError: 'ENOENT', timedOut: false }, /could not check where the agent's push would go.*could not start git/],
+    [{ code: 124, stdout, stderr: 'timed out after 60000 ms', timedOut: true }, /could not check where the agent's push would go.*no answer in 60 seconds/],
+  ]) {
+    let started = false
+    const res = await pushingAgent(work, ran, { run: async () => answer })({ onStart: () => { started = true } })
+    assert.equal(res.stopReason, 'error')
+    assert.match(res.error, why)
+    assert.doesNotMatch(res.error, /example\.invalid/)
+    assert.deepEqual([started, existsSync(ran)], [false, false])
+  }
+})
+
+const BLOCKED_ONLY = { stdout: 'ardhan-agents-cannot-push://blocked\n' }
+const OWN_KEPT = { stdout: 'https://example.invalid/own.git\n\nardhan-agents-cannot-push://blocked\n' } // what a Git that keeps the own address says
+/** A runner that answers the push check: `config` for `config --get-all`, `url(exe)` for each Git asked for its push addresses. */
+const pushCheck = (calls, config, url) => async (argv) => {
+  calls.push(argv[0])
+  return { code: 0, stdout: '', stderr: '', timedOut: false, ...(argv.includes('config') ? config : url(argv[0])) }
+}
+
+test('backend: without an own push address the check is one git call', async () => {
+  const { work } = repoWithOrigin()
+  const real = nodeRunner()
+  const calls = []
+  const res = await pushingAgent(work, join(work, 'ran'), { platform: 'win32', run: (argv, o) => { calls.push(argv); return real(argv, o) } })()
+  assert.equal(res.ok, true, res.error)
+  assert.equal(calls.length, 1)
+})
+
+test('backend: on Windows the git on PATH must replace the own push address too', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  for (const [old, why] of [
+    [OWN_KEPT, CANNOT_BLOCK],
+    [{ code: 127, spawnError: 'ENOENT' }, /could not check where the agent's push would go.*could not start git/],
+    [{ code: 128 }, /could not check where the agent's push would go.*git failed \(exit 128\)/],
+  ]) {
+    const calls = []
+    const answer = pushCheck(calls, OWN_KEPT, (exe) => (exe === 'git' ? BLOCKED_ONLY : old))
+    const onPath = [] // where the PATH git starts, and the folder it is asked about
+    const run = (argv, o) => { if (argv[0] === 'git.exe') onPath.push(o.cwd, argv[argv.indexOf('-C') + 1]); return answer(argv, o) }
+    const res = await pushingAgent(work, ran, { platform: 'win32', run })()
+    assert.match(res.error, why)
+    assert.doesNotMatch(res.error, /example\.invalid/)
+    assert.deepEqual([calls, existsSync(ran)], [['git', 'git', 'git.exe'], false])
+    assert.deepEqual(onPath, [homedir(), work])
+  }
+})
+
+test('backend: an own push address that every git replaces starts the agent', async () => {
+  const { work } = repoWithOrigin()
+  for (const [platform, asked] of [['win32', ['git', 'git', 'git.exe']], ['linux', ['git', 'git']]]) {
+    const calls = []
+    const res = await pushingAgent(work, join(work, 'ran'), { platform, run: pushCheck(calls, OWN_KEPT, () => BLOCKED_ONLY) })()
+    assert.equal(res.ok, true, res.error)
+    assert.deepEqual(calls, asked)
+  }
+})
+
+test('backend: an answer of 1 MiB may have lost an address, so no agent starts', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const long = { stdout: '\n'.repeat(1024 * 1024) } // the kept end of a longer answer: only allowed lines
+  for (const [config, url] of [
+    [long, () => BLOCKED_ONLY],
+    [OWN_KEPT, (exe) => (exe === 'git' ? long : BLOCKED_ONLY)],
+    [OWN_KEPT, (exe) => (exe === 'git' ? BLOCKED_ONLY : long)],
+  ]) {
+    const res = await pushingAgent(work, ran, { platform: 'win32', run: pushCheck([], config, url) })()
+    assert.match(res.error, /could not check where the agent's push would go.*answer was too long/)
+    assert.equal(existsSync(ran), false)
+  }
+})
+
+test('backend: exit 128 of the first push check starts an agent only outside a repository', async () => {
+  const run = pushCheck([], { code: 128 }, () => BLOCKED_ONLY)
+  const { work } = repoWithOrigin()
+  const refused = await pushingAgent(work, join(work, 'ran'), { run })()
+  assert.match(refused.error, /could not check where the agent's push would go.*git failed \(exit 128\)/)
+  const plain = mkdtempSync(join(tmpdir(), 'ardhan-plain-'))
+  const res = await pushingAgent(plain, join(plain, 'ran'), { run })()
+  assert.equal(res.ok, true, res.error)
+})
+
+/** The real Git as one before 2.31 sees it: GIT_CONFIG_COUNT, and so the block, is not read. */
+function gitBefore231() {
+  const real = nodeRunner()
+  return (argv, o) => real(argv, { ...o, env: { ...o.env, GIT_CONFIG_COUNT: undefined } })
+}
+
+test('backend: exit 1 of the first push check in a repository says Git ignored the block, so the real address is refused', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const run = gitBefore231()
+  const refused = await pushingAgent(work, ran, { run })()
+  assert.match(refused.error ?? '', /the agent's push cannot be blocked.*this Git version ignores the push block\. Update Git\./)
+  assert.doesNotMatch(refused.error, /pushurl/) // none is set, so there is none to remove
+  assert.equal(existsSync(ran), false)
+  const plain = mkdtempSync(join(tmpdir(), 'ardhan-plain-'))
+  const res = await pushingAgent(plain, join(plain, 'ran'), { run })()
+  assert.equal(res.ok, true, res.error)
+})
+
+test('backend: a Git before 2.31 starts the agent in a repository without an origin', async () => {
+  const { work, git } = repoWithOrigin()
+  git(work, 'remote', 'remove', 'origin')
+  const old = gitBefore231()
+  // A missing remote is exit 2 from Git 2.30 on, exit 128 before.
+  const older = async (argv, o) => { const r = await old(argv, o); return argv.includes('get-url') ? { ...r, code: 128 } : r }
+  for (const [platform, run] of [['win32', old], ['linux', old], ['linux', older]]) {
+    const ran = join(mkdtempSync(join(tmpdir(), 'ardhan-ran-')), 'ran')
+    const res = await pushingAgent(work, ran, { platform, run })()
+    assert.equal(res.ok, true, res.error)
+    assert.equal(existsSync(ran), true)
+  }
+})
+
+test('backend: a Git before 2.31 that cannot say where an origin points starts no agent', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const old = gitBefore231()
+  const run = async (argv, o) => { const r = await old(argv, o); return argv.includes('get-url') ? { ...r, code: 128 } : r }
+  const res = await pushingAgent(work, ran, { run })()
+  assert.match(res.error ?? '', /could not check where the agent's push would go.*git failed \(exit 128\)/)
+  assert.equal(existsSync(ran), false)
+})
+
+test('backend: the tester\'s push check does not see the parent\'s git settings, which the tester does not get', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const before = process.env.GIT_CONFIG_PARAMETERS
+  process.env.GIT_CONFIG_PARAMETERS = "'remote.origin.pushurl=https://example.invalid/parent.git'"
+  try {
+    const res = await pushingAgent(work, ran)({ role: 'tester' })
+    assert.equal(res.ok, true, res.error)
+    assert.equal(existsSync(ran), true)
+  } finally {
+    if (before === undefined) delete process.env.GIT_CONFIG_PARAMETERS
+    else process.env.GIT_CONFIG_PARAMETERS = before
+  }
+})
+
+test('backend: the auditor, which has its own Git block, starts in a repository with an own push address', async () => {
+  const { origin, work, git } = repoWithOrigin()
+  git(work, 'config', 'remote.origin.pushurl', origin)
+  const dir = mkdtempSync(join(tmpdir(), 'ardhan-fake-'))
+  const claude = fakeProgram(dir, 'claude', "console.log(JSON.stringify({ type: 'result', is_error: false, session_id: 's1', result: 'ok' }))")
+  const res = await cliAgentBackend({ host: 'claude-code', exe: { claude } })({ role: 'auditor', route: sonnet, prompt: 'x', cwd: work })
+  assert.equal(res.ok, true, res.error)
+})
+
 test('a push from an agent environment fails; the engine push (-c remote.origin.pushurl) succeeds', () => {
   const { origin, work, git } = repoWithOrigin()
   const env = { ...process.env, ...noPushEnv(process.env) }
-  assert.throws(() => execFileSync('git', ['push', 'origin', 'main:main'], { cwd: work, env, stdio: 'pipe' }), /ardhan-agents-cannot-push|not a git repository|Could not read/i)
+  assert.throws(() => execFileSync('git', ['push', 'origin', 'main:main'], { cwd: work, env, stdio: 'pipe' }), /ardhan-agents-cannot-push|not a git repository|Could not read|no path specified/i) // the last: a Git that keeps the empty value
   assert.throws(() => git(origin, 'rev-parse', 'refs/heads/main'))
   execFileSync('git', ['-c', `remote.origin.pushurl=${origin}`, 'push', 'origin', 'main:main'], { cwd: work, stdio: 'pipe' }) // the engine's own env has no block
   assert.equal(git(origin, 'rev-parse', 'refs/heads/main').trim(), git(work, 'rev-parse', 'HEAD').trim())
