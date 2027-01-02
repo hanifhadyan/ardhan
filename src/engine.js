@@ -849,10 +849,11 @@ export class Engine {
       if (args[0] === 'stash' && !r.timedOut) {
         // Git's sentence for a lock another process holds; not a lock it may not or cannot create.
         const held = (line) => /^(?:error|fatal): Unable to create '.*[\\/]index\.lock': File exists/.test(line)
-        const onLock = (text) => { const named = lines(text).filter((line) => line.includes('index.lock')); return named.find(held) ?? named[0] }
-        // An older git stash loses to a held index.lock without a word. update-index names the lock on every git;
-        // --force-write-index, because with nothing to refresh it says nothing about a held lock.
-        locked = onLock(r.stderr) ?? onLock((await git(this.d.run, cwd, ['update-index', '--force-write-index', '--refresh'], opts)).stderr)
+        const named = lines(r.stderr).filter((line) => line.includes('index.lock'))
+        // An older git stash loses to a held index.lock without a word. update-index names the lock on every git, so its
+        // held-lock sentence, and nothing else it says, is the reason; --force-write-index, because with nothing to refresh
+        // it says nothing about a held lock.
+        locked = named.find(held) ?? named[0] ?? lines((await git(this.d.run, cwd, ['update-index', '--force-write-index', '--refresh'], opts)).stderr).find(held)
         contended = held(locked ?? '')
       }
       const said = r.timedOut ? lines(r.stderr).at(-1) : lines(String(r.stderr).trim() || r.stdout)[0] // the runners put the timeout last
