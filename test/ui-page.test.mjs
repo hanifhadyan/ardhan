@@ -658,6 +658,38 @@ test('in Orca: links, proof pages and videos open in the browser with full addre
   assert.equal(copy.textContent, 'Select the text and copy it')
 })
 
+test('in Orca: a lost board takes its port with it; no local link opens until an answer names the new one', async () => {
+  let reply = () => undefined
+  const runs = [SPEC_RUN, RUNS[1]]
+  const o = await openInOrca({ runs, reply: (input) => reply(input) })
+  const poll = async () => { o.pg.timers.at(-1).fn(); await tick() }
+  const click = async (node) => { node.fire('click'); await tick() }
+  o.pg.run('A-build')
+  o.pg.tab('Proof')
+  const proofPage = o.a('Open the full proof page', o.pg.panel)
+  o.pg.$('needs').fire('click')
+  o.pg.button('Read and approve', o.dialog).fire('click')
+  const go = o.pg.button('Open in browser', o.dialog)
+  const gone = Promise.reject(new Error('timeout'))
+  gone.catch(() => {})
+  for (const failed of [{ error: 'The board could not start: it ended with code 2' }, { port: 7399, lost: true }, gone]) {
+    reply = () => undefined
+    await poll()
+    reply = () => failed
+    await poll()
+    await click(go)
+    assert.match(o.dialog.textContent, /The board is not reachable\. Try again in a moment\./)
+    await click(proofPage)
+    assert.deepEqual(o.opened, [])
+  }
+  reply = () => ({ port: 7400, status: 200, body: JSON.stringify({ ...BOARD, runs }) })
+  await poll()
+  await click(go)
+  await click(proofPage)
+  assert.deepEqual(o.opened, ['http://localhost:7400/', 'http://localhost:7400/proof/A-build/index.html'])
+  assert.doesNotMatch(o.dialog.textContent, /not reachable/)
+})
+
 test('in Orca: proof images load as data once they are in the page; one too big is a link, and a failed one is asked again', async () => {
   const media = ['small', 'big', 'lost'].map((n) => ({ url: `/proof/A-p/${n} é.png`, caption: n, video: false }))
   const run = mk('A-p', { proof: { checks: [], final: true, cases: [{ criterion: 'AC1', status: 'pass', media }] } })
