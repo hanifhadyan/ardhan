@@ -865,26 +865,38 @@ repo, else as soon as that is so. `ardhan queue` lists the queue. A run started 
 
 `ardhan ui` serves one local page: every unfinished run and the 10 newest finished ones, drawn as a bookstore office with one animal per
 kind of work. A run that waits for you says whether it needs an answer or only a yes, and gives the exact chat message to copy.
-A spec that waits, a prepared ship preview and a run that stands still can also be decided on the page (see below). There is no button to
-post a review or to answer a question: for those, copying the message is all it does.
+In Orca the page can also decide it with one click (below). A plain browser has no decision button: it shows what can be read,
+the message to copy, and that the buttons are in Orca.
 
-**Pause, cancel and resume on the page.** Open a run: "Pause" ends its agent and keeps the run open (`ardhan stop RUN --pause`), "Cancel run"
-ends the run (`ardhan stop RUN`). Both ask once and need no Windows Hello, because they only end work and keep the worktree. "Resume", in what a paused,
-blocked or crashed run waits for, starts work again, so it needs Windows Hello like an approval. It goes on from the last saved step; a run
-that asks for information, or whose branch diverged, is answered in the chat.
+**Decide in Orca.** A waiting run offers the one decision it can take. Its dialog shows what is decided, and one button:
 
-**Approve and ship on the page.** "Read and approve" shows the whole spec, "Read and ship" the ship preview; the button under it asks Windows
-Hello (your face, finger or PIN) and then runs the same `ardhan approve` + `ardhan start`, or `ardhan ship`, with all their checks. A click alone is
-not a yes, because an agent on this machine could send one. The signature (WebAuthn, checked in `src/passkey.js`) counts once, for two
-minutes, and only for the spec sha or preview id you read: when it changed, nothing is done. Your chat message and the Telegram
-buttons still work.
+| The run | Its dialog shows | Button | What it runs |
+|---|---|---|---|
+| waits for your yes to a spec | the whole spec | "Approve and start" | `ardhan approve`, then `ardhan start` (or `queue`) |
+| asked questions | the questions and a text field | "Send answers" | `ardhan run --answer RUN --background -- <words>` |
+| has a prepared ship preview | the preview | "Mark ready" | `ardhan ship` |
+| is paused, blocked or stopped | why, and a note field | "Resume" | `ardhan resume`, with `--note` when you wrote one |
+| has a prepared review draft | the whole draft | "Post review" | `ardhan review-post --sha` |
 
-1. The first time, the page makes a key and shows `Ardhan, yes: run ardhan passkey <code>`. Send it in your chat. The hook lets
-   `ardhan passkey` through only when your own message says yes and names that code, so an agent cannot add a key of its own.
-2. It works on `http://localhost:7311/`, not on the `127.0.0.1` address: a browser gives keys only to a name.
-3. If Windows Hello asks when you did not click, cancel it.
-4. To take the key back, delete `~/.ardhan/passkey.json`. A new key replaces the old one. Like the run records, that file is only as safe
-   as your user account: a program that can write to `~/.ardhan` can change it.
+- The click is your yes, and the command runs with all its checks. The quote kept for approve, ship and review-post reads
+  "Clicked in the Ardhan page in Orca".
+- A click counts only for exactly what the dialog showed. When the spec, preview, draft, question list or reason for the stop has
+  changed, it says "This changed since you read it" and nothing runs.
+- A resume needs a note when the run asked a question (`needs_info`); elsewhere the note is optional. An answer or a note reaches
+  the CLI unchanged, with at most 10,000 characters.
+- "Send answers" returns once the answer is accepted. The planning goes on by itself, also after the page and its board are gone;
+  when it fails, the same questions wait again.
+- There is no button for a diverged branch, a run that waits on the main chat's test, a ship with no reviewer or a resolved merge.
+  Posting only some findings, naming a reviewer and merging stay in the chat. Your chat message and the Telegram buttons still work.
+
+Agents on this machine can send any request to the board, `Origin` included. So `POST /api/decide` also needs the secret of the
+plugin's worker: 32 random bytes made when the worker starts, written to each board it starts as the first line of stdin, sent with
+that one request, and kept in no argument, environment variable, file, log or page. A missing or wrong secret, or a board started
+any other way, gets 403 and nothing runs. The limit: a program that can control Orca's window or write to `~/.ardhan` can get
+around this. `~/.ardhan/passkey.json` from an older version is no longer used; you can delete it.
+
+**Pause and cancel on the page.** Open a run: "Pause" ends its agent and keeps the run open (`ardhan stop RUN --pause`), "Cancel run"
+ends the run (`ardhan stop RUN`). Both ask once and work in any browser, because they only end work and keep the worktree.
 
 For a run that waits to ship or post, the engine has already prepared the ship preview (at READY) or the review draft,
 so the copy message is one yes that names the run id (`Ardhan, yes ship PROJ-112 (A-x, MR !67).`, `Ardhan, yes post
@@ -944,9 +956,9 @@ only new access needs one. `orca plugin dev unload <checkout>` removes it.
 
 - The worker starts `ardhan ui` with `node` from the PATH Orca runs with, on port 7311 or on a free port when 7311 is taken, and that board ends
   with the worker. Orca passes a worker only part of the environment: a custom `ARDHAN_HOME` may not arrive, and the board then reads `~/.ardhan`.
-  Runs approved or resumed on this board inherit that reduced environment: use your own `ardhan ui` when a run needs variables such as `GH_TOKEN`.
-- The page reads the board and the settings, and can pause, cancel and change a role's model. It cannot approve, ship or resume: "Open in
-  browser" on a decision opens `http://localhost:<port>/`, where Windows Hello works.
+  Runs started from this board inherit that reduced environment, and its ship and review post use it too: when a run needs variables
+  such as `GH_TOKEN`, ship or post it from your chat.
+- The page reads the board and the settings, changes a role's model, pauses, cancels, and takes your decisions (above).
 - Links, proof pages and videos open in your browser (Orca asks first). A proof image too big for the plugin (about 750 KB) is a link too.
 - The status bar reads "Ardhan: 2 need you" and the like, checked every 30 s, and says when the board cannot be read.
 - "Open workspace" on a run opens the Orca workspace at the run's worktree.
@@ -960,7 +972,7 @@ ardhan board --json  # the same data as JSON
 ```
 
 The page refreshes every 3 s. The server listens on `127.0.0.1` only, answers `GET /` (also as `/office`, where the page was first) and its five images, `GET /api/board`, `GET /api/settings` and `GET /proof/<run>/<file>`
-and nothing else but these writes, from this page's own origin: `POST /api/roles`, which takes only known roles and models, and `POST /api/ask`, `/api/yes` and `/api/passkey` for the signed yes, and `POST /api/stop` to pause or cancel (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
+and nothing else but these writes, from this page's own origin: `POST /api/roles`, which takes only known roles and models, `POST /api/decide`, which takes a decision only with the worker's secret, and `POST /api/stop` to pause or cancel (any other method gets 405), and rejects any `Host` other than `127.0.0.1:<port>` or `localhost:<port>`.
 `/proof/` serves only images (`.png .jpg .jpeg .gif .webp`) and a run's root `index.html`, from the real
 `<ARDHAN_HOME>/proof/<run>/`; anything else (a `..` or `%2e%2e` segment, an encoded `%2F`, a symlink pointing out or a symlinked run folder, an absolute path, a
 non-image file, a bad run id) is a 404 that does not name the path. A run's `index.html` is a file the tester writes, so it is served with its own
@@ -1036,7 +1048,6 @@ python3 -m unittest discover -s hosts/hermes -p test_dashboard.py    # Hermes da
 | `src/host.js`, `src/cli-agents.js` | wiring for Hermes, Claude Code, Codex and the terminal, and their headless agents (`claude -p`, `codex exec`, `hermes chat --oneshot`) |
 | `src/agents.js`, `src/proc.js` | DSH subagents (DSH only) and the bounded command runner |
 | `src/hook.js`, `src/approval.js` | host hooks and the your-own-message approval rule |
-| `src/passkey.js` | the Windows Hello yes of the run board |
 | `src/queue.js` | which queued run starts next, and the background task |
 | `src/install.js` | `ardhan install`: hooks, skill and links for Hermes, Claude Code and Codex |
 | `src/loop.js` | the automatic check |
