@@ -216,9 +216,12 @@ test('worker: a board that never answers is given up on, said in the status bar,
   await p.status('Ardhan: the board cannot be read')
   const { port, ...lost } = await p.board('POST', '/api/roles', '{}')
   assert.deepEqual(lost, { lost: true })
+  // a decision whose command hangs before its claim is the same: given up on, never sent a second time
+  const { port: at, ...stalled } = await p.board('POST', '/api/decide', '{"run":"A-x","action":"answer","sha":"q","text":"w"}')
+  assert.deepEqual(stalled, { lost: true })
   stub.hangs(false)
   await p.status('Ardhan')
-  assert.equal(stub.asked().filter((a) => a.method === 'POST').length, 1)
+  assert.deepEqual(stub.asked().filter((a) => a.method === 'POST').map((a) => a.url), ['/api/roles', '/api/decide'])
   assert.equal(stub.starts().length, 1)
 })
 

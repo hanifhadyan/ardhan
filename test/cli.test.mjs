@@ -17,7 +17,7 @@ import { resolveRoles } from '../src/models.js'
 import { agentActivityWriter } from '../src/host.js'
 import { loadCatalog, detectHost } from '../src/host.js'
 import { createHash } from 'node:crypto'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { stubLearn } from './learn-stub.mjs'
 import { clearHostEnv, NO_HERMES } from './host-env.mjs'
 
@@ -2183,12 +2183,14 @@ test('run --answer --background gives the refusal of the process it started, and
 
 /**
  * `ardhan ui` as the Orca worker starts it, over the test's home. `click(run, text)` sends the decision the board offers, as the
- * page does. `role`: started by a run's own agent instead.
+ * page does. `role`: started by a run's own agent instead. `queueOn`: the background queue task is on (the real one is this machine's).
  */
-async function orcaBoard(t, { role } = {}) {
+async function orcaBoard(t, { role, queueOn = false } = {}) {
   const secret = 'f0'.repeat(32)
   const { ARDHAN_ROLE, ...env } = process.env // the suite may run inside a run, whose agents carry it
-  const child = spawn(process.execPath, [CLI, 'ui', '--port', '0', '--until-stdin-ends'], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, ...(role && { ARDHAN_ROLE: role }) } })
+  const code = `const { main } = await import(${JSON.stringify(pathToFileURL(CLI).href)})
+process.exitCode = await main(['ui', '--port', '0', '--until-stdin-ends'], console.log, { queueTask: { isOn: async () => ${queueOn} } })`
+  const child = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, ...(role && { ARDHAN_ROLE: role }) } })
   t.after(() => child.kill('SIGKILL'))
   child.stdin.write(`${secret}\n`)
   let out = ''
@@ -2245,6 +2247,27 @@ test('a click approves through ardhan approve and start; a clicked answer keeps 
   const files = readdirSync(process.env.ARDHAN_HOME, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
   assert.ok(files.length > 0)
   for (const f of files) assert.ok(!readFileSync(join(f.parentPath, f.name), 'utf8').includes(ui.secret), f.name)
+})
+
+test('a click approves a run into the queue when the background queue task is on', async (t) => {
+  const s = await runSetup(specFile('none'))
+  await cli(['plan', '--repo', s.repo, '--spec-file', s.file, 'set a to 3'])
+  const id = new Store().list(1)[0].id
+  const ui = await orcaBoard(t, { queueOn: true })
+  assert.equal((await ui.click(id))[0], 'approve')
+  assert.deepEqual([s.get(id).approval.quote, Boolean(s.get(id).queue)], [CLICKED, true])
+  assert.ok(await waitFor(() => s.get(id).stage === 'ready' && s.get(id).executor.endedAt, 60_000), s.get(id).stage)
+})
+
+test('run --answer --background says so when the planning process cannot start, and the same questions wait', async () => {
+  const t = await runSetup(specFile('none', '- Which module?'))
+  await cli(['run', '--repo', t.repo, '--spec-file', t.file, 'set a to 3'])
+  const id = new Store().list(1)[0].id
+  const before = t.get(id)
+  const node = process.execPath
+  process.execPath = join(t.bin, 'no-such-node')
+  try { await assert.rejects(cli(['run', '--answer', id, '--background', '--', 'the app one']), /ENOENT/) } finally { process.execPath = node }
+  assert.deepEqual(t.get(id), before)
 })
 
 test('a board a run\'s agent starts takes no decision, whatever secret it chose: 403 and the run is unchanged', async (t) => {

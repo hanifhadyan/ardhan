@@ -578,6 +578,22 @@ test('two clicks on one run: one is carried out, the other refused; a failed one
   })
 })
 
+test('a secret line that never arrives refuses after the wait, and a decision that throws is said and can be clicked again', async () => {
+  await withHome(async ({ home }) => {
+    const store = waitingRuns(home)
+    const body = { run: 'A-spec', action: 'approve', sha: SPEC_SHA }
+    await withActing(store, async ({ post, acted }) => {
+      assert.equal((await post(body))[0], 403) // the server waits 5 s for the line
+      assert.deepEqual(acted, [])
+    }, { secret: new Promise(() => {}) })
+    let ran = 0
+    await withActing(store, async ({ post }) => {
+      assert.deepEqual(await post(body), [500, { error: 'Something went wrong in Ardhan. Check the run before you try again.' }])
+      assert.deepEqual(await post(body), [200, { text: 'started' }])
+    }, { act: async () => { if (!ran++) throw new Error('boom'); return { ok: true, text: 'started' } } })
+  })
+})
+
 test('simultaneous ship clicks on two boards of one store: one is carried out, the other refused', async () => {
   await withHome(async ({ home }) => {
     const store = waitingRuns(home)

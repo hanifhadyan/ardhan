@@ -677,7 +677,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
         post: ({ run, sha }) => cli('review-post', run, '--sha', sha, ...quote),
         ship: ({ run, sha }) => cli('ship', run, '--head', h.store.get(run).shipPreview.head, '--preview', sha, ...quote),
         approve: async ({ run, sha }) => {
-          const queue = await queueTask(h.run, SELF).isOn()
+          const queue = await (io.queueTask ?? queueTask(h.run, SELF)).isOn()
           h.store.update(run, (x) => { delete x.approvalFrom }) // an unused chat yes must not be recorded as the words of this click
           const r = await cli('approve', run, '--sha', sha, ...quote)
           return r.code === 0 ? cli(queue ? 'queue' : 'start', run) : r
