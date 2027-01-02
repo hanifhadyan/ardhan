@@ -16,6 +16,7 @@ import { parseArgs } from '../bin/ardhan.mjs'
 
 const dir = (name) => mkdtempSync(join(tmpdir(), `ardhan-orca-${name}-`))
 process.env.ARDHAN_HOME = dir('home')
+delete process.env.ARDHAN_ROLE // inside a run it is set, and such a board takes no decision
 const WORKER = new URL('../hosts/orca/worker.mjs', import.meta.url).href
 const CLI = new URL('../bin/ardhan.mjs', import.meta.url)
 

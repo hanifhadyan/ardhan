@@ -49,14 +49,14 @@ The page takes a yes only as a click inside Orca: the plugin's worker alone hold
 Sort a new page action by what it can start. One that only ends work and keeps the worktree (pause, cancel) needs the same-origin check and one question: any local program can already run `ardhan stop`. One that starts work, spends tokens or writes outside goes through `/api/decide` and `decisionOf` (`src/board.js`). Offer no button where the run needs more than a yes (a diverged branch).
 
 1. A plain button or POST route is never an approval. Role agents run on the same machine with the user's rights, so they can send any request, `Origin` header included. Ask for proof an agent cannot make: the user's own chat message, a tap from their Telegram account, or a secret that only the process relaying their click holds.
-2. Give that secret on stdin, never in argv, the environment or a file, and send it on the deciding route only.
+2. Give that secret on stdin, never in argv, the environment or a file, and send it on the deciding route only. Whoever starts the deciding process chooses the secret, so refuse an agent that starts it: in the hook (`ui --until-stdin-ends` in `src/hook.js` and the Hermes fallback) and in the CLI (no secret when `ARDHAN_ROLE` is set).
 3. Bind each decision to exactly what was read (action, run id, and the sha of the spec, preview, draft, question list or stop), and check that the run still offers it when the click arrives. One click per run at a time.
 4. Carry the yes out through the same CLI commands as the chat and Telegram (`approve` + `start`, `ship --head --preview`), so no check is copied or skipped.
 5. Let a button read the run's current decision at click time: `sync` keeps a node while its text is equal, so a captured sha goes stale.
 
 Proof: a throwaway `ARDHAN_HOME` and repository, `exe` entries that name no real program (the start is proven and no model runs), and the page with a stand-in for Orca's frame API in front of the real worker. Report as unproven what this cannot show: the real Orca app and a successful ship to a forge.
 
-State the limit: a program that can control Orca's window or write `~/.ardhan` can get around this; writing `~/.ardhan` gets around every approval, the chat one included.
+State the limit: a program that can control Orca's window or write `~/.ardhan`, or that starts its own deciding board past the hook and without `ARDHAN_ROLE`, can get around this; writing `~/.ardhan` gets around every approval, the chat one included.
 
 ## Pitfalls
 

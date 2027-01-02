@@ -892,7 +892,9 @@ the message to copy, and that the buttons are in Orca.
 Agents on this machine can send any request to the board, `Origin` included. So `POST /api/decide` also needs the secret of the
 plugin's worker: 32 random bytes made when the worker starts, written to each board it starts as the first line of stdin, sent with
 that one request, and kept in no argument, environment variable, file, log or page. A missing or wrong secret, or a board started
-any other way, gets 403 and nothing runs. The limit: a program that can control Orca's window or write to `~/.ardhan` can get
+without `--until-stdin-ends`, gets 403 and nothing runs. Whoever starts a board with that flag chooses its secret, so no agent may:
+the host hook refuses the command, and the CLI takes no secret from a run's own agent (`ARDHAN_ROLE`). The limit: a program that can
+control Orca's window or write to `~/.ardhan`, or that starts such a board past both checks (no hook, no `ARDHAN_ROLE`), can get
 around this. `~/.ardhan/passkey.json` from an older version is no longer used; you can delete it.
 
 **Pause and cancel on the page.** Open a run: "Pause" ends its agent and keeps the run open (`ardhan stop RUN --pause`), "Cancel run"

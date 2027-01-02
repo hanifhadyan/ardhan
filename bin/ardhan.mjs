@@ -20,6 +20,7 @@
 //   ardhan ui [--port N] [--until-stdin-ends]           the same as a local web page on 127.0.0.1 (default 7311)
 //                                                       --until-stdin-ends: stop when stdin closes, for a program that starts it (the Orca plugin). Its first line on
 //                                                       stdin is the secret a decision on the page must carry; without one the page decides nothing
+//                                                       (none is taken from a run's own agent, and the hook refuses the flag to every agent)
 //   ardhan queue [RUN]                                  start an approved run as soon as one of two slots and its repo are free (also goes on after a usage limit); no RUN: list the queue
 //   ardhan queue on | off                               the Windows background task that moves the queue every minute (`queue tick` is one step)
 //   ardhan resume RUN [--note TEXT]                     go on with a paused, blocked or stopped run; a ready run needs --note
@@ -678,9 +679,10 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
         const r = await command[decision.action](decision)
         return { ok: r.code === 0, text: ((r.code !== 0 && r.stderr.trim()) || r.stdout.trim()).slice(-600) }
       }
-      // the worker writes its secret as the first line of stdin: read beside the start, never before it
+      // the worker writes its secret as the first line of stdin: read beside the start, never before it. A run's own agent
+      // (ARDHAN_ROLE) never decides for the user, so a board it starts gets no secret; hook.js refuses the command too
       let told
-      const secret = a.flags['until-stdin-ends'] ? new Promise((resolve) => { told = resolve }) : undefined
+      const secret = a.flags['until-stdin-ends'] && !process.env.ARDHAN_ROLE ? new Promise((resolve) => { told = resolve }) : undefined
       try {
         const server = await startUi({ store: h.store, port, act, secret, usage: h.usage, settle: () => h.engine.settleWaitingRuns() })
         out(`Ardhan board: http://localhost:${server.address().port}/ (Ctrl-C to stop)`)
@@ -693,7 +695,7 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
             first += d
             const at = first.indexOf('\n')
             if (at < 0 && first.length <= 200) return
-            told(at < 0 ? undefined : first.slice(0, at).trim())
+            told?.(at < 0 ? undefined : first.slice(0, at).trim())
             first = null
           })
         }

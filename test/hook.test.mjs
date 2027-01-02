@@ -641,6 +641,21 @@ test('a verb or run id that ends a $( ) or backtick body still counts, and its r
   assert.equal(await cmd('echo $(ardhan approve A-1-aaaa --sha abcdef123456)'), null) // a real yes passes
 })
 
+test('an agent never starts the deciding board: `ui --until-stdin-ends` is refused in every form, even after a yes; plain `ui` is not', async () => {
+  const g = (command) => guardedCommand({ tool_name: 'Bash', tool_input: { command } })
+  const home = tmp('ardhan-hook-home-')
+  const ctx = { host: 'claude-code', home }
+  await onPrompt(claude.prompt('s1', 'yes'), ctx)
+  for (const c of ['ardhan ui --until-stdin-ends', '(echo s; sleep 600) | ardhan ui --port 7399 --until-stdin-ends &', 'node bin/ardhan.mjs --until-stdin-ends ui',
+    'env -u ARDHAN_ROLE ardhan ui --until-stdin-ends=1', 'timeout 60 node /x/bin/ardhan.mjs ui --until-stdin-ends', 'bash -c "ardhan ui --until-stdin-ends"',
+    "echo s | sh -c 'ardhan ui --until-stdin-ends'", 'node -e "require(\'child_process\').exec(\'ardhan ui --until-stdin-ends\')"',
+    "python3 <<'EOF'\nsubprocess.Popen(['node', 'bin/ardhan.mjs', 'ui', '--until-stdin-ends'])\nEOF", 'mywrap ardhan ui --until-stdin-ends']) {
+    assert.equal(g(c), 'ui', c)
+    assert.match((await onTool(claude.tool('s1', c), ctx)).reason, /only the Orca plugin starts/, c)
+  }
+  for (const c of ['ardhan ui', 'ardhan ui --port 7399', 'grep -n until-stdin-ends bin/ardhan.mjs', 'git commit -m "fix: ardhan ui --until-stdin-ends"']) assert.equal(g(c), null, c)
+})
+
 test('guard fails closed: an unknown wrapper around ardhan approve/ship is blocked; plain data commands are not', () => {
   const g = (command) => guardedCommand({ tool_name: 'Bash', tool_input: { command } })
   for (const c of ['mywrap ardhan ship A-1', 'parallel ardhan ship ::: A-1', 'git -c alias.x="!ardhan ship" x', 'make ARGS="ardhan approve A-1"',

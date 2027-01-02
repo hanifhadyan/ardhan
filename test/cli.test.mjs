@@ -2180,10 +2180,14 @@ test('run --answer --background gives the refusal of the process it started, and
   assert.equal(t.get(id).stage, 'approve')
 })
 
-/** `ardhan ui` as the Orca worker starts it, over the test's home. `click(run, text)` sends the decision the board offers, as the page does. */
-async function orcaBoard(t) {
+/**
+ * `ardhan ui` as the Orca worker starts it, over the test's home. `click(run, text)` sends the decision the board offers, as the
+ * page does. `role`: started by a run's own agent instead.
+ */
+async function orcaBoard(t, { role } = {}) {
   const secret = 'f0'.repeat(32)
-  const child = spawn(process.execPath, [CLI, 'ui', '--port', '0', '--until-stdin-ends'], { stdio: ['pipe', 'pipe', 'inherit'] })
+  const { ARDHAN_ROLE, ...env } = process.env // the suite may run inside a run, whose agents carry it
+  const child = spawn(process.execPath, [CLI, 'ui', '--port', '0', '--until-stdin-ends'], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...env, ...(role && { ARDHAN_ROLE: role }) } })
   t.after(() => child.kill('SIGKILL'))
   child.stdin.write(`${secret}\n`)
   let out = ''
@@ -2240,6 +2244,17 @@ test('a click approves through ardhan approve and start; a clicked answer keeps 
   const files = readdirSync(process.env.ARDHAN_HOME, { recursive: true, withFileTypes: true }).filter((f) => f.isFile())
   assert.ok(files.length > 0)
   for (const f of files) assert.ok(!readFileSync(join(f.parentPath, f.name), 'utf8').includes(ui.secret), f.name)
+})
+
+test('a board a run\'s agent starts takes no decision, whatever secret it chose: 403 and the run is unchanged', async (t) => {
+  const s = await runSetup(specFile('none'))
+  await cli(['plan', '--repo', s.repo, '--spec-file', s.file, 'set a to 3'])
+  const id = new Store().list(1)[0].id
+  const ui = await orcaBoard(t, { role: 'implementer' })
+  const before = s.get(id)
+  const [status] = await ui.send(await ui.offered(id))
+  assert.equal(status, 403)
+  assert.deepEqual(s.get(id), before)
 })
 
 test('a click resumes with the note unchanged, then marks the MR ready without a merge', async (t) => {

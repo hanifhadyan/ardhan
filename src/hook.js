@@ -28,6 +28,8 @@ const ARDHAN_WORD = /(?<![\w.-])ardhan(?:\.mjs)?(?=[\s'"]|$)/g
 // In text the parser cannot read, these count anywhere after `ardhan` on its line; `run`, `ticket`, `audit`, `resolve` and
 // `resume` only as the command itself: `ardhan plan \"npm run x\"` is a plan
 const ANYWHERE = /(?<![\w-])(approve|ship|review-post|resolve-push|self-fix|proof)(?![\w-])/
+// `ui --until-stdin-ends` starts the board that takes decisions, and whoever starts it chooses its secret: never an agent
+const DECIDING = /(?<![\w-])--until-stdin-ends(?![\w-])/
 const MAX_PROMPT = 2000 // stored prompt text: a yes is short (isApproval refuses over 400), the rest is not needed
 /** The ardhan subcommands a tool call may run only after the user's own message allows it. */
 const GUARDED_SUBS = new Set(['approve', 'ship', 'run', 'ticket', 'audit', 'resume', 'review-post', 'resolve', 'resolve-push', 'self-fix', 'proof'])
@@ -156,6 +158,7 @@ function textCalls(text) {
   const flat = text.replace(/\\\r?\n/g, '') // a backslash-newline continues the line
   return [...flat.matchAll(ARDHAN_WORD)].flatMap((m) => {
     const line = flat.slice(m.index + m[0].length).split('\n')[0].replace(/^["']/, '') // the quote that closes `"ardhan"`
+    if (DECIDING.test(line)) return [{ sub: 'ui' }]
     const words = /^\s*[;&|()]/.test(line) ? [] : (shellCommands(line)[0] ?? [])
     const at = commandAt(words)
     const named = /^[\w-]*/.exec(words[at] ?? '')[0] // `audit)"`: the word without the code around it
@@ -227,6 +230,8 @@ function guardedIn(command, depth = 0, cmds = shellCommands(command)) {
       }
     }
     if (name === 'ardhan' || name === 'ardhan.mjs') {
+      const end = words.indexOf('--', i + 1) // after it every word is text
+      if (words.slice(i + 1, end < 0 ? words.length : end).some((w) => /^--until-stdin-ends(=|$)/.test(w))) { calls.push({ sub: 'ui' }); continue }
       const j = i + 1 + commandAt(words.slice(i + 1))
       const rest = words.slice(j + 1)
       const fed = words.slice(0, i).some((w) => baseName(w) === 'xargs') // the id may come from stdin: unread, like `$RUN`
@@ -362,6 +367,7 @@ export async function onTool(payload, { host, home }) {
   for (const { sub, id, noAuto } of calls) {
     // a self-fix approves and lands its own change: only Ardhan's executor starts it (self.js), never a chat agent
     if (sub === 'self-fix') return { decision: 'block', reason: '[ardhan] Not run: ardhan self-fix is started by Ardhan itself after a run ends. Use `ardhan self` to see Ardhan\'s own issues and fixes.' }
+    if (sub === 'ui') return { decision: 'block', reason: '[ardhan] Not run: only the Orca plugin starts `ardhan ui --until-stdin-ends`, because whoever starts that board decides for the user on it. `ardhan ui` without the flag shows the board.' }
     if (sub === 'run' || sub === 'ticket') { // a spec with no open question starts without a yes: any user message in the session is the ask; --no-auto only plans
       if (noAuto || last?.text?.trim()) continue // a turn with no words (an image only) asks for nothing
       return { decision: 'block', reason: '[ardhan] Not run: ardhan run can start a run without a spec approval, so it needs a message from the user in this session (a plain request is enough). Add --no-auto (the spec then waits for their yes), or ask the user.' }

@@ -186,6 +186,16 @@ class PluginTest(unittest.TestCase):
             self.assertIsNone(plugin.pre_tool_call("terminal", {"command": cmd}, "s"), cmd)
         self.assertIsNone(plugin.pre_tool_call("write_file", {"command": "ardhan approve"}, "s"))
 
+    def test_fail_closed_on_the_deciding_board(self):
+        self.replies(tool={"code": 2, "stderr": "ardhan: hook failed (boom)"})
+        for cmd in ("ardhan ui --until-stdin-ends", "(echo s; sleep 600) | node /r/bin/ardhan.mjs ui --port 7399 --until-stdin-ends &",
+                    'bash -c "ardhan ui --until-stdin-ends=1"'):
+            out = plugin.pre_tool_call("terminal", {"command": cmd}, "s")
+            self.assertEqual(out["action"], "block", cmd)
+            self.assertIn("Only the Orca plugin starts that board.", out["message"])
+        for cmd in ("ardhan ui", "ardhan ui --port 7399", "grep -n until-stdin-ends bin/ardhan.mjs"):
+            self.assertIsNone(plugin.pre_tool_call("terminal", {"command": cmd}, "s"), cmd)
+
     def test_fail_closed_on_audit(self):
         self.replies(tool={"code": 2, "stderr": "ardhan: hook failed (boom)"})
         for cmd, word in [("timeout 60 ardhan audit", "audit"), ('bash -c "ardhan audit"', "audit"),
