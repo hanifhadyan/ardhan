@@ -111,7 +111,7 @@ export default function activate(orca, { entry = ENTRY, startMs = 20_000, pollMs
 
   orca.panels.handle('open', async (input) => {
     try {
-      const run = /^A-[\w-]+$/.test(input?.run) ? new Store(hostHome()).get(input.run) : null
+      const run = typeof input?.run === 'string' ? new Store(hostHome()).get(input.run) : null // `get` refuses a bad id
       const path = run?.worktree?.path
       if (!path || !existsSync(path)) return { error: NO_WORKSPACE }
       const { workspaces } = await orca.host.call('workspace.list', {})
