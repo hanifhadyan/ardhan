@@ -11,6 +11,8 @@ The office is the page of `ardhan ui` (`ui/index.html`), and the only one: it re
 5. Several workers of one role share one animal (`×2`) and have one card each.
 6. The page is plum, the art's own backdrop. What floats over it (dialogs, dropdowns, the signs in the room) and what waits for the user is walnut with a brass edge, like the room. Gold fills only the one main action; a chosen tab has a gold word. Motion is short, shows what opened or changed, and is off with reduced motion.
 7. A dropdown is the browser's own `<select>`, drawn by the page (`appearance: base-select`). A browser without it shows its own list, with the same choices and keys.
+8. Running work is said in words: a phase and one sentence, built once in the read model (`src/board.js`) from the step's key, round and task. The page keeps no table of its own.
+9. "Live" follows this computer's clock and the usual season of its time zone, not the real weather: no service, location or new picture. The picture changes at one moment (the two rooms differ, so a crossfade would show furniture twice) and the tint carries the smooth part.
 
 ## Known limits
 

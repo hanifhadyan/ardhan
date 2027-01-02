@@ -910,10 +910,19 @@ proof. Otherwise it offers "show me the preview" first, which the hook never rea
 What it shows:
 
 - **Crew cards.** Grouped under a header per project, which counts who works there and which runs need you; those runs are listed in the same group.
-  One card per running worker: run, step, model, effort, new tokens per minute, the current action with its file, and the
-  criterion, Done-when line or real-test case it works on. Only a coworker with recorded work is at its desk and types; the others read "idle"
+  One card per running step. It leads with the phase (Planning, Setting up, Building, Testing, Reviewing, Fixing or Finding the cause),
+  then one sentence on what happens and why ("Running the unit tests again after repair round 5"), the run's title, and small: the
+  coworker, the run, the model. A worker's card adds its current action with its file ("right now") and the criterion, Done-when line
+  or real-test case it works on; its details add effort and new tokens per minute. The run list, the speech bubble and the tooltip say
+  the same sentence. Only a coworker with recorded work is at its desk and types; the others read "idle"
   and spend the time elsewhere in the room (a coffee, a book, a nap on the sofa) until work calls them back.
-  Ardhan's own steps, such as installing dependencies and running the checks, are Echo's and use no model.
+  Ardhan's own steps, such as installing dependencies and running the checks, are Echo's and read "Ardhan itself" in place of a model.
+- **Atmosphere.** "Live", the default, follows this computer's clock: the night picture until 05:30, then morning light, full day from
+  09:00, golden light from 16:30, sunset about 18:00 and night from 19:00. In `Asia/Jakarta`, `Asia/Pontianak`, `Asia/Makassar`,
+  `Asia/Jayapura`, `Asia/Singapore` and `Asia/Kuala_Lumpur`, November to April has rain showers on the windows in about half of the hours
+  from 13:00 to 22:00. It is the usual season picked from the date and hour, not the real weather: nothing is looked up. A night without
+  rain has stars. With the art paused or reduced motion, rain and stars stand still and the light still changes. The five other looks
+  are fixed. The choice is saved in the browser.
 - **Checklist.** `claimed` is what the worker says in its own todo list; `proved` comes only from a review's verdict. The current item is
   as exact as the worker keeps that list.
 - **Live log.** The last 30 actions of a running worker, kept in its run record (`agents[].log`) and dropped when it ends. File tools keep
