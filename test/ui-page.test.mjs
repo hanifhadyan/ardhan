@@ -922,7 +922,7 @@ const inPanes = (marks) => marks.every(([x, y]) => PANES.some(([px, py, d]) => !
  * The office with its art at a fixed local time in a time zone. `look(at)` moves the clock (when `at` is given), redraws as the
  * page does every second, and tells what is drawn: the picture, its railing, the tint, the drops and stars, and the control's words.
  */
-async function openSky(at, { timeZone = 'Asia/Jakarta', saved, storage } = {}) {
+async function openSky(at, { timeZone = 'Asia/Jakarta', saved, storage, fetchImpl } = {}) {
   let time = at.getTime(), log = [], frame = 0
   const date = class extends Date {
     constructor(...a) { super(...(a.length ? a : [time])) }
@@ -935,7 +935,7 @@ async function openSky(at, { timeZone = 'Asia/Jakarta', saved, storage } = {}) {
   const art = { context }
   const kept = { v: saved && JSON.stringify(saved) }
   const localStorage = storage ?? { getItem: () => kept.v ?? null, setItem: (k, v) => { kept.v = v } }
-  const pg = await open({ art, date, timeZone, localStorage })
+  const pg = await open({ art, date, timeZone, localStorage, ...(fetchImpl && { fetchImpl }) })
   Object.assign(pg.$('room'), { clientWidth: 1280, clientHeight: 972 })
   const light = pg.$('light')
   const look = (next) => {
@@ -1070,6 +1070,14 @@ test('atmosphere: over a whole animation cycle no Live drop or star covers a lig
     }
     assert.deepEqual([...hit], [], `${when}`)
   }
+})
+
+test('atmosphere: with art paused the light follows the clock also when the board never loaded', async () => {
+  const sky = await openSky(july(5, 29), { fetchImpl: async () => { throw new TypeError('down') } })
+  sky.pg.$('motion').fire('click') // pause, as reduced motion does
+  assert.deepEqual([sky.look().words, sky.look().picture], ['Live · night', 'office/rain.png'])
+  assert.deepEqual([sky.look(july(5, 30)).words, sky.look().picture], ['Live · morning', 'office/day.png'])
+  assert.match(sky.pg.$('status').textContent, /not reachable/)
 })
 
 test('atmosphere: the five fixed looks keep their picture, tint and rain, whatever the clock says', async () => {

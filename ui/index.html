@@ -1238,7 +1238,7 @@
     }
   }
   async function tick() { await load(); setTimeout(tick, 3000) } // after the answer, so slow replies never pile up
-  setInterval(() => { if (st.loaded && !document.hidden) render() }, 1000) // the elapsed times
+  setInterval(() => { if (!document.hidden) (st.loaded ? render : draw)() }, 1000) // the elapsed times; before the first board, the Live light
   render()
   tick()
 })()
