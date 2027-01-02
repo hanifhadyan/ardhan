@@ -312,10 +312,10 @@ test('a guarded agent that returns a failure and whose edits cannot be stashed: 
 })
 
 /**
- * A restore whose stash fails without a word, as an older git's does on a held index.lock: the agent changed one tracked
- * file, and `held` says whether the lock is still there afterwards. Returns the error.
+ * A restore whose stash fails as `stash` says (default: without a word, as an older git's does on a held index.lock). The
+ * agent changed one tracked file, and `held` says whether the lock is there. Returns the error and the git calls made.
  */
-async function silentStashError(held) {
+async function stashError(held, stash = { code: 1, stdout: '', stderr: '' }) {
   const repo = await makeRepo()
   const store = setup()
   const engine = new Engine({ run, store, roles: () => resolveRoles(catalog) })
@@ -328,23 +328,41 @@ async function silentStashError(held) {
   const base = await engine.baseline(wt.path)
   writeFileSync(app, 'export const a = 999\n')
   const lock = resolve(wt.path, (await git(run, wt.path, ['rev-parse', '--git-path', 'index.lock'])).stdout.trim())
-  engine.d.run = (argv, o) => argv.includes('stash') ? Promise.resolve({ code: 1, stdout: '', stderr: '' }) : run(argv, o)
+  const calls = []
+  engine.d.run = (argv, o) => { calls.push({ argv, env: o.env }); return argv.includes('stash') ? Promise.resolve(stash) : run(argv, o) }
   if (held) writeFileSync(lock, '')
   try {
-    return await engine.restore(wt.path, { dispatched: true, running: new Set(), roles: ['reviewer'] }, base).then(() => assert.fail('the restore did not fail'), (e) => e)
+    const error = await engine.restore(wt.path, { dispatched: true, running: new Set(), roles: ['reviewer'] }, base).then(() => assert.fail('the restore did not fail'), (e) => e)
+    return { error, calls }
   } finally { rmSync(lock, { force: true }) }
 }
 
 test('a silent stash that lost to a held index.lock: the reason is git\'s sentence and the restore is contended', async () => {
-  const e = await silentStashError(true)
+  const { error: e, calls } = await stashError(true)
   assert.match(e.message, /could not be put back.*\(git stash failed: fatal: Unable to create '.*index\.lock': File exists\.\)$/)
   assert.equal(e.contended, true)
+  // the sentence is matched by its words, so both calls ask for them untranslated
+  assert.deepEqual(calls.filter((c) => c.argv.includes('stash') || c.argv.includes('update-index')).map((c) => c.env.LC_ALL), ['C', 'C'])
 })
 
 test('a silent stash with no lock held: the reason is its exit code and the restore is not contended', async () => {
-  const e = await silentStashError(false)
+  const { error: e } = await stashError(false)
   assert.match(e.message, /could not be put back.*\(git stash failed: exit 1\)$/)
   assert.equal(e.contended, false)
+})
+
+test('a stash that may not create index.lock is not contended, and git\'s sentence is the reason', async () => {
+  const said = "fatal: Unable to create '/repo/.git/index.lock': Permission denied"
+  const { error: e } = await stashError(false, { code: 128, stdout: '', stderr: `${said}\n` })
+  assert.ok(e.message.endsWith(`(git stash failed: ${said})`), e.message)
+  assert.equal(e.contended, false)
+})
+
+test('a stash that timed out keeps the timeout as the reason, is not contended and asks git nothing more', async () => {
+  const { error: e, calls } = await stashError(true, { code: 124, stdout: '', stderr: 'Saved nothing yet\ntimed out after 60000 ms', timedOut: true })
+  assert.match(e.message, /\(git stash failed: timed out after 60000 ms\)$/)
+  assert.equal(e.contended, false)
+  assert.equal(calls.some((c) => c.argv.includes('update-index')), false)
 })
 
 test('every review finding of every severity is stored on the round; MINOR ones do not block', async () => {

@@ -843,17 +843,23 @@ export class Engine {
     const step = async (args, opts) => {
       const r = await git(this.d.run, cwd, args, opts)
       if (r.code === 0) return
+      const lines = (text) => String(text).trim().split('\n').map((line) => line.trim())
       let locked
-      if (args[0] === 'stash') {
-        const onLock = (text) => String(text).split('\n').find((line) => line.includes('index.lock'))?.trim()
+      let contended = false
+      if (args[0] === 'stash' && !r.timedOut) {
+        // Git's sentence for a lock another process holds; not a lock it may not or cannot create.
+        const held = (line) => /^(?:error|fatal): Unable to create '.*[\\/]index\.lock': File exists/.test(line)
+        const onLock = (text) => { const named = lines(text).filter((line) => line.includes('index.lock')); return named.find(held) ?? named[0] }
         // An older git stash loses to a held index.lock without a word. update-index names the lock on every git;
         // --force-write-index, because with nothing to refresh it says nothing about a held lock.
-        locked = onLock(r.stderr) ?? onLock((await git(this.d.run, cwd, ['update-index', '--force-write-index', '--refresh'])).stderr)
+        locked = onLock(r.stderr) ?? onLock((await git(this.d.run, cwd, ['update-index', '--force-write-index', '--refresh'], opts)).stderr)
+        contended = held(locked ?? '')
       }
-      const said = (String(r.stderr).trim() || String(r.stdout).trim()).split('\n')[0]
-      throw stuck(`git ${args[0]} failed: ${locked ?? (said || `exit ${r.code}`)}`, { contended: Boolean(locked) })
+      const said = r.timedOut ? lines(r.stderr).at(-1) : lines(String(r.stderr).trim() || r.stdout)[0] // the runners put the timeout last
+      throw stuck(`git ${args[0]} failed: ${locked ?? (said || `exit ${r.code}`)}`, { contended })
     }
-    await step(['stash', 'push', '-u', '-m', `ardhan: edits by ${win.roles.join(' and ')} (not kept)`], { env })
+    // C: the lock sentence is matched by its words, which git translates
+    await step(['stash', 'push', '-u', '-m', `ardhan: edits by ${win.roles.join(' and ')} (not kept)`], { env: { ...env, LC_ALL: 'C' } })
     const refNow = await git(this.d.run, cwd, ['symbolic-ref', '-q', 'HEAD'])
     if (refNow.code > 1) throw stuck(`git symbolic-ref failed: ${String(refNow.stderr).trim().split('\n')[0]}`)
     const ref = refNow.stdout.trim()
