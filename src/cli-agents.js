@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AGENT_ENV, cpuSince, descendantCpu, endTree, scrubEnv, NO_GIT_SELECTORS } from './proc.js'
+import { AGENT_ENV, cpuSince, descendantCpu, endTree, git, nodeRunner, scrubEnv, NO_GIT_SELECTORS } from './proc.js'
 import { hermesHome } from './install.js'
 
 const CLK_TCK = 100 // CPU ticks per second: /proc/<pid>/stat on Linux, and descendantCpu's 100 ns → 1/100 s scaling on Windows
@@ -432,7 +432,7 @@ export function streamRun(argv, { cwd, stdin = '', env, inherit = true, timeoutM
 
 /**
  * An agent backend for Engine (deps.runAgent). `cfg`: { host, harness?: {claude, codex}, exe?: {claude, codex, hermes},
- * timeoutMs?, idleMs?, onEvent? }.
+ * timeoutMs?, idleMs?, onEvent?, run? (tests: the runner of the push check, instead of nodeRunner()) }.
  */
 export function cliAgentBackend(cfg = {}) {
   const harness = { ...defaultHarness(cfg.host), ...(cfg.harness ?? {}) }
@@ -447,11 +447,16 @@ export function cliAgentBackend(cfg = {}) {
       const childId = `${program}-${process.pid}-${Date.now().toString(36)}`
       const childEnv = { ...(role === 'tester' ? testerEnv(process.env, dataDir ?? scratch) : {}), ARDHAN_ROLE: role, ...NO_SKILL_HINTS, ...(cfg.env ?? {}), ...env, ...(audit ? AUDIT_GIT_ENV : noPushEnv({ ...process.env, ...(cfg.env ?? {}) })), ...noForgeEnv(audit ? join(scratch, 'no-forge') : undefined) }
       const inherit = role !== 'tester'
-      // Asked in the agent's own folder and environment: where would its `git push origin` go? A failing command means
-      // there is no `origin` to push to. The addresses are never shown: one can hold a login.
+      // Asked in the agent's own folder and environment: where would its `git push origin` go? Git's own failure means
+      // there is no `origin` to push to; no answer at all is not that. The addresses are never shown: one can hold a login.
       if (!audit) {
-        const push = await streamRun(['git', 'remote', 'get-url', '--push', '--all', 'origin'], { cwd, env: childEnv, inherit, signal, timeoutMs: 60_000 })
+        // The runner puts its process.env under `env`; the tester's env is built from scratch, so nothing may show through.
+        const checkEnv = inherit ? childEnv : { ...Object.fromEntries(Object.keys(process.env).map((k) => [k, undefined])), ...childEnv }
+        const push = await git(cfg.run ?? nodeRunner(), cwd, ['remote', 'get-url', '--push', '--all', 'origin'], { env: checkEnv, scrub: inherit, signal })
         if (signal?.aborted) return { ok: false, text: '', stopReason: 'cancelled', error: `${role} stopped` }
+        if (push.spawnError || push.timedOut) {
+          return { ok: false, text: '', stopReason: 'error', error: `Ardhan could not check where the agent's push would go, so the agent was not started: ${push.spawnError ? 'could not start git' : 'git gave no answer in 60 seconds'}.` }
+        }
         if (push.code === 0 && push.stdout.split(/\r?\n/).some((url) => url && url !== BLOCKED_PUSH)) {
           return { ok: false, text: '', stopReason: 'error', error: "the agent's push cannot be blocked, so the agent was not started: this Git version cannot replace the remote.origin.pushurl set for this repository. Update Git, or remove remote.origin.pushurl." }
         }

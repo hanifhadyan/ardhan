@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, existsSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
-import { alive, cpuSince, descendantCpu } from '../src/proc.js'
+import { alive, cpuSince, descendantCpu, nodeRunner } from '../src/proc.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCommand, parseResult, extractJson, isUsageLimit, sameModel, streamRun, cliAgentBackend, defaultHarness, noPushEnv, noForgeEnv, testerEnv, READ_ONLY_ROLES, routeMismatch } from '../src/cli-agents.js'
@@ -571,13 +571,13 @@ test('noPushEnv: appends after existing GIT_CONFIG pairs', () => {
  * A fake agent for any system: codex runs `<exe> exec …`, so node runs the file `exec` in the cwd. It writes `ran` when it
  * starts, holding what its own `git push` said. Returns the backend call.
  */
-function pushingAgent(work, ran) {
+function pushingAgent(work, ran, cfg) {
   writeFileSync(join(work, 'exec'), `process.stdin.resume().on('end', () => {
   let said = 'pushed'
   try { require('node:child_process').execFileSync('git', ['push', 'origin', 'main:main'], { stdio: 'pipe' }) } catch (e) { said = String(e.stderr) }
   require('node:fs').writeFileSync(${JSON.stringify(ran)}, said)
 })`)
-  const backend = cliAgentBackend({ host: 'claude-code', exe: { codex: process.execPath } })
+  const backend = cliAgentBackend({ host: 'claude-code', exe: { codex: process.execPath }, ...cfg })
   return (call) => backend({ role: 'implementer', route: gpt, prompt: 'x', cwd: work, ...call })
 }
 const CANNOT_BLOCK = /the agent's push cannot be blocked.*Update Git, or remove remote\.origin\.pushurl/
@@ -625,9 +625,45 @@ test('backend: a review clone, whose own push address is the blocked one, gets i
 test('backend: a stop that arrives during the push check starts no agent', async () => {
   const { work } = repoWithOrigin()
   const ran = join(work, 'ran')
-  const res = await pushingAgent(work, ran)({ signal: AbortSignal.abort() })
+  const stop = new AbortController()
+  const real = nodeRunner()
+  const run = (argv, o) => { const answer = real(argv, o); stop.abort(); return answer } // git is running when the stop lands
+  let started = false
+  const res = await pushingAgent(work, ran, { run })({ signal: stop.signal, onStart: () => { started = true } })
   assert.equal(res.stopReason, 'cancelled', res.error)
-  assert.equal(existsSync(ran), false)
+  assert.deepEqual([started, existsSync(ran)], [false, false])
+})
+
+test('backend: a push check with no answer from git starts no agent and says why, with no address', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const stdout = 'https://example.invalid/own.git\n'
+  for (const [answer, why] of [
+    [{ code: 127, stdout, stderr: 'spawn git ENOENT', spawnError: 'ENOENT', timedOut: false }, /could not check where the agent's push would go.*could not start git/],
+    [{ code: 124, stdout, stderr: 'timed out after 60000 ms', timedOut: true }, /could not check where the agent's push would go.*no answer in 60 seconds/],
+  ]) {
+    let started = false
+    const res = await pushingAgent(work, ran, { run: async () => answer })({ onStart: () => { started = true } })
+    assert.equal(res.stopReason, 'error')
+    assert.match(res.error, why)
+    assert.doesNotMatch(res.error, /example\.invalid/)
+    assert.deepEqual([started, existsSync(ran)], [false, false])
+  }
+})
+
+test('backend: the tester\'s push check does not see the parent\'s git settings, which the tester does not get', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const before = process.env.GIT_CONFIG_PARAMETERS
+  process.env.GIT_CONFIG_PARAMETERS = "'remote.origin.pushurl=https://example.invalid/parent.git'"
+  try {
+    const res = await pushingAgent(work, ran)({ role: 'tester' })
+    assert.equal(res.ok, true, res.error)
+    assert.equal(existsSync(ran), true)
+  } finally {
+    if (before === undefined) delete process.env.GIT_CONFIG_PARAMETERS
+    else process.env.GIT_CONFIG_PARAMETERS = before
+  }
 })
 
 test('backend: the auditor, which has its own Git block, starts in a repository with an own push address', async () => {
