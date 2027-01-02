@@ -587,9 +587,15 @@ test('a push from an agent environment fails even when .git/config already sets 
   git(work, 'config', 'remote.origin.pushurl', origin)
   const ran = join(work, 'ran')
   const res = await pushingAgent(work, ran)()
-  // Git replaced the own address: the agent ran and its push was refused. Git cannot: the agent never started.
-  if (existsSync(ran)) assert.match(readFileSync(ran, 'utf8'), /ardhan-agents-cannot-push|remote helper/i)
-  else assert.match(res.error, CANNOT_BLOCK)
+  // What git leaves under the block decides which is right: only a Git that keeps the own address may refuse the agent.
+  const left = execFileSync('git', ['remote', 'get-url', '--push', '--all', 'origin'], { cwd: work, env: { ...process.env, ...noPushEnv(process.env) }, encoding: 'utf8' })
+  if (left.split(/\r?\n/).includes(origin)) {
+    assert.match(res.error, CANNOT_BLOCK)
+    assert.equal(existsSync(ran), false)
+  } else {
+    assert.equal(res.ok, true, res.error)
+    assert.match(readFileSync(ran, 'utf8'), /ardhan-agents-cannot-push|remote helper/i)
+  }
   assert.throws(() => git(origin, 'rev-parse', 'refs/heads/main'), 'the real pushurl was reached')
   execFileSync('git', ['-c', `remote.origin.pushurl=${origin}`, 'push', 'origin', 'main:main'], { cwd: work, stdio: 'pipe' })
   assert.equal(git(origin, 'rev-parse', 'refs/heads/main').trim(), git(work, 'rev-parse', 'HEAD').trim())
