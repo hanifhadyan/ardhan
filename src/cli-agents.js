@@ -65,12 +65,13 @@ async function pushRefusal({ run, platform, cwd, env, scrub, signal }) {
   const unchecked = (r) => `Ardhan could not check where the agent's push would go, so the agent was not started: ${r.spawnError ? 'could not start git' : r.timedOut ? 'git gave no answer in 60 seconds' : r.stdout.length >= ANSWER_MAX ? "git's answer was too long" : `git failed (exit ${r.code})`}.`
   const elsewhere = (r) => r.stdout.split(/\r?\n/).some((url) => url && url !== BLOCKED_PUSH)
   // Whether there is an own push address at all does not depend on the version: `--get-all` resets nothing on an empty value.
-  // Exit 1 is no value; 128 says there is none only outside a repository.
+  // The block's own pairs are values too, so exit 1 says Git ignored them (before 2.31) and get-url below must decide. Exit 1
+  // and 128 say there is nothing to check only outside a repository.
   const own = await git(run, cwd, ['config', '--get-all', 'remote.origin.pushurl'], opts)
-  if (own.code === 128 && !inRepository(cwd)) return null
+  if ((own.code === 1 || own.code === 128) && !inRepository(cwd)) return null
   if (failed(own, 0, 1)) return unchecked(own)
-  if (own.code === 1 || !elsewhere(own)) return null
-  // There is one, and every Git the agent could use must replace it. On Windows nodeRunner starts the Git in Program Files
+  if (own.code === 0 && !elsewhere(own)) return null
+  // There may be one, and every Git the agent could use must replace it. On Windows nodeRunner starts the Git in Program Files
   // while the agent's shell may find an older one on PATH. `git.exe` is the name resolveCommand leaves to PATH; it starts in
   // the home folder, so that a `git.exe` committed to the agent's folder is not the one run.
   const ask = ['remote', 'get-url', '--push', '--all', 'origin']

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, readdirSync, existsSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { alive, cpuSince, descendantCpu, nodeRunner } from '../src/proc.js'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { buildCommand, parseResult, extractJson, isUsageLimit, sameModel, streamRun, cliAgentBackend, defaultHarness, noPushEnv, noForgeEnv, testerEnv, READ_ONLY_ROLES, routeMismatch } from '../src/cli-agents.js'
 import { REVIEW_SCHEMA } from '../src/briefs.js'
@@ -683,10 +683,14 @@ test('backend: on Windows the git on PATH must replace the own push address too'
     [{ code: 128 }, /could not check where the agent's push would go.*git failed \(exit 128\)/],
   ]) {
     const calls = []
-    const res = await pushingAgent(work, ran, { platform: 'win32', run: pushCheck(calls, OWN_KEPT, (exe) => (exe === 'git' ? BLOCKED_ONLY : old)) })()
+    const answer = pushCheck(calls, OWN_KEPT, (exe) => (exe === 'git' ? BLOCKED_ONLY : old))
+    const onPath = [] // where the PATH git starts, and the folder it is asked about
+    const run = (argv, o) => { if (argv[0] === 'git.exe') onPath.push(o.cwd, argv[argv.indexOf('-C') + 1]); return answer(argv, o) }
+    const res = await pushingAgent(work, ran, { platform: 'win32', run })()
     assert.match(res.error, why)
     assert.doesNotMatch(res.error, /example\.invalid/)
     assert.deepEqual([calls, existsSync(ran)], [['git', 'git', 'git.exe'], false])
+    assert.deepEqual(onPath, [homedir(), work])
   }
 })
 
@@ -720,6 +724,19 @@ test('backend: exit 128 of the first push check starts an agent only outside a r
   const { work } = repoWithOrigin()
   const refused = await pushingAgent(work, join(work, 'ran'), { run })()
   assert.match(refused.error, /could not check where the agent's push would go.*git failed \(exit 128\)/)
+  const plain = mkdtempSync(join(tmpdir(), 'ardhan-plain-'))
+  const res = await pushingAgent(plain, join(plain, 'ran'), { run })()
+  assert.equal(res.ok, true, res.error)
+})
+
+test('backend: exit 1 of the first push check in a repository says Git ignored the block, so the real address is refused', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const real = nodeRunner()
+  const run = (argv, o) => real(argv, { ...o, env: { ...o.env, GIT_CONFIG_COUNT: undefined } }) // a Git before 2.31 does not read it
+  const refused = await pushingAgent(work, ran, { run })()
+  assert.match(refused.error ?? '', CANNOT_BLOCK)
+  assert.equal(existsSync(ran), false)
   const plain = mkdtempSync(join(tmpdir(), 'ardhan-plain-'))
   const res = await pushingAgent(plain, join(plain, 'ran'), { run })()
   assert.equal(res.ok, true, res.error)
