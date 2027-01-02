@@ -48,6 +48,7 @@ function runPage({ localStorage, fetchImpl, clipboard, credentials, hostname = '
     closest(sel) { for (let n = this; n; n = n.parent) if (cls(n, sel.slice(1))) return n; return null }
     remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null } }
     replaceWith(n) { if (this.parent) { n.parent = this.parent; this.parent.children[this.parent.children.indexOf(this)] = n; this.parent = null } }
+    after(n) { n.parent = this.parent; this.parent.children.splice(this.parent.children.indexOf(this) + 1, 0, n) }
     select() { doc.selected = this.value }
     set textContent(v) { this.children = []; this._text = v }
     get textContent() { return this._text + this.children.map((c) => c.textContent).join('') }
@@ -688,6 +689,21 @@ test('in Orca: a lost board takes its port with it; no local link opens until an
   await click(proofPage)
   assert.deepEqual(o.opened, ['http://localhost:7400/', 'http://localhost:7400/proof/A-build/index.html'])
   assert.doesNotMatch(o.dialog.textContent, /not reachable/)
+})
+
+test('in Orca: a link that fails in a dialog says so inside it, next to the link', async () => {
+  let opens = () => ({ opened: false, reason: 'consent-unavailable' })
+  const o = await openInOrca({ open: () => opens() })
+  o.pg.run('A-ship')
+  o.pg.$('needs').fire('click')
+  o.dialog.append(o.a('Open the merge request', o.pg.panel)) // any link of the page, in a dialog
+  const a = o.a('Open the merge request')
+  a.fire('click', { currentTarget: a }); await tick()
+  const said = () => o.pg.find(o.dialog, (n) => n.attrs.role === 'alert').map((n) => n.textContent)
+  assert.deepEqual([said(), o.dialog.children[o.dialog.children.indexOf(a) + 1].textContent, o.pg.$('status').textContent], [['Orca could not open the browser.'], 'Orca could not open the browser.', ''])
+  opens = () => ({ opened: true })
+  a.fire('click', { currentTarget: a }); await tick()
+  assert.deepEqual(said(), ['']) // one line, emptied once it works
 })
 
 test('in Orca: proof images load as data once they are in the page; one too big is a link, and a failed one is asked again', async () => {

@@ -424,7 +424,14 @@
   const safeUrl = (u) => (/^https?:\/\//i.test(u) ? u : null)
   const safeLocal = (u) => (/^\/proof\/[^/\\]/.test(u) && !/\\|(^|\/)\.\.?(\/|$)|%2e|%5c/i.test(u) ? u : null)
   const safeHref = (u) => safeUrl(u) ?? safeLocal(u)
-  const link = (href, ...kids) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', ...(orca && { click: (e) => { e.preventDefault(); outside(href) } }) }, ...kids)
+  const link = (href, ...kids) => el('a', { href, target: '_blank', rel: 'noopener noreferrer', ...(orca && { click: (e) => { e.preventDefault(); outside(href, sayAt(e.currentTarget)) } }) }, ...kids)
+  /** Where a link says why it did not open: in a dialog next to it, as the page's status line is behind the backdrop. */
+  function sayAt(a) {
+    if (!dialog.contains(a)) return $('status')
+    if (!a.said) a.after((a.said = el('span', { class: 'warn', role: 'alert' })))
+    a.said.textContent = ''
+    return a.said
+  }
 
   // ---- Markdown from DOM and text nodes only ----
   const ENT = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: '\u00a0' }
