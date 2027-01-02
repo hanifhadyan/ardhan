@@ -657,6 +657,74 @@ test('backend: a push check with no answer from git starts no agent and says why
   }
 })
 
+const BLOCKED_ONLY = { stdout: 'ardhan-agents-cannot-push://blocked\n' }
+const OWN_KEPT = { stdout: 'https://example.invalid/own.git\n\nardhan-agents-cannot-push://blocked\n' } // what a Git that keeps the own address says
+/** A runner that answers the push check: `config` for `config --get-all`, `url(exe)` for each Git asked for its push addresses. */
+const pushCheck = (calls, config, url) => async (argv) => {
+  calls.push(argv[0])
+  return { code: 0, stdout: '', stderr: '', timedOut: false, ...(argv.includes('config') ? config : url(argv[0])) }
+}
+
+test('backend: without an own push address the check is one git call', async () => {
+  const { work } = repoWithOrigin()
+  const real = nodeRunner()
+  const calls = []
+  const res = await pushingAgent(work, join(work, 'ran'), { platform: 'win32', run: (argv, o) => { calls.push(argv); return real(argv, o) } })()
+  assert.equal(res.ok, true, res.error)
+  assert.equal(calls.length, 1)
+})
+
+test('backend: on Windows the git on PATH must replace the own push address too', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  for (const [old, why] of [
+    [OWN_KEPT, CANNOT_BLOCK],
+    [{ code: 127, spawnError: 'ENOENT' }, /could not check where the agent's push would go.*could not start git/],
+    [{ code: 128 }, /could not check where the agent's push would go.*git failed \(exit 128\)/],
+  ]) {
+    const calls = []
+    const res = await pushingAgent(work, ran, { platform: 'win32', run: pushCheck(calls, OWN_KEPT, (exe) => (exe === 'git' ? BLOCKED_ONLY : old)) })()
+    assert.match(res.error, why)
+    assert.doesNotMatch(res.error, /example\.invalid/)
+    assert.deepEqual([calls, existsSync(ran)], [['git', 'git', 'git.exe'], false])
+  }
+})
+
+test('backend: an own push address that every git replaces starts the agent', async () => {
+  const { work } = repoWithOrigin()
+  for (const [platform, asked] of [['win32', ['git', 'git', 'git.exe']], ['linux', ['git', 'git']]]) {
+    const calls = []
+    const res = await pushingAgent(work, join(work, 'ran'), { platform, run: pushCheck(calls, OWN_KEPT, () => BLOCKED_ONLY) })()
+    assert.equal(res.ok, true, res.error)
+    assert.deepEqual(calls, asked)
+  }
+})
+
+test('backend: an answer of 1 MiB may have lost an address, so no agent starts', async () => {
+  const { work } = repoWithOrigin()
+  const ran = join(work, 'ran')
+  const long = { stdout: '\n'.repeat(1024 * 1024) } // the kept end of a longer answer: only allowed lines
+  for (const [config, url] of [
+    [long, () => BLOCKED_ONLY],
+    [OWN_KEPT, (exe) => (exe === 'git' ? long : BLOCKED_ONLY)],
+    [OWN_KEPT, (exe) => (exe === 'git' ? BLOCKED_ONLY : long)],
+  ]) {
+    const res = await pushingAgent(work, ran, { platform: 'win32', run: pushCheck([], config, url) })()
+    assert.match(res.error, /could not check where the agent's push would go.*answer was too long/)
+    assert.equal(existsSync(ran), false)
+  }
+})
+
+test('backend: exit 128 of the first push check starts an agent only outside a repository', async () => {
+  const run = pushCheck([], { code: 128 }, () => BLOCKED_ONLY)
+  const { work } = repoWithOrigin()
+  const refused = await pushingAgent(work, join(work, 'ran'), { run })()
+  assert.match(refused.error, /could not check where the agent's push would go.*git failed \(exit 128\)/)
+  const plain = mkdtempSync(join(tmpdir(), 'ardhan-plain-'))
+  const res = await pushingAgent(plain, join(plain, 'ran'), { run })()
+  assert.equal(res.ok, true, res.error)
+})
+
 test('backend: the tester\'s push check does not see the parent\'s git settings, which the tester does not get', async () => {
   const { work } = repoWithOrigin()
   const ran = join(work, 'ran')

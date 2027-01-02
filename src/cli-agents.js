@@ -4,9 +4,9 @@
 // result has the same shape as agents.js runAgent: {ok, text, structured?, stopReason, childId?, error?} plus
 // {usage, model, provider, quota?, gatewayLost?}.
 import { spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import { AGENT_ENV, cpuSince, descendantCpu, endTree, git, nodeRunner, scrubEnv, NO_GIT_SELECTORS } from './proc.js'
 import { hermesHome } from './install.js'
 
@@ -50,6 +50,37 @@ export function noPushEnv(base = {}) {
     [`GIT_CONFIG_KEY_${n}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n}`]: '',
     [`GIT_CONFIG_KEY_${n + 1}`]: 'remote.origin.pushurl', [`GIT_CONFIG_VALUE_${n + 1}`]: BLOCKED_PUSH,
   }
+}
+
+const ANSWER_MAX = 1024 * 1024 // the runner keeps only the end of a long output: an answer this long may have lost an address
+const inRepository = (dir) => existsSync(join(dir, '.git')) || (dirname(dir) !== dir && inRepository(dirname(dir)))
+
+/**
+ * Why no agent may start in `cwd` with `env`: its `git push origin` could reach another address than the blocked one, or git
+ * could not say. Null when it may start. No address is ever shown: one can hold a login.
+ */
+async function pushRefusal({ run, platform, cwd, env, scrub, signal }) {
+  const opts = { env, scrub, signal }
+  const failed = (r, ...codes) => r.spawnError || r.timedOut || r.stdout.length >= ANSWER_MAX || !codes.includes(r.code)
+  const unchecked = (r) => `Ardhan could not check where the agent's push would go, so the agent was not started: ${r.spawnError ? 'could not start git' : r.timedOut ? 'git gave no answer in 60 seconds' : r.stdout.length >= ANSWER_MAX ? "git's answer was too long" : `git failed (exit ${r.code})`}.`
+  const elsewhere = (r) => r.stdout.split(/\r?\n/).some((url) => url && url !== BLOCKED_PUSH)
+  // Whether there is an own push address at all does not depend on the version: `--get-all` resets nothing on an empty value.
+  // Exit 1 is no value; 128 says there is none only outside a repository.
+  const own = await git(run, cwd, ['config', '--get-all', 'remote.origin.pushurl'], opts)
+  if (own.code === 128 && !inRepository(cwd)) return null
+  if (failed(own, 0, 1)) return unchecked(own)
+  if (own.code === 1 || !elsewhere(own)) return null
+  // There is one, and every Git the agent could use must replace it. On Windows nodeRunner starts the Git in Program Files
+  // while the agent's shell may find an older one on PATH. `git.exe` is the name resolveCommand leaves to PATH; it starts in
+  // the home folder, so that a `git.exe` committed to the agent's folder is not the one run.
+  const ask = ['remote', 'get-url', '--push', '--all', 'origin']
+  const answers = [await git(run, cwd, ask, opts)]
+  if (platform === 'win32') answers.push(await git((argv, o) => run(['git.exe', ...argv.slice(1)], o), homedir(), ['-C', cwd, ...ask], opts))
+  for (const r of answers) {
+    if (failed(r, 0)) return unchecked(r)
+    if (elsewhere(r)) return "the agent's push cannot be blocked, so the agent was not started: this Git version cannot replace the remote.origin.pushurl set for this repository. Update Git, or remove remote.origin.pushurl."
+  }
+  return null
 }
 
 /**
@@ -432,7 +463,7 @@ export function streamRun(argv, { cwd, stdin = '', env, inherit = true, timeoutM
 
 /**
  * An agent backend for Engine (deps.runAgent). `cfg`: { host, harness?: {claude, codex}, exe?: {claude, codex, hermes},
- * timeoutMs?, idleMs?, onEvent?, run? (tests: the runner of the push check, instead of nodeRunner()) }.
+ * timeoutMs?, idleMs?, onEvent?, run?, platform? (tests: the runner and the platform of the push check) }.
  */
 export function cliAgentBackend(cfg = {}) {
   const harness = { ...defaultHarness(cfg.host), ...(cfg.harness ?? {}) }
@@ -447,19 +478,13 @@ export function cliAgentBackend(cfg = {}) {
       const childId = `${program}-${process.pid}-${Date.now().toString(36)}`
       const childEnv = { ...(role === 'tester' ? testerEnv(process.env, dataDir ?? scratch) : {}), ARDHAN_ROLE: role, ...NO_SKILL_HINTS, ...(cfg.env ?? {}), ...env, ...(audit ? AUDIT_GIT_ENV : noPushEnv({ ...process.env, ...(cfg.env ?? {}) })), ...noForgeEnv(audit ? join(scratch, 'no-forge') : undefined) }
       const inherit = role !== 'tester'
-      // Asked in the agent's own folder and environment: where would its `git push origin` go? Git's own failure means
-      // there is no `origin` to push to; no answer at all is not that. The addresses are never shown: one can hold a login.
+      // Asked in the agent's own folder and environment: where would its `git push origin` go?
       if (!audit) {
         // The runner puts its process.env under `env`; the tester's env is built from scratch, so nothing may show through.
         const checkEnv = inherit ? childEnv : { ...Object.fromEntries(Object.keys(process.env).map((k) => [k, undefined])), ...childEnv }
-        const push = await git(cfg.run ?? nodeRunner(), cwd, ['remote', 'get-url', '--push', '--all', 'origin'], { env: checkEnv, scrub: inherit, signal })
+        const refused = await pushRefusal({ run: cfg.run ?? nodeRunner(), platform: cfg.platform ?? process.platform, cwd, env: checkEnv, scrub: inherit, signal })
         if (signal?.aborted) return { ok: false, text: '', stopReason: 'cancelled', error: `${role} stopped` }
-        if (push.spawnError || push.timedOut) {
-          return { ok: false, text: '', stopReason: 'error', error: `Ardhan could not check where the agent's push would go, so the agent was not started: ${push.spawnError ? 'could not start git' : 'git gave no answer in 60 seconds'}.` }
-        }
-        if (push.code === 0 && push.stdout.split(/\r?\n/).some((url) => url && url !== BLOCKED_PUSH)) {
-          return { ok: false, text: '', stopReason: 'error', error: "the agent's push cannot be blocked, so the agent was not started: this Git version cannot replace the remote.origin.pushurl set for this repository. Update Git, or remove remote.origin.pushurl." }
-        }
+        if (refused) return { ok: false, text: '', stopReason: 'error', error: refused }
       }
       onStart?.(childId, effort || null)
       const r = await streamRun(argv, { cwd, stdin, signal, onLine, inherit, timeoutMs: timeoutMs ?? cfg.timeoutMs, idleMs: idleMs ?? cfg.idleMs, env: childEnv })
