@@ -20,7 +20,6 @@
 //   ardhan ui [--port N] [--until-stdin-ends]           the same as a local web page on 127.0.0.1 (default 7311)
 //                                                       --until-stdin-ends: stop when stdin closes, for a program that starts it (the Orca plugin). Its first line on
 //                                                       stdin is the secret a decision on the page must carry; without one the page decides nothing
-//   ardhan passkey CODE                                 let the Windows Hello key with this code say yes on that page (only after the user's own message names it)
 //   ardhan queue [RUN]                                  start an approved run as soon as one of two slots and its repo are free (also goes on after a usage limit); no RUN: list the queue
 //   ardhan queue on | off                               the Windows background task that moves the queue every minute (`queue tick` is one step)
 //   ardhan resume RUN [--note TEXT]                     go on with a paused, blocked or stopped run; a ready run needs --note
@@ -59,7 +58,6 @@ import { fileURLToPath } from 'node:url'
 import { makeHost, hostHome, loadConfig, detectHost } from '../src/host.js'
 import { newRun, nameBaseOf, summary, parseCriteria, specSections, ardhanHome, divergedAdvice, pauseText, checkSpec, realTestCases, atomicWrite } from '../src/store.js'
 import { freshAttempts, sha256, WAITS_ON_MAIN_CHAT } from '../src/engine.js'
-import { confirmPasskey } from '../src/passkey.js'
 import { canQueue, engineAlive, engineGone, isQueued, pauseRecord, queuePlan, queueTask } from '../src/queue.js'
 import { toplevel, head } from '../src/repo.js'
 import { alive, endTree, git, NO_GIT_SELECTORS } from '../src/proc.js'
@@ -653,11 +651,6 @@ export async function main(argv, out = (s) => process.stdout.write(`${s}\n`), io
       const rep = usageReport(h.store.list(Infinity), { days })
       if (a.flags.json) json(rep)
       else out(usageText(rep, { days }))
-      return 0
-    }
-    case 'passkey': {
-      confirmPasskey(hostHome(), String(rest[0] ?? ''))
-      out('Added. The dashboard can now approve and ship with Windows Hello. To take it back, delete passkey.json in the Ardhan home folder.')
       return 0
     }
     case 'ui': {

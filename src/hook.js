@@ -27,10 +27,10 @@ const PASS_THROUGH = new Set(['env', 'nohup', 'nice', 'timeout', 'if', 'then', '
 const ARDHAN_WORD = /(?<![\w.-])ardhan(?:\.mjs)?(?=[\s'"]|$)/g
 // In text the parser cannot read, these count anywhere after `ardhan` on its line; `run`, `ticket`, `audit`, `resolve` and
 // `resume` only as the command itself: `ardhan plan \"npm run x\"` is a plan
-const ANYWHERE = /(?<![\w-])(approve|ship|review-post|resolve-push|self-fix|proof|passkey)(?![\w-])/
+const ANYWHERE = /(?<![\w-])(approve|ship|review-post|resolve-push|self-fix|proof)(?![\w-])/
 const MAX_PROMPT = 2000 // stored prompt text: a yes is short (isApproval refuses over 400), the rest is not needed
 /** The ardhan subcommands a tool call may run only after the user's own message allows it. */
-const GUARDED_SUBS = new Set(['approve', 'ship', 'run', 'ticket', 'audit', 'resume', 'review-post', 'resolve', 'resolve-push', 'self-fix', 'proof', 'passkey'])
+const GUARDED_SUBS = new Set(['approve', 'ship', 'run', 'ticket', 'audit', 'resume', 'review-post', 'resolve', 'resolve-push', 'self-fix', 'proof'])
 // Where the engine puts a run's worktree (engine.js worktree()): `<home>/worktrees/<repo>/…`, or `<repo>/.git/ardhan-wt/…`
 // when the session is confined. The pattern also covers the default `~/.ardhan` and the old `~/.dsh/ardhan` homes.
 const ARDHAN_WORKTREE = /[\\/]\.?ardhan[\\/]worktrees[\\/]|[\\/]ardhan-wt[\\/]/
@@ -373,11 +373,6 @@ export async function onTool(payload, { host, home }) {
     if (sub === 'resolve') { // it pushes merge commits to the user's MR branches: only when the user's own last message asks to resolve
       if (last && /(?<![\w-])resolve(?![\w-])/i.test(last.text) && !/^\s*\/ardhan\s+(?!resolve\b)/i.test(last.text)) continue
       return { decision: 'block', reason: '[ardhan] Not run: ardhan resolve pushes merge commits to your MR branches, so it needs your own message asking for it (for example "/ardhan resolve"). Ask the user and wait for their own reply.' }
-    }
-    if (sub === 'passkey') { // from then on that key says yes on the page: only the user's own message with the key's code adds it
-      const named = /^[0-9a-f]{12}$/.test(id ?? '') && last?.text.split(new RegExp(`(?<![\\w-])${id}(?![\\w-])`))
-      if (named?.length > 1 && isApproval(named.join(' '))) continue
-      return { decision: 'block', reason: '[ardhan] Not added: a key for the dashboard needs your own message that says yes and names the code the page shows. Ask the user and wait for their own reply.' }
     }
     const what = { ship: 'shipped', 'review-post': 'posted', 'resolve-push': 'pushed', proof: 'attached' }[sub] ?? 'approved'
     const block = (reason) => ({ decision: 'block', reason: `[ardhan] Not ${what}: ${reason}. Ask the user and wait for their own reply.` })

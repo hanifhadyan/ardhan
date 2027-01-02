@@ -870,16 +870,3 @@ test('the board\'s "show me" messages name the run but never authorize a ship or
   await onPrompt(claude.prompt('s1', 'Ardhan, yes ship NO-1 (A-x, MR !67).'), ctx)
   assert.equal(await onTool(claude.tool('s1', 'ardhan ship A-x --head abcdef123456 --preview 0123456789ab'), ctx), null)
 })
-
-test('ardhan passkey: only the user\'s own yes that names the code adds a dashboard key', async () => {
-  const home = tmp('ardhan-hook-passkey-')
-  const code = '3f2a9c1b77de'
-  const block = async (said, command = `ardhan passkey ${code}`) => {
-    const sid = `s${Math.random()}`
-    if (said) await onPrompt(hermes.prompt(sid, said), { host: 'hermes', home })
-    return (await onTool(hermes.tool(sid, command), { host: 'hermes', home }))?.decision
-  }
-  assert.equal(await block(`Ardhan, yes: run ardhan passkey ${code}`), undefined)
-  for (const said of [undefined, 'yes', 'yes do it', `what is ${code}?`, `no, not ${code}`, code, 'yes, 000000000000', `yes x-${code}`]) assert.equal(await block(said), 'block', String(said))
-  for (const command of ['ardhan passkey', 'ardhan passkey $CODE', 'ardhan passkey 000000000000', `bash -c "ardhan passkey 000000000000"`, `sudo -u x sh -c 'ardhan passkey 111111111111'`]) assert.equal(await block(`yes ${code}`, command), 'block', command)
-})
