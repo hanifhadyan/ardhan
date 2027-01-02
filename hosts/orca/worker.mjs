@@ -98,7 +98,7 @@ export default function activate(orca, { entry = ENTRY, startMs = 20_000, pollMs
   orca.panels.handle('board', async (input) => {
     const { method = 'GET', path, body } = input ?? {}
     const target = relayed(method, path)
-    if (!target || (method === 'POST' && typeof body !== 'string')) return { error: 'The Orca plugin does not relay this request.' }
+    if (!target || (method === 'POST' && typeof body !== 'string')) return { error: 'The Orca plugin does not relay this request.', refused: true } // says nothing about the board
     let port
     try { port = await board.port() } catch (e) { return { error: e.message } }
     const { status, type, raw, ...failed } = await send(port, method, target, { body, max: ANSWER_MAX, timeoutMs: relayMs })

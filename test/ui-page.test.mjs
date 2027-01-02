@@ -701,6 +701,24 @@ test('in Orca: a lost board takes its port with it; no local link opens until an
   assert.doesNotMatch(o.dialog.textContent, /not reachable/)
 })
 
+test('in Orca: a refused proof image keeps the port, so its link opens; a board that could not start takes it', async () => {
+  const refusal = { error: 'The Orca plugin does not relay this request.', refused: true }
+  const run = mk('A-p', { proof: { checks: [], final: true, cases: [{ criterion: 'AC1', status: 'pass', media: [{ url: '/proof/A-p/a.svg', caption: 'a', video: false }] }] } })
+  let reply = (input) => (input.path.startsWith('/proof/') ? refusal : undefined)
+  const o = await openInOrca({ runs: [run], reply: (input) => reply(input) })
+  o.pg.run('A-p')
+  o.pg.tab('Proof') // the good board answer came before this refusal
+  await tick()
+  const link = o.a('Open the image in your browser', o.pg.$('body'))
+  link.fire('click'); await tick()
+  assert.deepEqual(o.opened, ['http://localhost:7399/proof/A-p/a.svg'])
+  reply = () => ({ error: 'The board could not start: it ended with code 2' })
+  o.pg.timers.at(-1).fn(); await tick()
+  link.fire('click'); await tick()
+  assert.equal(o.opened.length, 1)
+  assert.equal(o.pg.$('status').textContent, 'The board is not reachable. Try again in a moment.')
+})
+
 test('in Orca: a link that fails in a dialog says so inside it, next to the link', async () => {
   let opens = () => ({ opened: false, reason: 'consent-unavailable' })
   const o = await openInOrca({ open: () => opens() })

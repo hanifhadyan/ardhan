@@ -207,7 +207,7 @@
   async function ask(input, options) {
     let out
     try { out = await orca.plugin.request('board', input, options) } catch { boardPort = null; throw new TypeError('No answer from the plugin.') }
-    boardPort = out.lost || out.error ? null : out.port
+    boardPort = out.lost || out.error ? (out.refused ? boardPort : null) : out.port // a refused call never reached the board
     if (out.lost) throw new TypeError('No answer from the board.')
     if (out.error) throw new Error(out.error)
     return out

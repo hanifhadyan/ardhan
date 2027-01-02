@@ -151,7 +151,7 @@ test('worker: refused calls never reach the board; the allowed ones carry its Ho
     ['GET', '/api/ask'], ['POST', '/api/ask', '{}'], ['POST', '/api/yes', '{}'], ['POST', '/api/passkey', '{}'], ['GET', '/office'], ['GET', '/'],
     ['GET', 'http://127.0.0.1:7311/api/board'], ['GET', '/proof/A-x/%2e%2e/%2e%2e/api/ask.png'], ['GET', '/proof/A-x/../../api/ask.png'], ['GET', '/proof/A-x/a%5cb.png'], ['GET', '/proof/A-x/index.html'],
     ['GET', '/proof/A-x/a.png?x=1'], ['POST', '/proof/A-x/a.png', '{}'], ['POST', '/api/board', '{}'], ['DELETE', '/api/stop'], ['POST', '/api/stop'], ['GET', undefined], ['GET', '/proof/A-x/\ud800.png']]) {
-    assert.deepEqual(await p.board(method, path, body), { error: 'The Orca plugin does not relay this request.' }, `${method} ${path}`)
+    assert.deepEqual(await p.board(method, path, body), { error: 'The Orca plugin does not relay this request.', refused: true }, `${method} ${path}`)
   }
   assert.equal(stub.asked().length, before)
   const { port } = await p.board('POST', '/api/roles', '{"a":1}')
